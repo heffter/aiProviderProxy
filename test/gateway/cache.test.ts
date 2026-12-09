@@ -141,6 +141,18 @@ describe('response cache', () => {
     expect(calls()).toBe(2);
   });
 
+  it('replays a cached streaming request as an event stream', async () => {
+    const { gateway, calls } = harness(cache());
+    const r1 = await gateway.handle(messages({ stream: true }));
+    const r2 = await gateway.handle(messages({ stream: true }));
+    expect(calls()).toBe(1);
+    expect(r2.headers['x-aipp-cache']).toBe('hit');
+    // A streaming client must get the same wire format on a hit as on a miss.
+    expect(r2.headers['content-type']).toBe(r1.headers['content-type']);
+    expect(r2.headers['content-type']).toContain('text/event-stream');
+    expect(r2.body).toContain('event: message_stop');
+  });
+
   it('does not cache a non-deterministic request', async () => {
     const { gateway, calls } = harness(cache());
     await gateway.handle(messages({ temperature: 0.9 }));

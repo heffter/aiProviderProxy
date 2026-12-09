@@ -6,6 +6,9 @@ Work that landed after the `v2.1.0` tag.
 
 ### Fixed
 
+- A response-cache hit for a streaming request is replayed as an Anthropic
+  event stream, like the miss that filled it. It used to return a JSON body to
+  a client expecting `text/event-stream`.
 - Request bodies are now read as bytes and decoded once. Concatenating raw
   chunks as strings corrupted any multi-byte UTF-8 character (accented text,
   emoji, CJK) that happened to straddle a TCP chunk boundary, replacing it with

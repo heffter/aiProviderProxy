@@ -1363,12 +1363,25 @@ export class Gateway {
           outcome: 'cache_hit',
           skipExport: true,
         });
+        const hitHeaders: Record<string, string> = {
+          'content-type': 'application/json',
+          'x-aipp-cache': 'hit',
+        };
+        // A streaming client gets the same wire format as on the miss path:
+        // the cached message re-synthesized as an Anthropic SSE transcript.
+        if (parsed.request.stream) {
+          applySseHeaders(hitHeaders);
+          return {
+            status: 200,
+            headers: hitHeaders,
+            body: encodeAnthropicStream(
+              streamEventsForAnthropicMessage(cached, primaryHop.model),
+            ),
+          };
+        }
         return {
           status: 200,
-          headers: {
-            'content-type': 'application/json',
-            'x-aipp-cache': 'hit',
-          },
+          headers: hitHeaders,
           body: JSON.stringify(cached),
         };
       }
