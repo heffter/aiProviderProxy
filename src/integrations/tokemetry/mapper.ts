@@ -181,6 +181,8 @@ export function mapToIngest(
         client_protocol: event.clientProtocol,
         upstream_protocol: event.upstreamProtocol,
         account_label: r.accountLabel,
+        // Task 33: subscription traffic is not API spend.
+        credential_class: r.credentialClass,
         cost_estimate_usd: event.costEstimateUsd,
         usage_provenance: event.provenance,
         usage_uncertain: event.provenance === 'uncertain',

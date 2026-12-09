@@ -147,6 +147,14 @@ import {
   type StreamCompletion,
 } from './stream-pipeline.js';
 import type { UsageProvenance } from '../lifecycle/usage-event.js';
+import {
+  DEFAULT_CREDENTIAL_MODE,
+  classifyClientCredential,
+  headersForHop,
+  type ClientCredentialKind,
+  type CredentialMode,
+  type HopRoute,
+} from './credential-policy.js';
 
 /**
  * A stream that did not complete: the client abandoned it (Task 32.3) or the
@@ -727,11 +735,68 @@ export class Gateway {
    * defensively so this works across all three surfaces (`messages` for
    * Anthropic/Chat, `input` for Responses).
    */
+  /** `providers.<id>.credentialMode`, or the default (Task 33). */
+  private credentialMode(provider: string): CredentialMode {
+    const entry = (
+      this.deps.config.providers as Record<
+        string,
+        { credentialMode?: CredentialMode } | undefined
+      >
+    )[provider];
+    return entry?.credentialMode ?? DEFAULT_CREDENTIAL_MODE;
+  }
+
+  /**
+   * Headers for one upstream hop with the client-credential policy applied,
+   * and the credential class the attempt records (Task 33).
+   */
+  private hopHeaders(
+    headers: Record<string, string>,
+    kind: ClientCredentialKind,
+    hop: HopRoute,
+  ): ReturnType<typeof headersForHop> {
+    return headersForHop(headers, kind, hop, this.credentialMode(hop.provider));
+  }
+
+  /**
+   * The subscription gate (Task 33, OD-2 / D-012). Returns an error response
+   * when the client sent a Claude subscription token and passthrough is off,
+   * else undefined. Unset means on for this personal deployment.
+   */
+  private subscriptionRefusal(
+    kind: ClientCredentialKind,
+  ): GatewayResponse | undefined {
+    if (kind !== 'anthropic-subscription') {
+      return undefined;
+    }
+    const enabled =
+      this.deps.config.providers.anthropic?.subscriptionPassthrough ?? true;
+    if (enabled) {
+      return undefined;
+    }
+    return errorResponse(
+      anthropicError(
+        'permission_error',
+        'This request carries a Claude subscription (OAuth) credential, and ' +
+          'aipp is configured not to forward subscription credentials ' +
+          '(providers.anthropic.subscriptionPassthrough is false). Use an ' +
+          'Anthropic API key, or set the flag after reading ' +
+          'docs/subscription-credentials.md.',
+      ),
+    );
+  }
+
   private planRouteFor(
     requestedModel: string,
     raw: unknown,
     warn?: (message: string) => void,
     headers?: Record<string, string>,
+    /**
+     * Pin the route (Task 33, subscription passthrough): resolve the requested
+     * model only, with no complexity, cascade, cross-provider or policy
+     * rewrite, and no fallbacks.
+     */
+    pin = false,
   ): RoutingDecision | null {
     const body = (raw ?? {}) as Record<string, unknown>;
     const source = Array.isArray(body.messages)
@@ -757,13 +822,27 @@ export class Gateway {
         }),
       },
       {
-        routing: this.deps.config.routing,
+        routing: pin
+          ? {
+              ...this.deps.config.routing,
+              mode: 'passthrough',
+              crossProviderCascade: {
+                ...this.deps.config.routing.crossProviderCascade,
+                enabled: false,
+              },
+            }
+          : this.deps.config.routing,
         overrides: this.deps.config.models.overrides,
         registry: this.modelRegistry,
         warn,
         disabledProviders: this.deps.registry.disabledIds?.(),
       },
     );
+    if (decision && pin) {
+      decision.fallbacks = [];
+      decision.neverDowngrade = true;
+      return decision;
+    }
     if (decision && this.deps.config.routing.policy.enforce) {
       this.enforcePolicy(decision, messages, headers ?? {});
     }
@@ -1333,7 +1412,30 @@ export class Gateway {
       return errorResponse(parsed.error);
     }
 
-    const route = this.planRouteFor(
+    // Task 33: whose credential the client sent decides what each hop may
+    // carry. A subscription token pins the route to the requested Anthropic
+    // model: no rewrite, no fallback, no retry (D-012).
+    const credentialKind = classifyClientCredential(request.headers);
+    const refusal = this.subscriptionRefusal(credentialKind);
+    if (refusal) {
+      return refusal;
+    }
+    let pinned = false;
+    let route: RoutingDecision | null = null;
+    if (credentialKind === 'anthropic-subscription') {
+      const pinnedRoute = this.planRouteFor(
+        parsed.request.model,
+        parsed.request.raw,
+        undefined,
+        request.headers,
+        true,
+      );
+      if (pinnedRoute?.primary.provider === 'anthropic') {
+        pinned = true;
+        route = pinnedRoute;
+      }
+    }
+    route ??= this.planRouteFor(
       parsed.request.model,
       parsed.request.raw,
       undefined,
@@ -1532,9 +1634,21 @@ export class Gateway {
     // attempt-final event per superseded hop. The winner (or the final error)
     // emits the logical-request event.
     const accountCursor = new Map<string, number>();
+    let firstHop = true;
     while (queue.length > 0) {
       const hop = queue.shift() as RoutingHop;
-      const routingCtx = this.hopRouting(route, hop);
+      // Only the original hop may carry the client's credential: never a
+      // retry, rotation, downgrade or fallback (Task 33).
+      const hopAuth = this.hopHeaders(request.headers, credentialKind, {
+        provider: hop.provider,
+        native: hop.provider === 'anthropic',
+        primary: firstHop && !hop.fallbackFrom,
+      });
+      firstHop = false;
+      const routingCtx = {
+        ...this.hopRouting(route, hop),
+        credentialClass: hopAuth.credentialClass,
+      };
 
       // Cooldown: skip a cooling provider without an upstream call. Advance to
       // the next candidate (stamping reliability linkage); if none remain, the
@@ -1609,7 +1723,7 @@ export class Gateway {
             model: hop.model,
             stream: parsed.request.stream,
             body: { ...parsed.request.raw, model: hop.model },
-            headers: request.headers,
+            headers: hopAuth.headers,
             upstreamProtocol: 'anthropic',
           }
         : {
@@ -1625,7 +1739,7 @@ export class Gateway {
               },
               parsed.request.stream,
             ),
-            headers: request.headers,
+            headers: hopAuth.headers,
             upstreamProtocol: 'openai_chat',
           };
 
@@ -1658,14 +1772,15 @@ export class Gateway {
         attempt.complete(categoryToTerminalState(category));
         this.recordProviderFailure(hop.provider, category, undefined);
         if (
-          await this.advanceAfterFailure(
+          !pinned &&
+          (await this.advanceAfterFailure(
             category,
             undefined,
             adapter,
             queue,
             hop,
             accountCursor,
-          )
+          ))
         ) {
           this.emitAttempt(ctx, attempt, { success: false, outcome: category });
           continue;
@@ -1697,14 +1812,15 @@ export class Gateway {
           transportResponse.status,
         );
         if (
-          await this.advanceAfterFailure(
+          !pinned &&
+          (await this.advanceAfterFailure(
             category,
             transportResponse.status,
             adapter,
             queue,
             hop,
             accountCursor,
-          )
+          ))
         ) {
           this.emitAttempt(ctx, attempt, {
             success: false,
@@ -1922,11 +2038,21 @@ export class Gateway {
     const adapter = this.deps.registry.get('anthropic');
     // Reuse the adapter's authed serialization for /messages, then retarget the
     // path to the count_tokens endpoint.
+    // Task 33: count_tokens is native Anthropic with a single hop.
+    const credentialKind = classifyClientCredential(request.headers);
+    const refusal = this.subscriptionRefusal(credentialKind);
+    if (refusal) {
+      return refusal;
+    }
     const serialized = adapter.serializeRequest({
       model: resolved.model,
       stream: false,
       body: { ...(body as Record<string, unknown>), model: resolved.model },
-      headers: request.headers,
+      headers: this.hopHeaders(request.headers, credentialKind, {
+        provider: 'anthropic',
+        native: true,
+        primary: true,
+      }).headers,
       upstreamProtocol: 'anthropic',
     });
     let transportResponse;
@@ -2038,12 +2164,18 @@ export class Gateway {
     // A provider that speaks the Responses protocol natively is forwarded
     // verbatim; otherwise translate to Chat Completions.
     const native = adapter.upstreamProtocols.includes('openai_responses');
+    // Task 33: a single hop, native only when the upstream speaks Responses.
+    const hopAuth = this.hopHeaders(
+      request.headers,
+      classifyClientCredential(request.headers),
+      { provider: resolved.provider, native, primary: true },
+    );
     const attempt = ctx.startAttempt({
       provider: resolved.provider,
       upstreamProtocol: native ? 'openai_responses' : 'openai_chat',
       routedModel: resolved.model,
       nativeModel: resolved.model,
-      routing,
+      routing: { ...routing, credentialClass: hopAuth.credentialClass },
     });
 
     // Tool-router authorization on the requested function tools (FR-TOOLS-008).
@@ -2106,7 +2238,7 @@ export class Gateway {
           model: resolved.model,
           stream: parsed.request.stream,
           body: { ...parsed.request.raw, model: resolved.model },
-          headers: request.headers,
+          headers: hopAuth.headers,
           upstreamProtocol: 'openai_responses',
         }
       : {
@@ -2120,7 +2252,7 @@ export class Gateway {
             }) as unknown as Record<string, unknown>,
             parsed.request.stream,
           ),
-          headers: request.headers,
+          headers: hopAuth.headers,
           upstreamProtocol: 'openai_chat',
         };
 
@@ -2364,12 +2496,22 @@ export class Gateway {
         : adapter.upstreamProtocols.includes('anthropic')
           ? 'anthropic'
           : 'translating';
+    // Task 33: a single hop, native only when forwarded verbatim.
+    const hopAuth = this.hopHeaders(
+      request.headers,
+      classifyClientCredential(request.headers),
+      {
+        provider: resolved.provider,
+        native: chatMode === 'verbatim',
+        primary: true,
+      },
+    );
     const attempt = ctx.startAttempt({
       provider: resolved.provider,
       upstreamProtocol,
       routedModel: resolved.model,
       nativeModel: resolved.model,
-      routing,
+      routing: { ...routing, credentialClass: hopAuth.credentialClass },
     });
 
     // Tool-router authorization on the requested function tools (FR-TOOLS-008).
@@ -2417,7 +2559,7 @@ export class Gateway {
             model: resolved.model,
             stream: parsed.request.stream,
             body: { ...parsed.request.raw, model: resolved.model },
-            headers: request.headers,
+            headers: hopAuth.headers,
             upstreamProtocol: 'openai_chat',
           }
         : chatMode === 'anthropic'
@@ -2431,14 +2573,14 @@ export class Gateway {
                 ) as unknown as Record<string, unknown>),
                 stream: streamAnthropic,
               },
-              headers: request.headers,
+              headers: hopAuth.headers,
               upstreamProtocol: 'anthropic',
             }
           : {
               model: resolved.model,
               stream: false,
               body: { ...parsed.request.raw, model: resolved.model },
-              headers: request.headers,
+              headers: hopAuth.headers,
               upstreamProtocol,
             };
 

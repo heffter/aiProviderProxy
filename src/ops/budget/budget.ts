@@ -146,6 +146,11 @@ export interface BudgetStatus {
   breachType: BreachType;
   /** Events with unknown usage since start; their spend is not recorded. */
   uncertainEvents: number;
+  /**
+   * Events billed to the client's Claude subscription since start (Task 33);
+   * not API spend, so not recorded against the ceilings.
+   */
+  subscriptionEvents: number;
 }
 
 export interface BudgetManagerOptions {
@@ -187,6 +192,7 @@ export class BudgetManager {
   private hourlyCache = 0;
   /** Events with unknown usage since start (Task 32); not persisted. */
   private uncertainEvents = 0;
+  private subscriptionEvents = 0;
   private readonly firedThresholds = new Set<string>();
 
   constructor(
@@ -327,6 +333,12 @@ export class BudgetManager {
    * present, else an estimate from token counts. Exactly one call per attempt.
    */
   recordEvent(event: CanonicalUsageEvent): void {
+    // Subscription traffic (Task 33, D-012) is billed to the owner's plan, not
+    // to an API key: counting it would trip API ceilings for free usage.
+    if (event.routing?.credentialClass === 'subscription') {
+      this.subscriptionEvents += 1;
+      return;
+    }
     // Unknown usage (Task 32) is never priced as $0 or guessed: it is counted
     // so the gap is visible. Holding a reservation for it is task 36.
     if (
@@ -378,6 +390,7 @@ export class BudgetManager {
       breached: breachType !== 'none',
       breachType,
       uncertainEvents: this.uncertainEvents,
+      subscriptionEvents: this.subscriptionEvents,
     };
   }
 

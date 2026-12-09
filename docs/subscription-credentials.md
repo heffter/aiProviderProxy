@@ -1,0 +1,102 @@
+# Client credentials and the Claude subscription gate
+
+aipp can forward the credential a client sends (Claude Code's subscription
+login, an API key, a Codex ChatGPT login) instead of its own configured key.
+This page says exactly when it does, and what Anthropic's terms say about the
+subscription case, so that turning it on is an informed choice (owner decision
+OD-2, [D-012](architecture/decisions/D-012-subscription-passthrough.md),
+Task 33).
+
+## When a client credential is forwarded
+
+A client credential travels with an upstream request only when all of these
+hold:
+
+1. The provider's `credentialMode` is `client-passthrough`. This is the default
+   when `providers.<id>.credentialMode` is unset. Set `configured` to always use
+   the configured key and ignore client credentials for that provider.
+2. The route is native: the client and the upstream speak the same protocol,
+   with no translation. Examples: Anthropic Messages to Anthropic, Chat
+   Completions forwarded verbatim, Responses to OpenAI.
+3. The hop is the primary hop. It is never forwarded on a retry, account
+   rotation, budget downgrade or fallback.
+4. The credential belongs to that provider:
+   - Anthropic tokens (`sk-ant-...`) go to Anthropic only.
+   - ChatGPT-login credentials (marked by `chatgpt-account-id`) go to
+     first-party OpenAI only.
+
+In every other case the credential headers (`authorization`, `x-api-key`,
+`x-goog-api-key`, `api-key`, `chatgpt-account-id`) are removed and the
+provider's configured key is used. Client credentials are never stored, logged
+or exported. The response cache keys only on a salted SHA-256 fingerprint of
+the credential, and the cache is off by default.
+
+Each attempt records whose credential it used as `credentialClass`
+(`subscription`, `client` or `configured`), exported as
+`extra.gateway.credential_class`. Subscription traffic is not counted as API
+spend by the budget (`subscriptionEvents` in its status).
+
+## The subscription gate
+
+A request carrying a Claude subscription OAuth token (`sk-ant-oat...`) is
+handled as follows.
+
+When `providers.anthropic.subscriptionPassthrough` is `true`, which is the
+default when unset for this personal deployment:
+
+- The route is pinned to the requested Anthropic model.
+- There is no complexity, cascade or cross-provider routing, no policy
+  override, no budget downgrade, no fallback and no retry. A failure is
+  returned to the client as is.
+- If the requested model is not an Anthropic model, the token is not used and
+  the request is routed normally with configured keys.
+- The tool policy (`tools`) still applies.
+
+When it is `false`, `/v1/messages` and `/v1/messages/count_tokens` refuse such
+a request with `403 permission_error`, naming the setting.
+
+```jsonc
+{
+  "providers": {
+    "anthropic": { "subscriptionPassthrough": false },
+    "zai": { "credentialMode": "configured" },
+  },
+}
+```
+
+## What Anthropic's terms say
+
+From <https://code.claude.com/docs/en/legal-and-compliance>, section "Usage
+policy" > "Authentication and credential use", quoted verbatim on 2026-12-09:
+
+> Claude Code authenticates with Anthropic's servers using OAuth tokens or API
+> keys. These authentication methods serve different purposes:
+>
+> - **OAuth authentication** is intended exclusively for purchasers of Claude
+>   Free, Pro, Max, Ultra, Team, and Enterprise subscription plans and is
+>   designed to support ordinary use of Claude Code and other native Anthropic
+>   applications. [...]
+> - **Developers** building products or services that interact with Claude's
+>   capabilities, including those using the Agent SDK, should use API key
+>   authentication through Claude Console or a supported cloud provider.
+>   Anthropic does not permit third-party developers to offer Claude.ai login
+>   into their own applications, or to route requests through Free, Pro, Max,
+>   or Ultra plan credentials on behalf of their users. Moreover, developers
+>   may not collect, store, or intermediate Claude.ai credentials or session
+>   tokens — sign-in to a Claude account must complete through Anthropic's own
+>   flow.
+
+> This does not restrict how customers provision and manage their own API keys
+> or third-party inference provider credentials [...]. Nor does it prevent an
+> end user from signing in to the unmodified Claude Code binary with their own
+> Claude subscription [...].
+
+> Anthropic reserves the right to take measures to enforce these restrictions
+> and may do so without prior notice.
+
+Link markup is removed and `[...]` marks omitted sentences and examples. Forwarding your own token
+through a gateway you run for yourself is not the "on behalf of their users"
+case. It can still be read as intermediating the token, and Anthropic may
+enforce without notice. That is the risk the owner accepted in OD-2. Do not
+offer this to other users. If you are unsure, set `subscriptionPassthrough`
+to `false` and use an API key.

@@ -145,6 +145,19 @@ describe('unification: spend counted once', () => {
     expect(m.getStatus().uncertainEvents).toBe(1);
   });
 
+  it('does not count subscription traffic as API spend (Task 33)', () => {
+    const m = manager(config({ onBreach: 'warn' }));
+    m.recordEvent({
+      nativeModel: 'claude-sonnet-4-6',
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+      costEstimateUsd: undefined,
+      routing: { attemptIndex: 0, credentialClass: 'subscription' },
+    } as unknown as CanonicalUsageEvent);
+    expect(m.getStatus().dailySpend).toBe(0);
+    expect(m.getStatus().subscriptionEvents).toBe(1);
+  });
+
   it('prefers a provider-reported cost when present', () => {
     const m = manager(config({ onBreach: 'warn' }));
     m.recordEvent({

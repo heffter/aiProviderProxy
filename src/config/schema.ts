@@ -82,8 +82,27 @@ export const providerSchema = z
      * destinations unless this is set.
      */
     allowPrivateNetwork: z.boolean().default(false),
+    /**
+     * Whose credential reaches this provider (Task 33). `client-passthrough`
+     * (the default when unset) forwards a client's own credential, but only on
+     * a native, primary route to the provider it belongs to; `configured`
+     * always uses the configured key and ignores client credentials.
+     */
+    credentialMode: z.enum(['configured', 'client-passthrough']).optional(),
   })
   .passthrough();
+
+/**
+ * Anthropic provider config: the base entry plus the subscription gate
+ * (Task 33, owner decision OD-2 / D-012). `subscriptionPassthrough` forwards a
+ * Claude subscription OAuth token sent by the client, on the native Anthropic
+ * route only; when false such a request is refused with an explanation.
+ * Unset means true for this personal deployment; see
+ * docs/subscription-credentials.md for the Anthropic terms it touches.
+ */
+export const anthropicProviderSchema = providerSchema.extend({
+  subscriptionPassthrough: z.boolean().optional(),
+});
 
 /**
  * Z.ai Coding Plan gate (epic AIPP-9, subtask 9.5; FR-PA-ZAI-008/009, NG-005).
@@ -101,7 +120,7 @@ export const zaiProviderSchema = providerSchema.extend({
 
 export const providersSchema = z
   .object({
-    anthropic: providerSchema.optional(),
+    anthropic: anthropicProviderSchema.optional(),
     openai: providerSchema.optional(),
     zai: zaiProviderSchema.optional(),
     google: providerSchema.optional(),

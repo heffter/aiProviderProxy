@@ -2,7 +2,7 @@
 
 - **Status:** accepted, 2026-12-09
 - **Owner decision:** OD-2 in `.taskmaster/docs/prd-v2.3-consensus.md`
-- **Tasks:** 33 (pending)
+- **Tasks:** 33 (done)
 - **Relation:** Deviates from PRD v2.3 section 7.2 default
 
 ## Context
@@ -19,3 +19,11 @@ PRD v2.3 section 7.2 defaults subscription gateway dispatch to disabled. Anthrop
 
 - Task 33 enforces the credential-mode gate: a request carrying a subscription credential cannot be routed, retried or failed over to another provider.
 - This is a personal, local use decision; it is not a general feature for other users.
+
+## Implementation (Task 33)
+
+- The flag is `providers.anthropic.subscriptionPassthrough`, on when unset; `false` refuses subscription requests with `403 permission_error`.
+- A subscription request is pinned to the requested Anthropic model: passthrough routing, no fallback, downgrade, policy override or retry.
+- Every hop goes through one credential policy (`src/gateway/credential-policy.ts`); the token is stripped on any non-native or non-primary hop and on any non-Anthropic provider.
+- Attempts record `credentialClass: subscription`; the budget does not count it as API spend.
+- See `docs/subscription-credentials.md` for the verbatim terms excerpt.

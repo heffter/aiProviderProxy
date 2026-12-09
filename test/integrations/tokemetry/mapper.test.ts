@@ -123,6 +123,15 @@ describe('mapToIngest', () => {
     expect(ingest.extra.gateway.usage_uncertain).toBe(false);
   });
 
+  it('exports the credential class under the gateway namespace (Task 33)', () => {
+    const wire = mapToIngest(
+      canonical({
+        routing: { attemptIndex: 0, credentialClass: 'subscription' },
+      }),
+    );
+    expect(wire.extra.gateway.credential_class).toBe('subscription');
+  });
+
   it('exports advisor sub-inferences under the gateway namespace (Task 32.4)', () => {
     const wire = mapToIngest(
       canonical({

@@ -104,6 +104,11 @@ Each `providers.<id>` entry accepts:
   company proxy, a self-hosted server). It must be `https` unless
   `allowPrivateNetwork` is set, and every connection is still checked by the
   egress guard.
+- `credentialMode`: `client-passthrough` (default) forwards a client's own
+  credential on a native, primary route to the provider it belongs to;
+  `configured` always uses the configured key. Anthropic's
+  `subscriptionPassthrough` controls Claude subscription logins. See
+  [docs/subscription-credentials.md](docs/subscription-credentials.md).
 - `enabled: false`: turn the provider off. Requests for its models are
   answered with an error that names the setting, and it is never used as a
   fallback.

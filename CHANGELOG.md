@@ -62,6 +62,15 @@ Work that landed after the `v2.1.0` tag.
 
 ### Security
 
+- A client's own upstream credential is forwarded only on a native, primary
+  route to the provider it belongs to. Before, every route forwarded it ahead
+  of the configured key, so a translated or fallback route could send a Claude
+  subscription token or an Anthropic key to OpenAI or another provider. New
+  `providers.<id>.credentialMode` (`client-passthrough` by default, or
+  `configured`). A Claude subscription request is pinned to the requested
+  Anthropic model with no fallback or retry, and can be refused with
+  `providers.anthropic.subscriptionPassthrough: false`. Attempts record
+  `credential_class`; subscription traffic is not counted as API spend.
 - Startup warns when content logging is on and the gateway binds a
   non-loopback host, because the local log then holds prompts and responses
   from every client on the network (D-015).

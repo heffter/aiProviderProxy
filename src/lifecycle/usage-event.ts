@@ -98,6 +98,7 @@ export interface CanonicalUsageEvent {
     fallbackFrom?: string;
     fallbackTrigger?: string;
     accountLabel?: string;
+    credentialClass?: 'subscription' | 'client' | 'configured';
   };
 
   provenance: UsageProvenance;
@@ -327,6 +328,7 @@ export function buildUsageEvent(input: UsageEventInput): CanonicalUsageEvent {
       fallbackFrom: attempt.routing.fallbackFrom,
       fallbackTrigger: attempt.routing.fallbackTrigger,
       accountLabel: attempt.routing.accountLabel,
+      credentialClass: attempt.routing.credentialClass,
     },
 
     provenance: input.provenance,

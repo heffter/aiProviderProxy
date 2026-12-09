@@ -29,6 +29,11 @@ export interface RoutingContext {
   fallbackFrom?: string;
   fallbackTrigger?: string;
   accountLabel?: string;
+  /**
+   * Whose credential the attempt used (Task 33): `subscription` (the client's
+   * Claude subscription token), `client` (another client key) or `configured`.
+   */
+  credentialClass?: 'subscription' | 'client' | 'configured';
 }
 
 /** Wall-clock (UTC ISO-8601) plus a monotonic millisecond reading. */
