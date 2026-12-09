@@ -39,6 +39,9 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
   (the default), or the state is dropped and declared in `x-aipp-transform`
   (`routing.continuation.onBoundState: transform`). A dropped `cache_control`
   is always declared.
+- Operator commands `aipp doctor`, `aipp quota status` and
+  `aipp policy explain` (see `docs/operator.md`). They are read-only, print no
+  secrets, list unresolved liability first and state the guarantee scope.
 - Amazon Bedrock provider (`bedrock`) on the OpenAI-compatible Runtime
   endpoint, for Responses and Chat Completions. Auth is a Bedrock API key; the
   Region comes from `providers.bedrock.region`. Every Responses request is

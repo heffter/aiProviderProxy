@@ -57,7 +57,7 @@ export interface BuildRegistryDeps {
  * (where the adapter allows passthrough) first, then the key. Ollama takes no
  * key.
  */
-const PROVIDER_KEY_ENV: Readonly<Record<string, string>> = {
+export const PROVIDER_KEY_ENV: Readonly<Record<string, string>> = {
   anthropic: 'ANTHROPIC_API_KEY',
   openai: 'OPENAI_API_KEY',
   zai: 'ZAI_API_KEY',

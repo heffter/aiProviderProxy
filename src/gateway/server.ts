@@ -35,6 +35,7 @@ import type {
   ProviderAdapter,
   ProviderUsage,
   Transport,
+  UpstreamProtocol,
 } from '../providers/types.js';
 import { resolveModel } from '../models/index.js';
 import { buildModelRegistry } from '../models/builtin.js';
@@ -731,6 +732,33 @@ interface RequestSession {
   routeReason: string;
 }
 
+/** One candidate hop as `aipp policy explain` reports it (Task 41). */
+export interface ExplainedHop {
+  role: 'primary' | 'fallback';
+  provider: string;
+  model: string;
+  account?: string;
+  /** Whether the client's body is forwarded without protocol translation. */
+  native: boolean;
+  credentialClass: CredentialClass;
+  eligibility: { status: string; reason: string };
+  continuation: { action: 'allow' } | { action: 'reject'; reason: string };
+  /** What the hop would change, as `x-aipp-transform` would declare it. */
+  transforms: string[];
+  coolingDown: boolean;
+}
+
+/** How a request would be routed (Task 41). */
+export interface RouteExplanation {
+  requestedModel: string;
+  policy: string;
+  reason: string;
+  complexity?: string;
+  boundState: BoundStateKind[];
+  continuationPolicy: ContinuationPolicy;
+  hops: ExplainedHop[];
+}
+
 /** One request's provider-bound state (Task 38). */
 interface ContinuationGuard {
   surface: ContinuationSurface;
@@ -1274,6 +1302,124 @@ export class Gateway {
     };
     decision.policy = `policy:${resolution.resolvedBy}`;
     decision.reason = resolution.reason;
+  }
+
+  /**
+   * Explain how a request would be routed, without dispatching anything
+   * (`aipp policy explain`, Task 41). Uses the same planning, credential,
+   * eligibility, continuation and cooldown logic as a real request, so the
+   * explanation cannot drift from behaviour. Session pins are not applied:
+   * the CLI has no session.
+   * @returns null when the requested model resolves to no provider.
+   */
+  explain(input: {
+    surface: ContinuationSurface;
+    body: Record<string, unknown>;
+    headers?: Record<string, string>;
+  }): RouteExplanation | null {
+    const headers = input.headers ?? {};
+    const requestedModel =
+      typeof input.body.model === 'string' ? input.body.model : '';
+    const route = this.planRouteFor(
+      requestedModel,
+      input.body,
+      undefined,
+      headers,
+    );
+    if (!route) {
+      return null;
+    }
+    const clientProtocol =
+      input.surface === 'anthropic_messages' ? 'anthropic' : input.surface;
+    const native = (provider: string): boolean =>
+      input.surface === 'anthropic_messages'
+        ? provider === 'anthropic'
+        : this.speaks(provider, input.surface);
+    const guard = this.continuationFor(
+      input.surface,
+      input.body,
+      undefined,
+      input.surface === 'openai_responses' && native(route.primary.provider)
+        ? { encrypted_reasoning: route.primary.provider }
+        : {},
+    );
+    const kind = classifyClientCredential(headers);
+    const candidates = [route.primary, ...route.fallbacks];
+    const hops = candidates.map((c, i): ExplainedHop => {
+      const hop: RoutingHop = { provider: c.provider, model: c.model };
+      const accounts = this.accountsFor(c.provider);
+      if (accounts.length > 0) {
+        hop.accountLabel = accounts[0];
+      }
+      const isNative = native(c.provider);
+      const auth = this.hopHeaders(headers, kind, {
+        provider: c.provider,
+        native: isNative,
+        primary: i === 0,
+      });
+      const eligibility = this.hopEligibility(
+        c.provider,
+        hop.accountLabel,
+        auth.credentialClass,
+      );
+      const continuation = this.continuationCheck(guard, hop, isNative);
+      let upstream = 'unknown';
+      // A native hop's own rewrites (model alias, Bedrock store:false) are
+      // found the way the request path finds them: serialize and compare.
+      let nativeChanges: string[] = [];
+      try {
+        const adapter = this.deps.registry.get(c.provider);
+        upstream = adapter.upstreamProtocols[0];
+        if (isNative) {
+          const serialized = adapter.serializeRequest({
+            model: c.model,
+            stream: false,
+            body: { ...input.body, model: c.model },
+            headers: {},
+            upstreamProtocol: clientProtocol as UpstreamProtocol,
+          });
+          nativeChanges = nativeBody(
+            JSON.stringify(input.body),
+            serialized.body ?? '',
+            { model: i === 0 ? 'alias' : 'reliability' },
+          ).transforms;
+        }
+      } catch {
+        // an unregistered provider is reported through `upstream: unknown`
+      }
+      return {
+        role: i === 0 ? 'primary' : 'fallback',
+        provider: c.provider,
+        model: c.model,
+        ...(hop.accountLabel ? { account: hop.accountLabel } : {}),
+        native: isNative,
+        credentialClass: auth.credentialClass,
+        eligibility: {
+          status: eligibility.status,
+          reason: eligibility.reason,
+        },
+        continuation:
+          continuation.action === 'reject'
+            ? { action: 'reject', reason: continuation.reason }
+            : { action: 'allow' },
+        transforms: [
+          ...(isNative
+            ? nativeChanges
+            : [protocolTransform(clientProtocol, upstream)]),
+          ...(continuation.action === 'allow' ? continuation.transforms : []),
+        ],
+        coolingDown: !this.cooldown.isAvailable(c.provider),
+      };
+    });
+    return {
+      requestedModel,
+      policy: route.policy,
+      reason: route.reason,
+      ...(route.complexity ? { complexity: route.complexity } : {}),
+      boundState: guard.kinds,
+      continuationPolicy: guard.policy,
+      hops,
+    };
   }
 
   /** Handle a single request. Never throws for ordinary errors. */

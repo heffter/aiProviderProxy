@@ -1,0 +1,334 @@
+/**
+ * Operator reports (Task 41, PRD s16): `aipp doctor`, `aipp quota status`
+ * and `aipp policy explain`. Each is a pure function from state to lines, so
+ * the CLI commands stay thin and the output is testable. Every report states
+ * the limits of what aipp guarantees, and shows unresolved liability first.
+ */
+
+import type { Config } from '../config/index.js';
+import { resolveCredential } from '../config/credentials.js';
+// The same loopback test the server uses to decide whether a token is needed.
+import { isLoopbackHost } from '../config/loader.js';
+import type { CredentialRef } from '../config/schema.js';
+import { DEFAULT_CREDENTIAL_MODE } from '../gateway/credential-policy.js';
+import type { RouteExplanation } from '../gateway/server.js';
+import type { Reservation, WindowTotals } from '../ops/budget/ledger.js';
+import type { PricingStats } from '../ops/pricing/store.js';
+import { PINNING_MODES } from '../routing/session.js';
+
+/** The scope statement every spend-related report carries. */
+export const GUARANTEE_SCOPE =
+  'Spend admission is best-effort (soft): it admits on estimated liability ' +
+  'and is not a spend guarantee. Hard mode is not available. Set a ' +
+  'provider-side spending limit as well.';
+
+/** A report: lines to print, and how many need the operator's attention. */
+export interface Report {
+  lines: string[];
+  warnings: number;
+}
+
+const usd = (n: number, digits = 4): string => `$${n.toFixed(digits)}`;
+
+/** Everything `aipp doctor` reads besides the config. */
+export interface DoctorContext {
+  version: string;
+  nodeVersion: string;
+  platform: string;
+  env: NodeJS.ProcessEnv;
+  /** Registered provider ids and which are disabled. */
+  providers: Array<{ id: string; disabled: boolean }>;
+  /** Env var each provider reads its key from (absent: takes no key). */
+  keyEnv: Readonly<Record<string, string>>;
+  pricing?: PricingStats;
+  policyLoaded: boolean;
+}
+
+/**
+ * `aipp doctor`: versions, network exposure, durability, egress guard,
+ * credential modes, spend guarantee scope and routing safety settings.
+ * Never prints a secret: only whether one is configured.
+ */
+export function doctorReport(config: Config, ctx: DoctorContext): Report {
+  const lines: string[] = [];
+  let warnings = 0;
+  const warn = (text: string): void => {
+    warnings += 1;
+    lines.push(`  WARN ${text}`);
+  };
+
+  lines.push(
+    `aipp ${ctx.version}  node ${ctx.nodeVersion}  ${ctx.platform}`,
+    '',
+    'Network',
+  );
+  const { host, port, accessToken } = config.server;
+  lines.push(`  listening on ${host}:${port}`);
+  if (!isLoopbackHost(host) && accessToken === null) {
+    warn(
+      `${host} is not loopback and no server.accessToken is set: anyone on the network can use your provider keys`,
+    );
+  } else {
+    lines.push(
+      `  access token: ${accessToken === null ? 'none (loopback only)' : 'configured'}`,
+    );
+  }
+
+  const sqlite = config.storage.sqlite;
+  lines.push(
+    '',
+    'Durability',
+    `  sqlite synchronous=${sqlite.synchronous} busyTimeoutMs=${sqlite.busyTimeoutMs}`,
+  );
+  if (sqlite.synchronous === 'normal') {
+    warn(
+      'synchronous=normal: the last commits (spend reservations, telemetry) can be lost on power failure',
+    );
+  }
+
+  lines.push(
+    '',
+    'Egress guard',
+    '  socket-level SSRF guard: on (private, loopback and link-local destinations refused)',
+  );
+  const providerEntries = config.providers as Record<
+    string,
+    | {
+        allowPrivateNetwork?: boolean;
+        credentialMode?: string;
+        credential?: CredentialRef;
+        baseUrl?: string;
+      }
+    | undefined
+  >;
+  for (const [id, entry] of Object.entries(providerEntries)) {
+    if (entry?.allowPrivateNetwork) {
+      warn(`providers.${id}.allowPrivateNetwork is on`);
+    }
+  }
+  if (config.integrations.tokemetry.allowPrivateNetwork) {
+    warn('integrations.tokemetry.allowPrivateNetwork is on');
+  }
+
+  lines.push('', 'Providers');
+  for (const { id, disabled } of ctx.providers) {
+    const entry = providerEntries[id];
+    const keyVar = ctx.keyEnv[id];
+    let key = 'no key needed';
+    if (entry?.credential) {
+      key =
+        resolveCredential(entry.credential, ctx.env) !== undefined
+          ? 'key: credentialRef'
+          : 'key: credentialRef UNRESOLVED';
+    } else if (keyVar) {
+      key = ctx.env[keyVar] ? `key: ${keyVar}` : `no key (${keyVar} unset)`;
+    }
+    const mode = entry?.credentialMode ?? DEFAULT_CREDENTIAL_MODE;
+    lines.push(
+      `  ${id.padEnd(11)} ${disabled ? 'disabled' : 'enabled '}  ${key}  credentials=${mode}` +
+        (entry?.baseUrl ? `  baseUrl=${entry.baseUrl}` : ''),
+    );
+    if (key.endsWith('UNRESOLVED')) {
+      warn(`providers.${id}.credential resolves to nothing`);
+    }
+  }
+
+  const budget = config.budget;
+  lines.push('', 'Spend', `  ${GUARANTEE_SCOPE}`);
+  if (!budget.enabled) {
+    lines.push('  budget: disabled (nothing is admitted or blocked)');
+  } else {
+    lines.push(
+      `  budget: daily ${usd(budget.dailyUsd, 2)}, hourly ${usd(budget.hourlyUsd, 2)}, per request ${usd(budget.perRequestUsd, 2)}, on breach ${budget.onBreach}`,
+    );
+  }
+  if (!ctx.pricing?.fetchedAt) {
+    warn(
+      'no price snapshot: every model is unpriced, so budgets admit with no liability',
+    );
+  } else {
+    lines.push(
+      `  prices: ${ctx.pricing.knownModels} model(s), fetched ${ctx.pricing.fetchedAt}${ctx.pricing.stale ? ' (expired)' : ''}`,
+    );
+    if (ctx.pricing.stale) {
+      warn('the price snapshot has expired');
+    }
+  }
+
+  const routing = config.routing;
+  lines.push(
+    '',
+    'Routing',
+    `  mode: ${routing.mode}${PINNING_MODES.has(routing.mode) ? ' (sessions pinned)' : ''}`,
+    `  provider-bound state: ${routing.continuation.onBoundState}`,
+    `  eligibility records: ${routing.eligibility.length} configured + built-ins`,
+    `  routing policy file: ${routing.policy.enforce ? (ctx.policyLoaded ? 'enforced' : 'enforce on, but no valid file') : 'not enforced'}`,
+  );
+  if (routing.policy.enforce && !ctx.policyLoaded) {
+    warn('routing.policy.enforce is on but no valid policy file was found');
+  }
+
+  lines.push(
+    '',
+    warnings === 0 ? 'No problems found.' : `${warnings} warning(s).`,
+  );
+  return { lines, warnings };
+}
+
+/** Everything `aipp quota status` reads. */
+export interface QuotaContext {
+  budget: Config['budget'];
+  totals: WindowTotals;
+  open: Reservation[];
+}
+
+/**
+ * `aipp quota status`: headroom per window after booked spend and open
+ * liability. Uncertain calls come first: their liability counts against the
+ * budget until an operator releases it.
+ */
+export function quotaReport(ctx: QuotaContext): Report {
+  const lines: string[] = [];
+  const uncertain = ctx.open.filter((r) => r.state === 'uncertain');
+  const inFlight = ctx.open.filter((r) => r.state !== 'uncertain');
+  let warnings = 0;
+
+  if (uncertain.length > 0) {
+    warnings += 1;
+    const held = uncertain.reduce((sum, r) => sum + r.liabilityUsd, 0);
+    lines.push(
+      `UNRESOLVED: ${uncertain.length} uncertain call(s) hold ${usd(held)} of liability.`,
+      '  Each may or may not have been billed. Check the provider, then:',
+      '  aipp budget release <id> --reason "<what you found>" [--actual <usd>]',
+    );
+    for (const r of uncertain) {
+      lines.push(
+        `  ${r.id}  ${usd(r.liabilityUsd, 6)}  ${r.provider}/${r.model}  since ${new Date(r.updatedAt).toISOString()}`,
+      );
+    }
+    lines.push('');
+  }
+
+  lines.push(GUARANTEE_SCOPE);
+  const b = ctx.budget;
+  if (!b.enabled) {
+    lines.push('Budget is disabled: nothing is admitted or blocked.');
+  }
+  const t = ctx.totals;
+  const row = (
+    name: string,
+    limit: number,
+    booked: number,
+    liability: number,
+  ): string => {
+    const headroom = Math.max(0, limit - booked - liability);
+    return `${name.padEnd(9)} limit ${usd(limit, 2)}  booked ${usd(booked)}  open liability ${usd(liability)}  headroom ${usd(headroom)}`;
+  };
+  lines.push(
+    row('today', b.dailyUsd, t.dailyCommitted, t.dailyLiability),
+    row('this hour', b.hourlyUsd, t.hourlyCommitted, t.hourlyLiability),
+    `per request: ceiling ${usd(b.perRequestUsd, 2)} (estimated liability of one hop)`,
+    `in flight: ${inFlight.length} reservation(s)`,
+  );
+  for (const r of inFlight) {
+    lines.push(
+      `  ${r.id}  ${r.state}  ${usd(r.liabilityUsd, 6)}  ${r.provider}/${r.model}`,
+    );
+  }
+  return { lines, warnings };
+}
+
+/** The admission inputs for `aipp policy explain`. */
+export interface ExplainAdmission {
+  budget: Config['budget'];
+  totals?: WindowTotals;
+  /** Estimated liability per hop index; undefined when unpriced. */
+  liability: Array<number | undefined>;
+}
+
+/**
+ * `aipp policy explain`: the candidate hops in order, why any is excluded,
+ * what each would transform, and the admission math for each.
+ */
+export function explainReport(
+  explanation: RouteExplanation,
+  admission: ExplainAdmission,
+): Report {
+  const lines: string[] = [];
+  let warnings = 0;
+  lines.push(
+    `requested ${explanation.requestedModel}: ${explanation.policy} (${explanation.reason})` +
+      (explanation.complexity ? `, complexity ${explanation.complexity}` : ''),
+  );
+  if (explanation.boundState.length > 0) {
+    lines.push(
+      `provider-bound state: ${explanation.boundState.join(', ')} (policy: ${explanation.continuationPolicy})`,
+    );
+  }
+  const b = admission.budget;
+  const t = admission.totals;
+  let dispatchable = 0;
+  explanation.hops.forEach((hop, i) => {
+    const excluded: string[] = [];
+    if (hop.eligibility.status !== 'allowed') {
+      excluded.push(`eligibility: ${hop.eligibility.reason}`);
+    }
+    if (hop.continuation.action === 'reject') {
+      excluded.push(`continuation: ${hop.continuation.reason}`);
+    }
+    if (hop.coolingDown) {
+      excluded.push('cooling down after repeated failures');
+    }
+    if (excluded.length === 0) {
+      dispatchable += 1;
+    }
+    lines.push(
+      '',
+      `${i + 1}. ${hop.role} ${hop.provider}/${hop.model}${hop.account ? ` (account ${hop.account})` : ''}`,
+      `   ${hop.native ? 'native' : 'translated'}, credential ${hop.credentialClass}, eligibility ${hop.eligibility.status}`,
+      `   transforms: ${hop.transforms.length > 0 ? hop.transforms.join(', ') : 'none'}`,
+    );
+    for (const e of excluded) {
+      lines.push(`   EXCLUDED ${e}`);
+    }
+    const liability = admission.liability[i];
+    if (!b.enabled || hop.credentialClass === 'subscription') {
+      lines.push(
+        `   admission: not applied (${b.enabled ? 'subscription traffic' : 'budget disabled'})`,
+      );
+    } else if (liability === undefined) {
+      lines.push('   admission: unpriced model, admitted with no liability');
+    } else {
+      const reasons: string[] = [];
+      if (liability > b.perRequestUsd) {
+        reasons.push(`over per-request ${usd(b.perRequestUsd, 2)}`);
+      }
+      if (t && t.dailyCommitted + t.dailyLiability >= b.dailyUsd) {
+        reasons.push('daily window full');
+      }
+      if (t && t.hourlyCommitted + t.hourlyLiability >= b.hourlyUsd) {
+        reasons.push('hourly window full');
+      }
+      const verdict =
+        reasons.length === 0
+          ? 'admit'
+          : `breach (${reasons.join(', ')}) -> ${b.onBreach}`;
+      lines.push(
+        `   admission: liability ${usd(liability, 6)}` +
+          (t
+            ? `; daily ${usd(t.dailyCommitted + t.dailyLiability)} of ${usd(b.dailyUsd, 2)}, hourly ${usd(t.hourlyCommitted + t.hourlyLiability)} of ${usd(b.hourlyUsd, 2)}`
+            : '') +
+          ` -> ${verdict}`,
+      );
+    }
+  });
+  if (dispatchable === 0) {
+    warnings += 1;
+    lines.push(
+      '',
+      'No candidate can be dispatched: the request would be refused.',
+    );
+  }
+  lines.push('', GUARANTEE_SCOPE);
+  return { lines, warnings };
+}

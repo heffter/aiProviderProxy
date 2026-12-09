@@ -58,12 +58,19 @@ aipp config show               Print the effective config (secrets redacted)
 aipp content-log on|off|status Toggle local request-content logging (+ disclosure)
 aipp tokemetry status|dlq      Exporter health / dead-lettered events
 aipp policy replay             Simulate a routing policy over the routing log
+aipp policy explain <model>    Explain one route: candidates, exclusions, admission
 aipp alerts recent|counts      Recent alerts or counts by type
 aipp cache stats|clear         Response-cache stats / clear
+aipp budget status|release     Spend, open reservations; release an uncertain one
+aipp quota status              Budget headroom and unresolved liability
+aipp doctor                    Check exposure, durability, credentials, guarantees
 aipp mesh status|on|off        Toggle the local mesh learning store
 aipp service template          Print a run-at-boot service definition
 aipp migrate-from-relayplane   Import an existing ~/.relayplane install
 ```
+
+See [docs/operator.md](docs/operator.md) for `doctor`, `quota` and
+`policy explain`.
 
 ## Configuration
 

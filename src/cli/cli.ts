@@ -54,6 +54,23 @@ import { userInfo } from 'node:os';
 import { SqliteLedgerStore } from '../ops/budget/ledger.js';
 import { dailyWindow, hourlyWindow } from '../ops/budget/index.js';
 import { openDb } from '../ops/sqlite.js';
+import { estimateLiability } from '../ops/budget/liability.js';
+import type { WindowTotals } from '../ops/budget/ledger.js';
+import { PriceSnapshotStore } from '../ops/pricing/store.js';
+import { createGateway } from '../gateway/server.js';
+import {
+  buildProviderRegistry,
+  PROVIDER_KEY_ENV,
+  type ProviderEntryConfig,
+} from '../gateway/providers.js';
+import type { ContinuationSurface } from '../routing/continuation.js';
+import { PRODUCT_VERSION } from '../identity.js';
+import {
+  doctorReport,
+  explainReport,
+  quotaReport,
+  type Report,
+} from './operator.js';
 
 /** Commands available on the new CLI surface. */
 export const COMMANDS = [
@@ -65,6 +82,8 @@ export const COMMANDS = [
   'alerts',
   'cache',
   'budget',
+  'quota',
+  'doctor',
   'mesh',
   'service',
   'migrate-from-relayplane',
@@ -185,10 +204,12 @@ function helpText(): string {
     '  config show               Print the effective config with secrets redacted',
     '  content-log on|off|status Toggle or show request/response content logging',
     '  tokemetry status|dlq      Show exporter health or dead-lettered events',
-    '  policy replay             Simulate a policy over the routing log',
+    '  policy replay|explain     Simulate a policy over the routing log, or explain one route',
     '  alerts recent|counts      Show recent alerts or counts by type',
     '  cache stats|clear         Show cache stats or clear the cache',
     '  budget status|release     Show spend and open reservations, or release one',
+    '  quota status              Show budget headroom and unresolved liability',
+    '  doctor                    Check versions, exposure, durability and credentials',
     '  mesh status|on|off        Toggle the local mesh learning store',
     '  service template          Print a run-at-boot service definition',
     '  migrate-from-relayplane   Import an existing ~/.relayplane install',
@@ -322,7 +343,9 @@ function toReplayRecord(rec: Record<string, unknown>): ReplayRecord {
  */
 function cmdPolicy(args: string[], io: CliIO): number {
   if (args[0] !== 'replay') {
-    io.err('usage: aipp policy replay [--policy <file>] [--log <file>]');
+    io.err(
+      'usage: aipp policy replay [--policy <file>] [--log <file>] | aipp policy explain <model> ...',
+    );
     return 2;
   }
   const policyPath = flagValue(args, '--policy') ?? policyFilePath();
@@ -469,6 +492,228 @@ function usd(amount: number, digits = 4): string {
  * gateway. Release clears an uncertain reservation's liability and writes an
  * audit row; it is the only way uncertain liability goes away.
  */
+/** Print a report; exit 1 when it found something to fix. */
+function printReport(io: CliIO, report: Report): number {
+  for (const line of report.lines) {
+    io.out(line);
+  }
+  return report.warnings > 0 ? 1 : 0;
+}
+
+/**
+ * `aipp doctor` (Task 41): versions, network exposure, durability, egress
+ * guard, credential modes and the spend guarantee scope. Exits 1 when it
+ * finds something to fix. Prints whether secrets are configured, never them.
+ */
+function cmdDoctor(io: CliIO, file: string): number {
+  try {
+    const { config, warnings } = loadConfig(file);
+    for (const w of warnings) {
+      io.err(`warning: ${w}`);
+    }
+    // Only the provider list is needed here. Credentials are left out so an
+    // unresolved credentialRef is reported as a warning below instead of
+    // aborting the whole check.
+    const providers = Object.fromEntries(
+      Object.entries(
+        config.providers as Record<string, ProviderEntryConfig | undefined>,
+      ).map(([id, e]) => [id, e ? { ...e, credential: undefined } : e]),
+    );
+    const registry = buildProviderRegistry({
+      env: process.env,
+      providers,
+      warn: (m) => io.err(`warning: ${m}`),
+    });
+    const disabled = registry.disabledIds();
+    const pricing = new PriceSnapshotStore({
+      path: dataFile('pricing-snapshot.json'),
+    });
+    pricing.load();
+    return printReport(
+      io,
+      doctorReport(config, {
+        version: PRODUCT_VERSION,
+        nodeVersion: process.version,
+        platform: `${process.platform}/${process.arch}`,
+        env: process.env,
+        providers: registry
+          .ids()
+          .sort()
+          .map((id) => ({ id, disabled: disabled.has(id) })),
+        keyEnv: PROVIDER_KEY_ENV,
+        pricing: pricing.stats(),
+        policyLoaded:
+          config.routing.policy.enforce && loadPolicyFile() !== null,
+      }),
+    );
+  } catch (err) {
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  }
+}
+
+/**
+ * `aipp quota status` (Task 41): headroom per window after booked spend and
+ * open liability, with unresolved (uncertain) calls listed first.
+ */
+async function cmdQuota(
+  args: string[],
+  io: CliIO,
+  file: string,
+): Promise<number> {
+  if (args[0] !== 'status') {
+    io.err('usage: aipp quota status');
+    return 2;
+  }
+  try {
+    const { config } = loadConfig(file);
+    const db = openDb(dataFile('budget.db'));
+    try {
+      const ledger = new SqliteLedgerStore(db);
+      const now = Date.now();
+      return printReport(
+        io,
+        quotaReport({
+          budget: config.budget,
+          totals: ledger.totals(dailyWindow(now), hourlyWindow(now)),
+          open: await ledger.listOpen(),
+        }),
+      );
+    } finally {
+      db.close();
+    }
+  } catch (err) {
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  }
+}
+
+const EXPLAIN_USAGE =
+  'usage: aipp policy explain <model> [--surface messages|responses|chat] ' +
+  '[--prompt <text>] [--body <file.json>] [--header <name>=<value>]...';
+
+/** A minimal request body for `policy explain`, per surface. */
+function explainBody(
+  surface: ContinuationSurface,
+  model: string,
+  prompt: string,
+): Record<string, unknown> {
+  if (surface === 'openai_responses') {
+    return { model, input: prompt, max_output_tokens: 1024 };
+  }
+  return {
+    model,
+    max_tokens: 1024,
+    messages: [{ role: 'user', content: prompt }],
+  };
+}
+
+/**
+ * `aipp policy explain` (Task 41): candidates in order, exclusion reasons,
+ * transforms and admission math for one request, computed by the gateway's
+ * own routing code without sending anything.
+ */
+async function cmdPolicyExplain(
+  args: string[],
+  io: CliIO,
+  file: string,
+): Promise<number> {
+  const surfaces: Record<string, ContinuationSurface> = {
+    messages: 'anthropic_messages',
+    responses: 'openai_responses',
+    chat: 'openai_chat',
+  };
+  let model: string | undefined;
+  let surface: ContinuationSurface = 'anthropic_messages';
+  let prompt = 'hello';
+  let bodyFile: string | undefined;
+  const headers: Record<string, string> = {};
+  for (let i = 1; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--surface' && surfaces[args[i + 1] ?? '']) {
+      surface = surfaces[args[++i]];
+    } else if (a === '--prompt' && args[i + 1] !== undefined) {
+      prompt = args[++i];
+    } else if (a === '--body' && args[i + 1] !== undefined) {
+      bodyFile = args[++i];
+    } else if (a === '--header' && (args[i + 1] ?? '').includes('=')) {
+      const [name, ...rest] = args[++i].split('=');
+      headers[name.toLowerCase()] = rest.join('=');
+    } else if (!a.startsWith('--') && model === undefined) {
+      model = a;
+    } else {
+      io.err(EXPLAIN_USAGE);
+      return 2;
+    }
+  }
+  if (!model && !bodyFile) {
+    io.err(EXPLAIN_USAGE);
+    return 2;
+  }
+  try {
+    const { config } = loadConfig(file);
+    const body = bodyFile
+      ? (JSON.parse(readFileSync(bodyFile, 'utf8')) as Record<string, unknown>)
+      : explainBody(surface, model as string, prompt);
+    if (model) {
+      body.model = model;
+    }
+    const gateway = createGateway({
+      config,
+      registry: buildProviderRegistry({
+        env: process.env,
+        providers: config.providers as Record<string, ProviderEntryConfig>,
+      }),
+      transport: async () => {
+        throw new Error('policy explain never dispatches');
+      },
+    });
+    const explanation = gateway.explain({ surface, body, headers });
+    if (!explanation) {
+      io.err(`error: unknown model "${String(body.model)}"`);
+      return 1;
+    }
+    const pricing = new PriceSnapshotStore({
+      path: dataFile('pricing-snapshot.json'),
+    });
+    pricing.load();
+    const snapshot = pricing.current();
+    const settings = config.budget.admission;
+    const liability = explanation.hops.map((hop) =>
+      estimateLiability(
+        snapshot,
+        { provider: hop.provider, model: hop.model, body },
+        settings,
+      ),
+    );
+    let totals: WindowTotals | undefined;
+    const ledgerFile = dataFile('budget.db');
+    if (existsSync(ledgerFile)) {
+      const db = openDb(ledgerFile);
+      try {
+        const now = Date.now();
+        totals = new SqliteLedgerStore(db).totals(
+          dailyWindow(now),
+          hourlyWindow(now),
+        );
+      } finally {
+        db.close();
+      }
+    }
+    return printReport(
+      io,
+      explainReport(explanation, {
+        budget: config.budget,
+        liability,
+        ...(totals ? { totals } : {}),
+      }),
+    );
+  } catch (err) {
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  }
+}
+
 async function cmdBudget(args: string[], io: CliIO): Promise<number> {
   const sub = args[0];
   if (sub !== 'status' && sub !== 'release') {
@@ -656,7 +901,13 @@ export async function runCli(
     case 'tokemetry':
       return cmdTokemetry(args, io, deps);
     case 'policy':
-      return cmdPolicy(args, io);
+      return args[0] === 'explain'
+        ? cmdPolicyExplain(args, io, file)
+        : cmdPolicy(args, io);
+    case 'quota':
+      return cmdQuota(args, io, file);
+    case 'doctor':
+      return cmdDoctor(io, file);
     case 'alerts':
       return cmdAlerts(args, io, file);
     case 'cache':
