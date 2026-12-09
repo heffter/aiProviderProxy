@@ -12,6 +12,15 @@ Work that landed after the `v2.1.0` tag.
   reasons are recorded on later attempts, in the Tokemetry export and in the
   routing log. Built-in records keep today's behaviour. See
   `docs/eligibility.md`.
+- Native routes forward the client's request body bytes unchanged when
+  nothing in the body changes. Unknown fields, key order and whitespace
+  survive. Any rewrite (alias, fallback, tool policy, translation) is
+  declared in the `x-aipp-transform` response header. See
+  `docs/native-relay.md`.
+- Native routes relay rate-limit, retry and request-id headers from the
+  provider.
+- The fixture recorder has a raw-byte mode that stores digests of inbound
+  and outbound bodies to prove preservation.
 
 ### Fixed
 
@@ -148,6 +157,10 @@ Work that landed after the `v2.1.0` tag.
 
 ### Changed
 
+- An upstream error on a native route is relayed with the provider's own
+  status and body. For example, an Anthropic 500 is no longer turned into a
+  gateway 529 `overloaded_error`. Translated routes keep the gateway
+  envelope.
 - Reported coverage moved from 95.77% to 91.88% lines. No source or test
   changed: vitest 4's v8 provider remaps coverage more accurately, so the new
   figure is a better measurement rather than a regression. Both sit well above

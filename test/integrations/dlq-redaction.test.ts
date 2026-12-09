@@ -120,6 +120,8 @@ describe('error-response redaction', () => {
     };
     const res = await gateway.handle(req);
     expect(res.status).toBe(401);
-    expect(res.body).not.toContain(SECRET); // generic message, no upstream body
+    // Task 35 relays the native upstream error body, through redaction.
+    expect(res.body).not.toContain(SECRET);
+    expect(res.body).toContain('<redacted:secret>');
   });
 });

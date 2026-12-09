@@ -92,6 +92,10 @@ sections:
 
 `aipp config show` prints the resolved config with secrets redacted.
 
+On native routes aipp forwards the client's request bytes unchanged unless it
+has to rewrite something, and says so in `x-aipp-transform`; see
+[docs/native-relay.md](docs/native-relay.md).
+
 Eligibility records decide which provider, account and credential
 combinations may be used at all; see [docs/eligibility.md](docs/eligibility.md).
 

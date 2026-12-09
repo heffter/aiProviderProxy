@@ -25,12 +25,12 @@ test/fixtures/
 
 ## Tooling (`test/fixtures/tools/`)
 
-| File | Purpose |
-|---|---|
-| `scrubber.ts` | Removes prompt/response text and every credential family; preserves structure (block types, roles, model ids, tool schemas, event ordering, usage numbers). |
-| `recorder.ts` | Shapes a raw interaction into a scrubbed fixture; opt-in via `AIPP_RECORD_FIXTURES`. |
-| `corpus.ts` | Case-directory layout, the `recordCorpusCase` tap, and the linter. |
-| `lint-corpus.ts` | CLI wrapper that lints the committed corpus and prints the coverage matrix. |
+| File             | Purpose                                                                                                                                                     |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scrubber.ts`    | Removes prompt/response text and every credential family; preserves structure (block types, roles, model ids, tool schemas, event ordering, usage numbers). |
+| `recorder.ts`    | Shapes a raw interaction into a scrubbed fixture; opt-in via `AIPP_RECORD_FIXTURES`.                                                                        |
+| `corpus.ts`      | Case-directory layout, the `recordCorpusCase` tap, and the linter.                                                                                          |
+| `lint-corpus.ts` | CLI wrapper that lints the committed corpus and prints the coverage matrix.                                                                                 |
 
 ### Scrubbing guarantees (enforced by `lint-corpus`)
 
@@ -58,6 +58,16 @@ The proxy-side tap is `recordExchange(rawCapture, provider)` (auto-named) or
 > smoke-tested against a running proxy in this environment (it cannot be built
 > here). It is guarded and behavior-neutral by construction; verify on first
 > real capture.
+
+### Raw-byte mode (Task 35)
+
+A capture can also carry the exact request body bytes the client sent and the
+gateway forwarded: `bytes: { inbound, outbound }` on the raw capture. The
+fixture keeps only their SHA-256 and length, plus `identical`, never the
+content. Parsed bodies cannot prove byte preservation; these digests can. The
+field is additive: fixtures without it are unchanged and `schemaVersion` stays
+
+1. See `docs/native-relay.md`.
 
 ## Linting
 
@@ -91,41 +101,41 @@ real capture):
 
 ### anthropic (`POST /v1/messages`, `POST /v1/messages/count_tokens`)
 
-| Case | Streaming | Status |
-|---|---|---|
-| plain-text | non-streaming + streaming | pending |
-| system-blocks | non-streaming | pending |
-| tools-and-tool-result | non-streaming + streaming | pending |
-| extended-thinking | non-streaming + streaming | pending |
-| prompt-caching-cache-control | non-streaming | pending |
-| count-tokens | non-streaming | pending |
-| error-4xx | non-streaming | pending |
-| error-429 | non-streaming | pending (where reproducible) |
-| error-5xx | non-streaming | pending (where reproducible) |
+| Case                         | Streaming                 | Status                       |
+| ---------------------------- | ------------------------- | ---------------------------- |
+| plain-text                   | non-streaming + streaming | pending                      |
+| system-blocks                | non-streaming             | pending                      |
+| tools-and-tool-result        | non-streaming + streaming | pending                      |
+| extended-thinking            | non-streaming + streaming | pending                      |
+| prompt-caching-cache-control | non-streaming             | pending                      |
+| count-tokens                 | non-streaming             | pending                      |
+| error-4xx                    | non-streaming             | pending                      |
+| error-429                    | non-streaming             | pending (where reproducible) |
+| error-5xx                    | non-streaming             | pending (where reproducible) |
 
 ### openai-chat (`POST /v1/chat/completions`, `openai` backend)
 
-| Case | Streaming | Status |
-|---|---|---|
-| text | non-streaming + streaming | pending |
-| tools | non-streaming + streaming | pending |
-| error-429 | non-streaming | pending (where reproducible) |
-| error-5xx | non-streaming | pending (where reproducible) |
+| Case      | Streaming                 | Status                       |
+| --------- | ------------------------- | ---------------------------- |
+| text      | non-streaming + streaming | pending                      |
+| tools     | non-streaming + streaming | pending                      |
+| error-429 | non-streaming             | pending (where reproducible) |
+| error-5xx | non-streaming             | pending (where reproducible) |
 
 ### gemini (`POST /v1/chat/completions`, `google` backend)
 
-| Case | Streaming | Status |
-|---|---|---|
-| text | non-streaming + streaming | pending |
-| tools | non-streaming + streaming | pending |
-| error-5xx | non-streaming | pending (where reproducible) |
+| Case      | Streaming                 | Status                       |
+| --------- | ------------------------- | ---------------------------- |
+| text      | non-streaming + streaming | pending                      |
+| tools     | non-streaming + streaming | pending                      |
+| error-5xx | non-streaming             | pending (where reproducible) |
 
 ### ollama (`POST /v1/chat/completions`, `ollama` backend)
 
-| Case | Streaming | Status |
-|---|---|---|
-| text | non-streaming + streaming | pending |
-| tools | non-streaming | pending |
+| Case  | Streaming                 | Status  |
+| ----- | ------------------------- | ------- |
+| text  | non-streaming + streaming | pending |
+| tools | non-streaming             | pending |
 
 > Note: `/v1/chat/completions` routed to the `anthropic` backend (OpenAI->Anthropic
 > translation) is also covered under `openai-chat` cases whose request targets an

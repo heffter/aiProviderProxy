@@ -54,6 +54,25 @@ export interface RawCapture {
   streamEvents?: RawStreamEvent[];
   usage?: unknown;
   meta?: Record<string, unknown>;
+  /**
+   * Raw-byte capture mode (Task 35): the exact request body bytes the client
+   * sent and the gateway forwarded upstream. Only their digests are kept, so
+   * the fixture proves byte preservation without storing content.
+   */
+  bytes?: { inbound?: string; outbound?: string };
+}
+
+/** Content-free digest of a captured byte string. */
+export interface ByteDigest {
+  sha256: string;
+  length: number;
+}
+
+/** Digests of the raw-byte capture; `identical` when both sides are present. */
+export interface FixtureBytes {
+  inbound?: ByteDigest;
+  outbound?: ByteDigest;
+  identical?: boolean;
 }
 
 /** A scrubbed fixture ready to persist and replay. */
@@ -75,6 +94,31 @@ export interface Fixture {
   streamEvents: Array<{ event: string; data: unknown }> | null;
   usage: unknown;
   meta: Record<string, unknown>;
+  /** Present only for a raw-byte capture (Task 35); additive to schema 1. */
+  bytes?: FixtureBytes;
+}
+
+/** SHA-256 and UTF-8 byte length of a captured body. */
+export function byteDigest(text: string): ByteDigest {
+  const bytes = Buffer.from(text, 'utf8');
+  return {
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    length: bytes.length,
+  };
+}
+
+function digestBytes(bytes: NonNullable<RawCapture['bytes']>): FixtureBytes {
+  const inbound =
+    bytes.inbound !== undefined ? byteDigest(bytes.inbound) : undefined;
+  const outbound =
+    bytes.outbound !== undefined ? byteDigest(bytes.outbound) : undefined;
+  return {
+    ...(inbound ? { inbound } : {}),
+    ...(outbound ? { outbound } : {}),
+    ...(inbound && outbound
+      ? { identical: inbound.sha256 === outbound.sha256 }
+      : {}),
+  };
 }
 
 /** Strip any query string (which may carry a `?key=` credential) and redact secrets. */
@@ -111,6 +155,7 @@ export function buildFixture(raw: RawCapture): Fixture {
       : null,
     usage: raw.usage !== undefined ? scrubValue(raw.usage) : null,
     meta: raw.meta ?? {},
+    ...(raw.bytes ? { bytes: digestBytes(raw.bytes) } : {}),
   };
 }
 

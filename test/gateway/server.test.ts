@@ -412,16 +412,21 @@ describe('errors', () => {
     expect(JSON.parse(res.body).error.type).toBe('invalid_request_error');
   });
 
-  it('maps a 500 upstream to an Anthropic overloaded_error (529)', async () => {
+  it('relays a native upstream 500 as the provider sent it (Task 35)', async () => {
+    // Before Task 35 the gateway replaced it with its own 529 envelope.
+    const upstreamBody = JSON.stringify({
+      type: 'error',
+      error: { type: 'api_error', message: 'Internal server error' },
+    });
     const transport: Transport = async () => ({
       status: 500,
       headers: {},
-      body: JSON.stringify({ type: 'error', error: { type: 'api_error' } }),
+      body: upstreamBody,
     });
     const { gateway, events } = harness(transport);
     const res = await gateway.handle(post('claude-sonnet-4'));
-    expect(res.status).toBe(529);
-    expect(JSON.parse(res.body).error.type).toBe('overloaded_error');
+    expect(res.status).toBe(500);
+    expect(res.body).toBe(upstreamBody);
     expect(events[0]).toMatchObject({ success: false });
   });
 

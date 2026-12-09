@@ -156,6 +156,14 @@ import {
 } from '../routing/eligibility.js';
 import { ratesFor } from '../ops/pricing/snapshot.js';
 import {
+  applyTransformHeader,
+  nativeBody,
+  protocolTransform,
+  relayUpstreamError,
+  relayedHeaders,
+  type NativeBody,
+} from './native-fidelity.js';
+import {
   DEFAULT_CREDENTIAL_MODE,
   classifyClientCredential,
   headersForHop,
@@ -1685,6 +1693,8 @@ export class Gateway {
     let firstHop = true;
     // Hops skipped by eligibility (Task 34), carried on every later attempt.
     const exclusions: string[] = [];
+    // What the dispatched hop changed in the request (Task 35).
+    let transforms: string[] = [];
     while (queue.length > 0) {
       const hop = queue.shift() as RoutingHop;
       // Only the original hop may carry the client's credential: never a
@@ -1852,10 +1862,25 @@ export class Gateway {
         );
       }
 
+      // Task 35: a native hop forwards the client's bytes when nothing in the
+      // body changed; otherwise the changed fields are declared.
+      const serialized = adapter.serializeRequest(providerRequest);
+      const outbound: NativeBody = verbatim
+        ? nativeBody(request.body, serialized.body ?? '', {
+            model: hop.fallbackTrigger ?? 'alias',
+            ...(toolsDeniedHeader ? { tools: 'policy' } : {}),
+          })
+        : {
+            body: serialized.body ?? '',
+            preserved: false,
+            transforms: [protocolTransform('anthropic', upstreamProtocol)],
+          };
+      transforms = outbound.transforms;
+
       let transportResponse;
       try {
         transportResponse = await this.transport(
-          adapter.serializeRequest(providerRequest),
+          { ...serialized, body: outbound.body },
           // Both paths stream: a verbatim Anthropic upstream passes through,
           // a chat upstream is translated chunk by chunk (subtasks 17.3/17.5).
           { signal: request.signal, stream: parsed.request.stream },
@@ -1937,6 +1962,10 @@ export class Gateway {
           providerRequestId: parsedResponse.providerRequestId,
           usage: parsedResponse.usage,
         });
+        // Task 35: a native route relays the provider's own error.
+        if (verbatim) {
+          return relayUpstreamError(transportResponse, transforms);
+        }
         return errorResponse(
           anthropicError(
             categoryToAnthropicError(category),
@@ -1983,7 +2012,9 @@ export class Gateway {
       // (subtask 17.5). Neither buffers a transcript, and both report usage only
       // once the stream ends (subtask 17.6).
       if (transportResponse.stream) {
-        const outHeaders: Record<string, string> = {};
+        const outHeaders: Record<string, string> = verbatim
+          ? relayedHeaders(transportResponse.headers)
+          : {};
         applySseHeaders(outHeaders);
         if (parsedResponse.providerRequestId) {
           outHeaders['request-id'] = parsedResponse.providerRequestId;
@@ -1991,6 +2022,7 @@ export class Gateway {
         if (toolsDeniedHeader) {
           outHeaders['x-aipp-tools-denied'] = toolsDeniedHeader;
         }
+        applyTransformHeader(outHeaders, transforms);
         applyDowngradeHeaders(outHeaders, downgrade);
         const onComplete = this.emitOnStreamEnd(emitSuccess, captureResponse);
         return {
@@ -2028,6 +2060,7 @@ export class Gateway {
         }
       }
       const outHeaders: Record<string, string> = {
+        ...(verbatim ? relayedHeaders(transportResponse.headers) : {}),
         'content-type': 'application/json',
       };
       if (parsedResponse.providerRequestId) {
@@ -2036,6 +2069,7 @@ export class Gateway {
       if (toolsDeniedHeader) {
         outHeaders['x-aipp-tools-denied'] = toolsDeniedHeader;
       }
+      applyTransformHeader(outHeaders, transforms);
       applyDowngradeHeaders(outHeaders, downgrade);
       // Populate the response cache for a deterministic request (miss path).
       if (this.deps.cache && cacheKey) {
@@ -2167,10 +2201,18 @@ export class Gateway {
       headers: countAuth.headers,
       upstreamProtocol: 'anthropic',
     });
+    // Task 35: count_tokens is native; unchanged bodies keep their bytes.
+    const outbound = nativeBody(request.body, serialized.body ?? '', {
+      model: 'alias',
+    });
     let transportResponse;
     try {
       transportResponse = await this.transport(
-        { ...serialized, url: `${serialized.url}/count_tokens` },
+        {
+          ...serialized,
+          url: `${serialized.url}/count_tokens`,
+          body: outbound.body,
+        },
         { signal: request.signal },
       );
     } catch (cause) {
@@ -2185,6 +2227,7 @@ export class Gateway {
       );
     }
     const outHeaders: Record<string, string> = {
+      ...relayedHeaders(transportResponse.headers),
       'content-type': 'application/json',
     };
     const requestId =
@@ -2193,6 +2236,7 @@ export class Gateway {
     if (requestId) {
       outHeaders['request-id'] = requestId;
     }
+    applyTransformHeader(outHeaders, outbound.transforms);
     return {
       status: transportResponse.status,
       headers: outHeaders,
@@ -2392,10 +2436,23 @@ export class Gateway {
           upstreamProtocol: 'openai_chat',
         };
 
+    // Task 35: byte-preserving when the native body is unchanged.
+    const serialized = adapter.serializeRequest(providerRequest);
+    const outbound: NativeBody = native
+      ? nativeBody(request.body, serialized.body ?? '', {
+          model: 'alias',
+          ...(toolsDeniedHeader ? { tools: 'policy' } : {}),
+        })
+      : {
+          body: serialized.body ?? '',
+          preserved: false,
+          transforms: [protocolTransform('openai_responses', 'openai_chat')],
+        };
+
     let transportResponse;
     try {
       transportResponse = await this.transport(
-        adapter.serializeRequest(providerRequest),
+        { ...serialized, body: outbound.body },
         // Both upstream protocols stream: a native one passes through, a chat
         // one is translated chunk by chunk (subtask 17.4).
         { signal: request.signal, stream: parsed.request.stream },
@@ -2433,6 +2490,10 @@ export class Gateway {
         providerRequestId: parsedResponse.providerRequestId,
         usage: parsedResponse.usage,
       });
+      // Task 35: a native route relays the provider's own error.
+      if (native) {
+        return relayUpstreamError(transportResponse, outbound.transforms);
+      }
       const mapped = categoryToResponsesError(category);
       return responsesErrorResponse(
         mapped.status,
@@ -2470,6 +2531,7 @@ export class Gateway {
     };
 
     const outHeaders: Record<string, string> = {
+      ...(native ? relayedHeaders(transportResponse.headers) : {}),
       'content-type': 'application/json',
     };
     if (parsedResponse.providerRequestId) {
@@ -2478,6 +2540,7 @@ export class Gateway {
     if (toolsDeniedHeader) {
       outHeaders['x-aipp-tools-denied'] = toolsDeniedHeader;
     }
+    applyTransformHeader(outHeaders, outbound.transforms);
 
     // Native upstream: forward the Responses body verbatim (object or SSE). A
     // streamed body is piped through chunk by chunk (Task 17).
@@ -2744,10 +2807,29 @@ export class Gateway {
               upstreamProtocol,
             };
 
+    // Task 35: byte-preserving when the verbatim body is unchanged.
+    const serialized = adapter.serializeRequest(providerRequest);
+    const outbound: NativeBody =
+      chatMode === 'verbatim'
+        ? nativeBody(request.body, serialized.body ?? '', {
+            model: 'alias',
+            ...(toolsDeniedHeader ? { tools: 'policy' } : {}),
+          })
+        : {
+            body: serialized.body ?? '',
+            preserved: false,
+            transforms: [
+              protocolTransform(
+                'openai_chat',
+                chatMode === 'anthropic' ? 'anthropic' : adapter.id,
+              ),
+            ],
+          };
+
     let transportResponse;
     try {
       transportResponse = await this.transport(
-        adapter.serializeRequest(providerRequest),
+        { ...serialized, body: outbound.body },
         // Verbatim streams through; an Anthropic upstream is translated chunk by
         // chunk. Everything else is reconstructed from a completed body.
         {
@@ -2790,6 +2872,10 @@ export class Gateway {
         providerRequestId: parsedResponse.providerRequestId,
         usage: parsedResponse.usage,
       });
+      // Task 35: a verbatim route relays the provider's own error.
+      if (chatMode === 'verbatim') {
+        return relayUpstreamError(transportResponse, outbound.transforms);
+      }
       const mapped = categoryToChatError(category);
       return chatErrorResponse(
         mapped.status,
@@ -2824,6 +2910,9 @@ export class Gateway {
     };
 
     const outHeaders: Record<string, string> = {
+      ...(chatMode === 'verbatim'
+        ? relayedHeaders(transportResponse.headers)
+        : {}),
       'content-type': 'application/json',
     };
     if (parsedResponse.providerRequestId) {
@@ -2832,6 +2921,7 @@ export class Gateway {
     if (toolsDeniedHeader) {
       outHeaders['x-aipp-tools-denied'] = toolsDeniedHeader;
     }
+    applyTransformHeader(outHeaders, outbound.transforms);
     if (deprecations.length > 0) {
       outHeaders['x-aipp-deprecation'] = deprecations.join('; ');
     }
