@@ -104,8 +104,12 @@ A client that leaves before the first byte is written still produces the
 event. `writeResponse` steps the unread stream once and closes it, because an
 async generator that never started skips its `finally` on `return()`.
 
-A stream that fails upstream (`error`) is still recorded as before; giving it a
-distinct outcome is follow-up work.
+A stream that fails upstream (`error`, Task 32.6) is recorded the same way with
+outcome `provider_stream_error`. That covers an upstream that throws mid-stream
+(socket reset, idle timeout) and an upstream that sends an in-stream error
+frame and then closes normally: Anthropic `event: error` (for example
+`overloaded_error`) and Responses `response.failed`. Chat Completions has no
+standard error frame, so only a thrown error counts there.
 
 The same callback carries the **response content** for the local history log.
 Streaming buffers nothing, so there is no response body to record at dispatch

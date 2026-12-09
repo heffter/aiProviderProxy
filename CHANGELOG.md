@@ -6,6 +6,10 @@ Work that landed after the `v2.1.0` tag.
 
 ### Fixed
 
+- A streamed response that failed upstream mid-way (a thrown error, an
+  Anthropic `event: error` frame or a Responses `response.failed` event) is
+  recorded as `provider_stream_error` instead of a success, with the same
+  abort-estimated or uncertain usage as a cancelled stream.
 - Anthropic advisor-tool iterations (`usage.iterations[]`, beta
   `advisor-tool-2026-03-01`) are counted. The top-level usage is the executor's
   only, so each `advisor_message` iteration is now kept per model, priced at

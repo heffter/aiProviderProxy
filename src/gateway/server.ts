@@ -148,8 +148,12 @@ import {
 } from './stream-pipeline.js';
 import type { UsageProvenance } from '../lifecycle/usage-event.js';
 
-/** A stream the client abandoned, and how its usage is labelled (Task 32.3). */
-interface StreamCancel {
+/**
+ * A stream that did not complete: the client abandoned it (Task 32.3) or the
+ * upstream failed mid-way (Task 32.6), and how its usage is labelled.
+ */
+interface StreamFailure {
+  outcome: Extract<ErrorCategory, 'client_cancelled' | 'provider_stream_error'>;
   provenance: Extract<UsageProvenance, 'abort-estimated' | 'uncertain'>;
 }
 
@@ -1065,7 +1069,7 @@ export class Gateway {
    * @returns A completion callback safe to pass to a stream pipeline.
    */
   private emitOnStreamEnd(
-    emit: (usage: ProviderUsage | undefined, cancelled?: StreamCancel) => void,
+    emit: (usage: ProviderUsage | undefined, failure?: StreamFailure) => void,
     capture?: (response: unknown) => void,
   ): (result: StreamCompletion) => void {
     let emitted = false;
@@ -1087,14 +1091,17 @@ export class Gateway {
         subInferences: usage.subInferences,
         extra: usage.extra,
       };
-      if (end === 'cancelled') {
-        // Task 32.3 (errata E-01): the client left before the provider's final
-        // usage. The provider still bills what it generated, so the output is
+      if (end === 'cancelled' || end === 'error') {
+        // Tasks 32.3 and 32.6 (errata E-01): the stream stopped before the
+        // provider's final usage, because the client left or the upstream
+        // failed. The provider still bills what it generated, so the output is
         // estimated from the relayed text (never below what was reported).
         // Without a reported input count there is nothing honest to estimate
         // from: the usage stays uncertain.
+        const outcome =
+          end === 'cancelled' ? 'client_cancelled' : 'provider_stream_error';
         if (usage.inputTokens === undefined) {
-          emit(undefined, { provenance: 'uncertain' });
+          emit(undefined, { outcome, provenance: 'uncertain' });
           return;
         }
         const estimated = Math.ceil(
@@ -1106,7 +1113,7 @@ export class Gateway {
             outputTokens: Math.max(usage.outputTokens ?? 0, estimated),
             ...counters,
           },
-          { provenance: 'abort-estimated' },
+          { outcome, provenance: 'abort-estimated' },
         );
         return;
       }
@@ -1736,12 +1743,12 @@ export class Gateway {
       }
       const emitSuccess = (
         usage: ProviderUsage | undefined,
-        cancelled?: StreamCancel,
+        failure?: StreamFailure,
       ): void => {
         this.emit(ctx, attempt, {
-          success: !cancelled,
-          outcome: cancelled ? 'client_cancelled' : 'success',
-          provenance: cancelled?.provenance,
+          success: !failure,
+          outcome: failure ? failure.outcome : 'success',
+          provenance: failure?.provenance,
           httpStatus: transportResponse.status,
           providerRequestId: parsedResponse.providerRequestId,
           providerResponseId: parsedResponse.providerResponseId,
@@ -2174,12 +2181,12 @@ export class Gateway {
     }
     const emitSuccess = (
       usage: ProviderUsage | undefined,
-      cancelled?: StreamCancel,
+      failure?: StreamFailure,
     ): void => {
       this.emit(ctx, attempt, {
-        success: !cancelled,
-        outcome: cancelled ? 'client_cancelled' : 'success',
-        provenance: cancelled?.provenance,
+        success: !failure,
+        outcome: failure ? failure.outcome : 'success',
+        provenance: failure?.provenance,
         httpStatus: transportResponse.status,
         providerRequestId: parsedResponse.providerRequestId,
         providerResponseId: parsedResponse.providerResponseId,
@@ -2494,12 +2501,12 @@ export class Gateway {
     }
     const emitSuccess = (
       usage: ProviderUsage | undefined,
-      cancelled?: StreamCancel,
+      failure?: StreamFailure,
     ): void => {
       this.emit(ctx, attempt, {
-        success: !cancelled,
-        outcome: cancelled ? 'client_cancelled' : 'success',
-        provenance: cancelled?.provenance,
+        success: !failure,
+        outcome: failure ? failure.outcome : 'success',
+        provenance: failure?.provenance,
         httpStatus: transportResponse.status,
         providerRequestId: parsedResponse.providerRequestId,
         providerResponseId: parsedResponse.providerResponseId,

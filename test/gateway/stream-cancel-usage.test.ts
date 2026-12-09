@@ -64,7 +64,7 @@ function upstreamFrames(withStartUsage: boolean): string[] {
   ];
 }
 
-function harness(frames: string[]) {
+function harness(frames: string[], failAfter?: number) {
   const events: CanonicalUsageEvent[] = [];
   const sinks = new EventSinkRegistry();
   sinks.register({
@@ -78,7 +78,10 @@ function harness(frames: string[]) {
     headers: { 'content-type': 'text/event-stream', 'request-id': 'req_s' },
     body: '',
     stream: (async function* () {
-      for (const f of frames) {
+      for (const [i, f] of frames.entries()) {
+        if (i === failAfter) {
+          throw new Error('upstream socket reset');
+        }
         yield f;
       }
     })(),
@@ -169,5 +172,50 @@ describe('client disconnect accounting', () => {
     // Without stepping the pipeline its finally never runs: no event at all.
     expect(events).toHaveLength(1);
     expect(events[0].outcome).toBe('client_cancelled');
+  });
+});
+
+describe('upstream stream failure accounting (Task 32.6)', () => {
+  async function drain(stream: AsyncIterable<string>): Promise<void> {
+    try {
+      for await (const _ of stream) {
+        // read everything the gateway relays
+      }
+    } catch {
+      // writeResponse swallows this; the event is what matters here
+    }
+  }
+
+  it('records a stream that broke mid-way as provider_stream_error', async () => {
+    // Fails after message_start and the text delta, before message_delta.
+    const { gateway, events } = harness(upstreamFrames(true), 3);
+    const res = await gateway.handle(request);
+    await drain(res.stream!);
+    expect(events).toHaveLength(1);
+    const [e] = events;
+    expect(e.success).toBe(false);
+    expect(e.outcome).toBe('provider_stream_error');
+    expect(e.provenance).toBe('abort-estimated');
+    expect(e.inputTokens).toBe(50);
+    expect(e.outputTokens).toBe(
+      Math.ceil(TEXT.length / ABORT_ESTIMATE_CHARS_PER_TOKEN),
+    );
+  });
+
+  it('records an in-stream Anthropic error event as provider_stream_error', async () => {
+    const frames = upstreamFrames(true).slice(0, 3);
+    frames.push(
+      frame('error', {
+        type: 'error',
+        error: { type: 'overloaded_error', message: 'Overloaded' },
+      }),
+    );
+    const { gateway, events } = harness(frames);
+    const res = await gateway.handle(request);
+    await drain(res.stream!);
+    const [e] = events;
+    expect(e.success).toBe(false);
+    expect(e.outcome).toBe('provider_stream_error');
+    expect(e.provenance).toBe('abort-estimated');
   });
 });

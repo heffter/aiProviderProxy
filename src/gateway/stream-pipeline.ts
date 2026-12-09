@@ -331,6 +331,8 @@ interface StreamObserver {
   response(): unknown;
   /** Output characters seen so far (Task 32.3 abort estimate). */
   relayedChars(): number;
+  /** True once the upstream sent an in-stream error frame (Task 32.6). */
+  sawError(): boolean;
 }
 
 /**
@@ -483,8 +485,14 @@ function anthropicUsageAccumulator(): StreamObserver {
   // paths (Task 32.2).
   const raw: Record<string, unknown> = {};
   const captured = new ResponseAccumulator();
+  // An overloaded or api error mid-stream arrives as `event: error`, after
+  // which the upstream closes the stream normally.
+  let failed = false;
   return {
     observe(event) {
+      if (event.event === 'error') {
+        failed = true;
+      }
       const decoded = decodeAnthropicStreamEvent(event);
       if (decoded) {
         accumulateAnthropic(captured, decoded);
@@ -525,6 +533,7 @@ function anthropicUsageAccumulator(): StreamObserver {
     },
     response: () => captured.result(),
     relayedChars: () => captured.relayedChars(),
+    sawError: () => failed,
   };
 }
 
@@ -560,6 +569,7 @@ function chatUsageAccumulator(): StreamObserver {
     usage: () => total,
     response: () => captured.result(),
     relayedChars: () => captured.relayedChars(),
+    sawError: () => false,
   };
 }
 
@@ -570,8 +580,12 @@ function chatUsageAccumulator(): StreamObserver {
 function responsesUsageAccumulator(): StreamObserver {
   const total: StreamUsage = {};
   const captured = new ResponseAccumulator();
+  let failed = false;
   return {
     observe(event) {
+      if (event.event === 'response.failed' || event.event === 'error') {
+        failed = true;
+      }
       // There is no Responses upstream decoder (the surface only ever forwards
       // this protocol verbatim), so the text is read straight off the frame.
       if (event.event === 'response.output_text.delta') {
@@ -599,6 +613,7 @@ function responsesUsageAccumulator(): StreamObserver {
     usage: () => total,
     response: () => captured.result(),
     relayedChars: () => captured.relayedChars(),
+    sawError: () => failed,
   };
 }
 
@@ -662,7 +677,8 @@ export async function* observeVerbatimStream(
     options.onComplete?.({
       usage: accumulator.usage(),
       response: accumulator.response(),
-      end,
+      // A stream that closed normally after an error frame still failed.
+      end: end === 'complete' && accumulator.sawError() ? 'error' : end,
       relayedChars: accumulator.relayedChars(),
     });
   }
