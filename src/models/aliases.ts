@@ -67,6 +67,13 @@ export const MODEL_MAPPING: Record<string, ResolvedModel> = {
   'glm-5.2': { provider: 'zai', model: 'glm-5.2' },
   'glm-5-turbo': { provider: 'zai', model: 'glm-5-turbo' },
   'glm-4.7': { provider: 'zai', model: 'glm-4.7' },
+  // Amazon Ergo on Bedrock (Task 39): callable only through a cross-Region
+  // inference profile. The US profile is the default: its data stays in US
+  // Regions; the global profile is 10% cheaper and may route anywhere.
+  ergo: { provider: 'bedrock', model: 'us.amazon.ergo-1.0' },
+  'ergo-1.0': { provider: 'bedrock', model: 'us.amazon.ergo-1.0' },
+  'amazon.ergo-1.0': { provider: 'bedrock', model: 'us.amazon.ergo-1.0' },
+  'ergo-global': { provider: 'bedrock', model: 'global.amazon.ergo-1.0' },
 };
 
 /** Routing-mode aliases resolved before smart aliases (ported). */
@@ -155,6 +162,7 @@ const VALID_SLASH_PROVIDERS = new Set([
   'local',
   'ollama',
   'zai',
+  'bedrock',
 ]);
 
 /** Options for {@link resolveModel}. */
@@ -242,6 +250,10 @@ export function resolveModel(
   }
   if (name.startsWith('glm-')) {
     return { provider: 'zai', model: name };
+  }
+  // Bedrock inference-profile ids (us./global./eu./apac. + vendor.model).
+  if (/^(us|global|eu|apac|jp|au|ca)\.[a-z0-9-]+\.[a-z0-9.:-]+$/.test(name)) {
+    return { provider: 'bedrock', model: name };
   }
   if (name.startsWith('openrouter/')) {
     return { provider: 'openrouter', model: name.slice('openrouter/'.length) };

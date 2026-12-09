@@ -20,15 +20,11 @@
 
 /** A client surface whose bodies the guard can inspect. */
 export type ContinuationSurface =
-  | 'anthropic_messages'
-  | 'openai_responses'
-  | 'openai_chat';
+  'anthropic_messages' | 'openai_responses' | 'openai_chat';
 
 /** One kind of provider-bound state found in a request body. */
 export type BoundStateKind =
-  | 'signed_thinking'
-  | 'encrypted_reasoning'
-  | 'cache_control';
+  'signed_thinking' | 'encrypted_reasoning' | 'cache_control';
 
 /** What the gateway does with a hop that cannot carry the bound state. */
 export type ContinuationPolicy = 'reject' | 'transform';
@@ -150,8 +146,7 @@ export function detectBoundState(
   return order.filter((k) => found.has(k));
 }
 
-const accountOf = (account: string | undefined): string =>
-  account ?? 'default';
+const accountOf = (account: string | undefined): string => account ?? 'default';
 
 /**
  * Decide whether `target` may carry the bound state `kinds`.
@@ -160,8 +155,11 @@ const accountOf = (account: string | undefined): string =>
  * only with a native hop on the provider that issued it, and, when the
  * gateway knows the origin (the session's last served hop), on that same
  * account (undefined on both sides means the provider's default key).
- * Without a known origin the issuer is the kind's home provider and any of
- * its accounts is accepted: the gateway cannot tell them apart.
+ * Without a known origin the issuer is `issuers[kind]` when the caller can
+ * name it (encrypted reasoning comes from whichever Responses provider the
+ * conversation is routed to: OpenAI, or Bedrock for Ergo), else the kind's
+ * home provider; any of its accounts is accepted, since the gateway cannot
+ * tell them apart.
  *
  * An incompatible hop is rejected under `reject`. Under `transform` it is
  * allowed with the state removed: a translated hop drops it in translation,
@@ -174,6 +172,7 @@ export function checkContinuation(
   target: ContinuationTarget,
   origin: ContinuationOrigin | undefined,
   policy: ContinuationPolicy,
+  issuers: Partial<Record<BoundStateKind, string>> = {},
 ): ContinuationDecision {
   const transforms: string[] = [];
   const strip: BoundStateKind[] = [];
@@ -184,7 +183,7 @@ export function checkContinuation(
       }
       continue;
     }
-    const issuer = origin?.provider ?? HOME_PROVIDER[kind];
+    const issuer = origin?.provider ?? issuers[kind] ?? HOME_PROVIDER[kind];
     const compatible =
       target.native &&
       target.provider === issuer &&

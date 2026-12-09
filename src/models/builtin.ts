@@ -64,8 +64,48 @@ export const GLM_MODELS: ModelRecord[] = [
   }),
 ];
 
+/**
+ * Amazon Ergo on Bedrock (Task 39), from the Bedrock model card (2026-12):
+ * 1M context, 128K (131,072) output, tools, streaming, implicit and explicit
+ * prompt caching, summarized reasoning; text only. Reasoning cannot be turned
+ * off (`reasoning_effort: "none"` is a 400).
+ */
+const ERGO_CAPABILITIES = {
+  streaming: 'supported',
+  tools: 'supported',
+  vision: 'unsupported',
+  promptCaching: 'supported',
+  reasoning: 'supported',
+} as const;
+
+export const ERGO_MODELS: ModelRecord[] = [
+  modelRecord({
+    nativeId: 'us.amazon.ergo-1.0',
+    provider: 'bedrock',
+    aliases: [
+      'ergo',
+      'ergo-1.0',
+      'amazon.ergo-1.0',
+      'bedrock/us.amazon.ergo-1.0',
+    ],
+    lifecycle: 'ga',
+    contextLimit: 1_000_000,
+    outputLimit: 131_072,
+    capabilities: { ...ERGO_CAPABILITIES },
+  }),
+  modelRecord({
+    nativeId: 'global.amazon.ergo-1.0',
+    provider: 'bedrock',
+    aliases: ['ergo-global', 'bedrock/global.amazon.ergo-1.0'],
+    lifecycle: 'ga',
+    contextLimit: 1_000_000,
+    outputLimit: 131_072,
+    capabilities: { ...ERGO_CAPABILITIES },
+  }),
+];
+
 /** All built-in model records. */
-export const BUILTIN_MODELS: ModelRecord[] = [...GLM_MODELS];
+export const BUILTIN_MODELS: ModelRecord[] = [...GLM_MODELS, ...ERGO_MODELS];
 
 /** Build a model registry seeded with every built-in record. */
 export function buildModelRegistry(

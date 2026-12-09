@@ -13,6 +13,10 @@ import { createGoogleAdapter } from '../providers/google/index.js';
 import { createOllamaAdapter } from '../providers/ollama/index.js';
 import { createZaiAdapter } from '../providers/zai/index.js';
 import {
+  BEDROCK_KEY_ENV,
+  createBedrockAdapter,
+} from '../providers/bedrock/index.js';
+import {
   OPENAI_COMPATIBLE_PROVIDERS,
   registerOpenAICompatibleProviders,
 } from '../providers/openai-compatible.js';
@@ -30,6 +34,8 @@ export interface ProviderEntryConfig {
   enabled?: boolean;
   baseUrl?: string;
   credential?: CredentialRef;
+  /** `providers.bedrock.region` (Task 39). */
+  region?: string;
 }
 
 export interface BuildRegistryDeps {
@@ -56,6 +62,7 @@ const PROVIDER_KEY_ENV: Readonly<Record<string, string>> = {
   openai: 'OPENAI_API_KEY',
   zai: 'ZAI_API_KEY',
   google: 'GOOGLE_API_KEY',
+  bedrock: BEDROCK_KEY_ENV,
   ...Object.fromEntries(
     OPENAI_COMPATIBLE_PROVIDERS.map((p) => [p.id, p.apiKeyEnv]),
   ),
@@ -139,6 +146,9 @@ export function buildProviderRegistry(
   registry.register(createGoogleAdapter({ env }));
   registry.register(createOllamaAdapter());
   registry.register(createZaiAdapter({ env }));
+  registry.register(
+    createBedrockAdapter({ env, region: providers.bedrock?.region }),
+  );
   registerOpenAICompatibleProviders(registry, { env });
 
   for (const [id, entry] of Object.entries(providers)) {

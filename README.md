@@ -170,6 +170,7 @@ is a one-line manual step (it needs elevation).
 
 - Integrations: [Claude Code](docs/integrations/claude-code.md),
   [Codex](docs/integrations/codex.md), [Z.ai / GLM](docs/integrations/zai.md),
+  [Amazon Bedrock / Ergo](docs/integrations/bedrock.md),
   [Tokemetry](docs/integrations/tokemetry.md)
 - [Migration from RelayPlane](docs/migration.md)
 - Architecture: [threat model](docs/architecture/threat-model.md),

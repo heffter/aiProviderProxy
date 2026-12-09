@@ -39,6 +39,12 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
   (the default), or the state is dropped and declared in `x-aipp-transform`
   (`routing.continuation.onBoundState: transform`). A dropped `cache_control`
   is always declared.
+- Amazon Bedrock provider (`bedrock`) on the OpenAI-compatible Runtime
+  endpoint, for Responses and Chat Completions. Auth is a Bedrock API key; the
+  Region comes from `providers.bedrock.region`. Every Responses request is
+  sent with `store: false`. Client credentials are never forwarded to AWS.
+  Amazon Ergo is reachable as `ergo` (US profile) or `ergo-global`. Go
+  verdict pending a live run; see `docs/integrations/bedrock.md`.
 - `/v1/responses` and `/v1/chat/completions` use the retry, rotation and
   fallback hop loop of `/v1/messages`, with a distinct attempt id and budget
   admission per hop.

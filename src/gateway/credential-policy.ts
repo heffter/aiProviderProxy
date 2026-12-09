@@ -121,7 +121,9 @@ export function mayForwardClientCredential(
     case 'chatgpt':
       return hop.provider === 'openai';
     default:
-      return true;
+      // Bedrock takes only the configured Bedrock API key: a client's OpenAI
+      // or gateway credential must never travel to AWS (Task 39).
+      return hop.provider !== 'bedrock';
   }
 }
 

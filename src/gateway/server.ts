@@ -737,6 +737,8 @@ interface ContinuationGuard {
   kinds: BoundStateKind[];
   origin?: ContinuationOrigin;
   policy: ContinuationPolicy;
+  /** Presumed issuers when the origin is unknown. */
+  issuers: Partial<Record<BoundStateKind, string>>;
 }
 
 function categoryToTerminalState(category: ErrorCategory): TerminalState {
@@ -934,11 +936,13 @@ export class Gateway {
     surface: ContinuationSurface,
     body: unknown,
     origin: ContinuationOrigin | undefined,
+    issuers: Partial<Record<BoundStateKind, string>> = {},
   ): ContinuationGuard {
     return {
       surface,
       kinds: detectBoundState(surface, body),
       origin,
+      issuers,
       policy: this.deps.config.routing.continuation?.onBoundState ?? 'reject',
     };
   }
@@ -957,6 +961,7 @@ export class Gateway {
       { provider: hop.provider, account: hop.accountLabel, native },
       guard.origin,
       guard.policy,
+      guard.issuers,
     );
   }
 
@@ -2783,13 +2788,19 @@ export class Gateway {
     }
     this.stickyAccount(primaryHop, session.origin);
     const exclusions: string[] = [];
+    const nativeFor = (provider: string): boolean =>
+      this.speaks(provider, 'openai_responses');
+    // Without a session origin, a conversation's encrypted reasoning is
+    // presumed to come from the Responses provider it is routed to (Bedrock
+    // for Ergo, Task 39), not always OpenAI.
     const guard = this.continuationFor(
       'openai_responses',
       parsed.request.raw,
       session.origin,
+      nativeFor(route.primary.provider)
+        ? { encrypted_reasoning: route.primary.provider }
+        : {},
     );
-    const nativeFor = (provider: string): boolean =>
-      this.speaks(provider, 'openai_responses');
     const admissible = (h: RoutingHop): boolean => {
       const d = this.continuationCheck(guard, h, nativeFor(h.provider));
       if (d.action === 'reject') {

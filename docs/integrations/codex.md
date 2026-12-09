@@ -54,6 +54,9 @@ Either way the key never needs to live in `config.toml`.
 
 ### Model selection
 
+- `model = "ergo"` reaches Amazon Ergo on Bedrock natively; see
+  [bedrock.md](bedrock.md) for the key, Region and `store` handling.
+
 - `model` selects which model the gateway routes to. `gpt-5-codex` (and other
   `gpt-*`/`o*` ids) resolve to the OpenAI provider, which speaks the Responses
   protocol natively — the request and response are forwarded verbatim.
@@ -134,6 +137,6 @@ Checklist:
 
 ### Run log
 
-| Date | Gateway version | Native (OpenAI) | Translated | Notes |
-| ---- | --------------- | --------------- | ---------- | ----- |
-| _(pending)_ | | | | Awaiting a run with a live OpenAI key + Codex |
+| Date        | Gateway version | Native (OpenAI) | Translated | Notes                                         |
+| ----------- | --------------- | --------------- | ---------- | --------------------------------------------- |
+| _(pending)_ |                 |                 |            | Awaiting a run with a live OpenAI key + Codex |

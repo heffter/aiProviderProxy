@@ -114,6 +114,14 @@ export const zaiCodingPlanSchema = z
   .passthrough();
 
 /** Z.ai provider config: the base provider entry plus the Coding Plan gate. */
+/** Amazon Bedrock (Task 39): the Region whose Runtime endpoint is used. */
+export const bedrockProviderSchema = providerSchema.extend({
+  region: z
+    .string()
+    .regex(/^[a-z]{2}(-gov)?-[a-z]+-\d+$/, 'must be an AWS Region name')
+    .optional(),
+});
+
 export const zaiProviderSchema = providerSchema.extend({
   codingPlan: zaiCodingPlanSchema.default({}),
 });
@@ -125,6 +133,7 @@ export const providersSchema = z
     zai: zaiProviderSchema.optional(),
     google: providerSchema.optional(),
     ollama: providerSchema.optional(),
+    bedrock: bedrockProviderSchema.optional(),
   })
   // openai-compatible custom providers are validated like any provider entry.
   .catchall(providerSchema);
