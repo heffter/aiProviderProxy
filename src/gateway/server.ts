@@ -143,8 +143,15 @@ import {
   chatToAnthropicStream,
   chatToResponsesStream,
   observeVerbatimStream,
+  ABORT_ESTIMATE_CHARS_PER_TOKEN,
   type StreamCompletion,
 } from './stream-pipeline.js';
+import type { UsageProvenance } from '../lifecycle/usage-event.js';
+
+/** A stream the client abandoned, and how its usage is labelled (Task 32.3). */
+interface StreamCancel {
+  provenance: Extract<UsageProvenance, 'abort-estimated' | 'uncertain'>;
+}
 
 /** A gateway request (transport-agnostic). */
 export interface GatewayRequest {
@@ -972,6 +979,8 @@ export class Gateway {
        * cooldown, unsupported capability): usage is an exact zero, not unknown.
        */
       notDispatched?: boolean;
+      /** Overrides the provenance derived from `usage` (Task 32.3). */
+      provenance?: UsageProvenance;
     },
   ): void {
     // Task 32: usage the provider did not report is unknown (null counts,
@@ -1004,7 +1013,7 @@ export class Gateway {
             extra: usage.extra,
           }
         : { inputTokens: null, outputTokens: null },
-      provenance: usage ? 'observed' : 'uncertain',
+      provenance: usage ? (input.provenance ?? 'observed') : 'uncertain',
     });
     try {
       if (kind === 'attempt') {
@@ -1034,6 +1043,7 @@ export class Gateway {
       usage?: ProviderUsage;
       skipExport?: boolean;
       notDispatched?: boolean;
+      provenance?: UsageProvenance;
     },
   ): void {
     this.emitEvent('logical_request', ctx, attempt, input);
@@ -1054,11 +1064,11 @@ export class Gateway {
    * @returns A completion callback safe to pass to a stream pipeline.
    */
   private emitOnStreamEnd(
-    emit: (usage: ProviderUsage | undefined) => void,
+    emit: (usage: ProviderUsage | undefined, cancelled?: StreamCancel) => void,
     capture?: (response: unknown) => void,
   ): (result: StreamCompletion) => void {
     let emitted = false;
-    return ({ usage, response }) => {
+    return ({ usage, response, end, relayedChars }) => {
       if (emitted) {
         return; // a pipeline completes once; guard against a double drain
       }
@@ -1068,6 +1078,36 @@ export class Gateway {
       if (response !== undefined) {
         capture?.(response);
       }
+      const counters = {
+        cacheReadTokens: usage.cacheReadTokens,
+        cacheWriteShortTokens: usage.cacheWriteShortTokens,
+        cacheWriteLongTokens: usage.cacheWriteLongTokens,
+        reasoningTokens: usage.reasoningTokens,
+        extra: usage.extra,
+      };
+      if (end === 'cancelled') {
+        // Task 32.3 (errata E-01): the client left before the provider's final
+        // usage. The provider still bills what it generated, so the output is
+        // estimated from the relayed text (never below what was reported).
+        // Without a reported input count there is nothing honest to estimate
+        // from: the usage stays uncertain.
+        if (usage.inputTokens === undefined) {
+          emit(undefined, { provenance: 'uncertain' });
+          return;
+        }
+        const estimated = Math.ceil(
+          (relayedChars ?? 0) / ABORT_ESTIMATE_CHARS_PER_TOKEN,
+        );
+        emit(
+          {
+            inputTokens: usage.inputTokens,
+            outputTokens: Math.max(usage.outputTokens ?? 0, estimated),
+            ...counters,
+          },
+          { provenance: 'abort-estimated' },
+        );
+        return;
+      }
       const reported =
         usage.inputTokens !== undefined || usage.outputTokens !== undefined;
       emit(
@@ -1075,11 +1115,7 @@ export class Gateway {
           ? {
               inputTokens: usage.inputTokens ?? 0,
               outputTokens: usage.outputTokens ?? 0,
-              cacheReadTokens: usage.cacheReadTokens,
-              cacheWriteShortTokens: usage.cacheWriteShortTokens,
-              cacheWriteLongTokens: usage.cacheWriteLongTokens,
-              reasoningTokens: usage.reasoningTokens,
-              extra: usage.extra,
+              ...counters,
             }
           : undefined,
       );
@@ -1696,10 +1732,14 @@ export class Gateway {
       if (!transportResponse.stream) {
         captureResponse(parsedResponse.body);
       }
-      const emitSuccess = (usage: ProviderUsage | undefined): void => {
+      const emitSuccess = (
+        usage: ProviderUsage | undefined,
+        cancelled?: StreamCancel,
+      ): void => {
         this.emit(ctx, attempt, {
-          success: true,
-          outcome: 'success',
+          success: !cancelled,
+          outcome: cancelled ? 'client_cancelled' : 'success',
+          provenance: cancelled?.provenance,
           httpStatus: transportResponse.status,
           providerRequestId: parsedResponse.providerRequestId,
           providerResponseId: parsedResponse.providerResponseId,
@@ -2130,10 +2170,14 @@ export class Gateway {
     if (!transportResponse.stream) {
       captureResponse(parsedResponse.body);
     }
-    const emitSuccess = (usage: ProviderUsage | undefined): void => {
+    const emitSuccess = (
+      usage: ProviderUsage | undefined,
+      cancelled?: StreamCancel,
+    ): void => {
       this.emit(ctx, attempt, {
-        success: true,
-        outcome: 'success',
+        success: !cancelled,
+        outcome: cancelled ? 'client_cancelled' : 'success',
+        provenance: cancelled?.provenance,
         httpStatus: transportResponse.status,
         providerRequestId: parsedResponse.providerRequestId,
         providerResponseId: parsedResponse.providerResponseId,
@@ -2446,10 +2490,14 @@ export class Gateway {
     if (!transportResponse.stream) {
       captureResponse(parsedResponse.body);
     }
-    const emitSuccess = (usage: ProviderUsage | undefined): void => {
+    const emitSuccess = (
+      usage: ProviderUsage | undefined,
+      cancelled?: StreamCancel,
+    ): void => {
       this.emit(ctx, attempt, {
-        success: true,
-        outcome: 'success',
+        success: !cancelled,
+        outcome: cancelled ? 'client_cancelled' : 'success',
+        provenance: cancelled?.provenance,
         httpStatus: transportResponse.status,
         providerRequestId: parsedResponse.providerRequestId,
         providerResponseId: parsedResponse.providerResponseId,
@@ -2744,13 +2792,36 @@ function drained(res: ServerResponse): Promise<void> {
  * @param response The gateway response, buffered or streamed.
  * @param signal Aborted when the client disconnects.
  */
+/**
+ * Close a stream nobody will read (Task 32.3). An async generator that never
+ * started ignores `return()` without running its `finally`, so it is stepped
+ * once first; that costs at most one upstream chunk.
+ */
+async function abandonStream(stream: AsyncIterable<string>): Promise<void> {
+  const iterator = stream[Symbol.asyncIterator]();
+  try {
+    const first = await iterator.next();
+    if (!first.done) {
+      await iterator.return?.();
+    }
+  } catch {
+    // The upstream failed while being abandoned; nothing is left to release.
+  }
+}
+
 export async function writeResponse(
   res: ServerResponse,
   response: GatewayResponse,
   signal: AbortSignal,
 ): Promise<void> {
   if (res.writableEnded || signal.aborted) {
-    return; // client already gone; nothing to write
+    // Client already gone; nothing to write. A stream must still be closed:
+    // its pipeline records the usage event (as client_cancelled) and releases
+    // the upstream reader in its `finally`, which only runs once started.
+    if (response.stream) {
+      await abandonStream(response.stream);
+    }
+    return;
   }
   try {
     res.writeHead(response.status, response.headers);

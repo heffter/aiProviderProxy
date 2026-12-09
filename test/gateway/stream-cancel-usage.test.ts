@@ -1,0 +1,173 @@
+/**
+ * Client disconnect accounting (Task 32.3; PRD v2.3 section 6.2, errata E-01).
+ *
+ * A stream the client abandons is not a success. It is recorded as
+ * `client_cancelled` with usage labelled `abort-estimated`: the output the
+ * client saw is estimated from the relayed text, which is an estimate and not
+ * a bound (hidden reasoning and unrelayed tokens are billed too).
+ */
+
+import { describe, it, expect } from 'vitest';
+import type { ServerResponse } from 'node:http';
+import {
+  createGateway,
+  writeResponse,
+  type GatewayRequest,
+} from '../../src/gateway/server.js';
+import { buildProviderRegistry } from '../../src/gateway/providers.js';
+import { defaultConfig } from '../../src/config/index.js';
+import { EventSinkRegistry } from '../../src/lifecycle/index.js';
+import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
+import type { Transport } from '../../src/providers/types.js';
+import { ABORT_ESTIMATE_CHARS_PER_TOKEN } from '../../src/gateway/stream-pipeline.js';
+
+const env = { ANTHROPIC_API_KEY: 'sk-ant-api03-envkey' } as NodeJS.ProcessEnv;
+
+function frame(name: string, data: unknown): string {
+  return `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
+const TEXT = 'x'.repeat(300);
+
+function upstreamFrames(withStartUsage: boolean): string[] {
+  return [
+    frame('message_start', {
+      type: 'message_start',
+      message: {
+        id: 'msg_1',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-sonnet-4-5',
+        content: [],
+        ...(withStartUsage
+          ? { usage: { input_tokens: 50, output_tokens: 1 } }
+          : {}),
+      },
+    }),
+    frame('content_block_start', {
+      type: 'content_block_start',
+      index: 0,
+      content_block: { type: 'text', text: '' },
+    }),
+    frame('content_block_delta', {
+      type: 'content_block_delta',
+      index: 0,
+      delta: { type: 'text_delta', text: TEXT },
+    }),
+    frame('content_block_stop', { type: 'content_block_stop', index: 0 }),
+    frame('message_delta', {
+      type: 'message_delta',
+      delta: { stop_reason: 'end_turn' },
+      usage: { output_tokens: 120 },
+    }),
+    frame('message_stop', { type: 'message_stop' }),
+  ];
+}
+
+function harness(frames: string[]) {
+  const events: CanonicalUsageEvent[] = [];
+  const sinks = new EventSinkRegistry();
+  sinks.register({
+    name: 'capture',
+    onLogicalRequestFinal: (e) => {
+      events.push(e);
+    },
+  });
+  const transport = (async () => ({
+    status: 200,
+    headers: { 'content-type': 'text/event-stream', 'request-id': 'req_s' },
+    body: '',
+    stream: (async function* () {
+      for (const f of frames) {
+        yield f;
+      }
+    })(),
+  })) as Transport;
+  const gateway = createGateway({
+    config: defaultConfig(),
+    registry: buildProviderRegistry({ env }),
+    transport,
+    sinks,
+  });
+  return { gateway, events };
+}
+
+const request: GatewayRequest = {
+  method: 'POST',
+  url: '/v1/messages',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({
+    model: 'claude-sonnet-4-5',
+    max_tokens: 512,
+    stream: true,
+    messages: [{ role: 'user', content: 'hi' }],
+  }),
+};
+
+/** Read `n` chunks of the client stream, then disconnect. */
+async function readThenDisconnect(
+  stream: AsyncIterable<string>,
+  n: number,
+): Promise<void> {
+  let seen = 0;
+  for await (const _ of stream) {
+    seen += 1;
+    if (seen >= n) {
+      break; // calls return() on the pipeline, like a client disconnect
+    }
+  }
+}
+
+describe('client disconnect accounting', () => {
+  it('records a fully read stream as a success with observed usage', async () => {
+    const { gateway, events } = harness(upstreamFrames(true));
+    const res = await gateway.handle(request);
+    await readThenDisconnect(res.stream!, Number.MAX_SAFE_INTEGER);
+    expect(events).toHaveLength(1);
+    expect(events[0].success).toBe(true);
+    expect(events[0].outcome).toBe('success');
+    expect(events[0].provenance).toBe('observed');
+    expect(events[0].outputTokens).toBe(120);
+  });
+
+  it('records a disconnect as client_cancelled with abort-estimated usage', async () => {
+    const { gateway, events } = harness(upstreamFrames(true));
+    const res = await gateway.handle(request);
+    // Stop after the text delta, before message_delta reports final output.
+    await readThenDisconnect(res.stream!, 3);
+    expect(events).toHaveLength(1);
+    const [e] = events;
+    expect(e.success).toBe(false);
+    expect(e.outcome).toBe('client_cancelled');
+    expect(e.provenance).toBe('abort-estimated');
+    expect(e.inputTokens).toBe(50); // reported on message_start
+    expect(e.outputTokens).toBe(
+      Math.ceil(TEXT.length / ABORT_ESTIMATE_CHARS_PER_TOKEN),
+    );
+  });
+
+  it('keeps usage uncertain when a cancelled stream reported nothing', async () => {
+    const { gateway, events } = harness(upstreamFrames(false));
+    const res = await gateway.handle(request);
+    await readThenDisconnect(res.stream!, 1);
+    const [e] = events;
+    expect(e.outcome).toBe('client_cancelled');
+    expect(e.provenance).toBe('uncertain');
+    expect(e.inputTokens).toBeNull();
+  });
+
+  it('records a client that left before the first byte as cancelled', async () => {
+    const { gateway, events } = harness(upstreamFrames(true));
+    const res = await gateway.handle(request);
+    const controller = new AbortController();
+    controller.abort();
+    const fakeRes = {
+      writableEnded: false,
+      end: () => undefined,
+    } as unknown as ServerResponse;
+    await writeResponse(fakeRes, res, controller.signal);
+    // Without stepping the pipeline its finally never runs: no event at all.
+    expect(events).toHaveLength(1);
+    expect(events[0].outcome).toBe('client_cancelled');
+  });
+});

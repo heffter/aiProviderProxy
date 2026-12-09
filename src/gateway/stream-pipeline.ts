@@ -82,9 +82,29 @@ export interface TranslatedStreamOptions {
   onComplete?: (result: StreamCompletion) => void;
 }
 
+/** How a stream ended (Task 32.3). */
+export type StreamEnd = 'complete' | 'cancelled' | 'error';
+
+/**
+ * Characters of relayed output per estimated token when a stream ends before
+ * the provider's final usage. Deliberately low (so the estimate leans high):
+ * hidden reasoning and unrelayed tokens are billed but never seen, so this is
+ * an estimate, not a bound (errata E-01). Per-target calibration belongs to
+ * the model registry (deferred task 46).
+ */
+export const ABORT_ESTIMATE_CHARS_PER_TOKEN = 3;
+
 /** What a finished stream reports back to the gateway. */
 export interface StreamCompletion {
   usage: StreamUsage;
+  /**
+   * `complete` when the stream ran to its end, `cancelled` when the consumer
+   * stopped early (client disconnect), `error` when the upstream failed.
+   * Omitted by callers that predate Task 32.3, meaning `complete`.
+   */
+  end?: StreamEnd;
+  /** Output characters relayed to the client (text and tool arguments). */
+  relayedChars?: number;
   /**
    * The assistant response rebuilt from the deltas, for the local history log,
    * or undefined when the stream carried nothing worth recording.
@@ -129,6 +149,9 @@ export async function* anthropicToChatStream(
   const encoder = new ChatChunkEncoder(deps);
   const captured = new ResponseAccumulator();
   let cacheWrite: number | undefined;
+  // How the stream ended, for the usage event (Task 32.3): a consumer that
+  // stops early (client disconnect) leaves it 'cancelled'.
+  let end: StreamEnd = 'cancelled';
   try {
     for await (const event of anthropicEvents(chunks, options.adapter)) {
       accumulateAnthropic(captured, event);
@@ -149,6 +172,10 @@ export async function* anthropicToChatStream(
     for (const chatEvent of translator.end()) {
       yield encoder.encode(chatEvent);
     }
+    end = 'complete';
+  } catch (err) {
+    end = 'error';
+    throw err;
   } finally {
     // In `finally` so a client that disconnects mid-stream still produces a
     // usage event carrying the tokens the upstream had already reported.
@@ -165,6 +192,8 @@ export async function* anthropicToChatStream(
           : {}),
       },
       response: captured.result(),
+      end,
+      relayedChars: captured.relayedChars(),
     });
   }
 }
@@ -203,6 +232,9 @@ export async function* chatToAnthropicStream(
   const translator = new ChatToAnthropicTranslator(options.model);
   const encoder = new AnthropicSseEncoder(deps);
   const captured = new ResponseAccumulator();
+  // How the stream ended, for the usage event (Task 32.3): a consumer that
+  // stops early (client disconnect) leaves it 'cancelled'.
+  let end: StreamEnd = 'cancelled';
   try {
     for await (const event of chatEvents(chunks, options.adapter)) {
       accumulateChat(captured, event);
@@ -216,6 +248,10 @@ export async function* chatToAnthropicStream(
     for (const anthropicEvent of translator.end()) {
       yield encoder.encode(anthropicEvent);
     }
+    end = 'complete';
+  } catch (err) {
+    end = 'error';
+    throw err;
   } finally {
     const usage = translator.anthropicUsage;
     options.onComplete?.({
@@ -225,6 +261,8 @@ export async function* chatToAnthropicStream(
         cacheReadTokens: usage?.cacheReadTokens,
       },
       response: captured.result(),
+      end,
+      relayedChars: captured.relayedChars(),
     });
   }
 }
@@ -245,6 +283,9 @@ export async function* chatToResponsesStream(
   const translator = new ChatToResponsesTranslator(options.model);
   const encoder = new ResponsesSseEncoder(deps);
   const captured = new ResponseAccumulator();
+  // How the stream ended, for the usage event (Task 32.3): a consumer that
+  // stops early (client disconnect) leaves it 'cancelled'.
+  let end: StreamEnd = 'cancelled';
   try {
     for await (const event of chatEvents(chunks, options.adapter)) {
       accumulateChat(captured, event);
@@ -258,6 +299,10 @@ export async function* chatToResponsesStream(
     for (const responsesEvent of translator.end()) {
       yield encoder.encode(responsesEvent);
     }
+    end = 'complete';
+  } catch (err) {
+    end = 'error';
+    throw err;
   } finally {
     const usage = translator.responsesUsage;
     options.onComplete?.({
@@ -267,6 +312,8 @@ export async function* chatToResponsesStream(
         cacheReadTokens: usage?.cachedInputTokens,
       },
       response: captured.result(),
+      end,
+      relayedChars: captured.relayedChars(),
     });
   }
 }
@@ -279,6 +326,8 @@ interface StreamObserver {
   observe(event: StreamEvent): void;
   usage(): StreamUsage;
   response(): unknown;
+  /** Output characters seen so far (Task 32.3 abort estimate). */
+  relayedChars(): number;
 }
 
 /**
@@ -301,10 +350,17 @@ const MAX_CAPTURED_TEXT = 128 * 1024;
 class ResponseAccumulator {
   private text = '';
   private truncated = false;
+  private relayed = 0;
   private readonly toolCalls: Array<{ name: string; arguments: string }> = [];
+
+  /** Output characters seen, uncapped (Task 32.3 abort estimate). */
+  relayedChars(): number {
+    return this.relayed;
+  }
 
   /** Append an assistant text delta, stopping at the cap. */
   addText(delta: string): void {
+    this.relayed += delta.length;
     if (this.text.length >= MAX_CAPTURED_TEXT) {
       this.truncated = true;
       return;
@@ -325,6 +381,7 @@ class ResponseAccumulator {
 
   /** Append an argument fragment to the most recently opened tool call. */
   addToolArgs(delta: string): void {
+    this.relayed += delta.length;
     const current = this.toolCalls[this.toolCalls.length - 1];
     if (!current || current.arguments.length >= MAX_CAPTURED_TEXT) {
       return;
@@ -461,6 +518,7 @@ function anthropicUsageAccumulator(): StreamObserver {
       };
     },
     response: () => captured.result(),
+    relayedChars: () => captured.relayedChars(),
   };
 }
 
@@ -495,6 +553,7 @@ function chatUsageAccumulator(): StreamObserver {
     },
     usage: () => total,
     response: () => captured.result(),
+    relayedChars: () => captured.relayedChars(),
   };
 }
 
@@ -533,6 +592,7 @@ function responsesUsageAccumulator(): StreamObserver {
     },
     usage: () => total,
     response: () => captured.result(),
+    relayedChars: () => captured.relayedChars(),
   };
 }
 
@@ -578,17 +638,26 @@ export async function* observeVerbatimStream(
       }
     }
   };
+  // How the stream ended, for the usage event (Task 32.3): a consumer that
+  // stops early (client disconnect) leaves it 'cancelled'.
+  let end: StreamEnd = 'cancelled';
   try {
     for await (const chunk of chunks) {
       read(splitter.push(chunk));
       yield chunk;
     }
     read(splitter.flush());
+    end = 'complete';
+  } catch (err) {
+    end = 'error';
+    throw err;
   } finally {
     // In `finally` so a client disconnect still reports the tokens seen so far.
     options.onComplete?.({
       usage: accumulator.usage(),
       response: accumulator.response(),
+      end,
+      relayedChars: accumulator.relayedChars(),
     });
   }
 }

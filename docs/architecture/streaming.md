@@ -87,6 +87,26 @@ callback, not when the response is dispatched. The callback runs in a `finally`,
 so a client that disconnects mid-stream still produces exactly one usage event
 carrying whatever the upstream had reported by then.
 
+That event is not a success (Task 32.3, errata E-01). The pipeline reports how
+the stream ended (`complete`, `cancelled` or `error`) and how many output
+characters it relayed. A cancelled stream is recorded with outcome
+`client_cancelled` and:
+
+- provenance `abort-estimated` when the upstream had reported input tokens. The
+  output count is the larger of the last reported value and the relayed
+  characters divided by `ABORT_ESTIMATE_CHARS_PER_TOKEN` (3). It is an
+  estimate, not a bound: the provider bills hidden reasoning and tokens it
+  generated but never relayed.
+- provenance `uncertain` with null counts when nothing was reported, as with a
+  Chat Completions stream, whose usage arrives only in the last chunk.
+
+A client that leaves before the first byte is written still produces the
+event. `writeResponse` steps the unread stream once and closes it, because an
+async generator that never started skips its `finally` on `return()`.
+
+A stream that fails upstream (`error`) is still recorded as before; giving it a
+distinct outcome is follow-up work.
+
 The same callback carries the **response content** for the local history log.
 Streaming buffers nothing, so there is no response body to record at dispatch
 time; instead the assistant text and tool calls are rebuilt from the deltas as

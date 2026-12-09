@@ -6,6 +6,11 @@ Work that landed after the `v2.1.0` tag.
 
 ### Fixed
 
+- A streamed request the client abandoned is recorded as `client_cancelled`,
+  not as a success. Its output is estimated from the relayed text (provenance
+  `abort-estimated`) when the provider had reported input tokens, and is left
+  `uncertain` otherwise. A client that disconnects before the first byte now
+  produces a usage event too, and the unread upstream body is released.
 - Streamed responses report the same usage categories as buffered ones:
   Anthropic cache writes split by TTL (5m / 1h), and reasoning tokens from
   Chat Completions and Responses streams. Previously a stream kept only input,
