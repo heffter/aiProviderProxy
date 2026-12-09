@@ -67,7 +67,7 @@ export const protocolsSchema = z
   .object({
     anthropicMessages: z.boolean().default(true),
     openaiChat: z.boolean().default(true),
-    openaiResponses: openaiResponsesProtocolSchema.default({}),
+    openaiResponses: openaiResponsesProtocolSchema.prefault({}),
   })
   .passthrough();
 
@@ -123,7 +123,7 @@ export const bedrockProviderSchema = providerSchema.extend({
 });
 
 export const zaiProviderSchema = providerSchema.extend({
-  codingPlan: zaiCodingPlanSchema.default({}),
+  codingPlan: zaiCodingPlanSchema.prefault({}),
 });
 
 export const providersSchema = z
@@ -140,7 +140,7 @@ export const providersSchema = z
 
 export const modelsSchema = z
   .object({
-    overrides: z.record(z.string(), z.string()).default({}),
+    overrides: z.record(z.string(), z.string()).prefault({}),
   })
   .passthrough();
 
@@ -150,11 +150,11 @@ export const routingSchema = z
     complexity: z
       .object({ enabled: z.boolean().default(false) })
       .passthrough()
-      .default({}),
+      .prefault({}),
     cascade: z
       .object({ enabled: z.boolean().default(false) })
       .passthrough()
-      .default({}),
+      .prefault({}),
     crossProviderCascade: z
       .object({
         enabled: z.boolean().default(false),
@@ -167,10 +167,10 @@ export const routingSchema = z
             z.string(),
             z.record(z.string(), z.record(z.string(), z.string())),
           )
-          .default({}),
+          .prefault({}),
       })
       .passthrough()
-      .default({}),
+      .prefault({}),
     /** Per-provider cooldown circuit breaker (epic AIPP-10, 10.4). */
     cooldown: z
       .object({
@@ -180,16 +180,16 @@ export const routingSchema = z
         cooldownSeconds: z.number().int().min(1).default(120),
       })
       .passthrough()
-      .default({}),
+      .prefault({}),
     /** Budget-driven auto-downgrade to a cheaper model (epic AIPP-10, 10.2). */
     downgrade: z
       .object({
         enabled: z.boolean().default(false),
         thresholdPercent: z.number().min(0).default(80),
-        mapping: z.record(z.string(), z.string()).default({}),
+        mapping: z.record(z.string(), z.string()).prefault({}),
       })
       .passthrough()
-      .default({}),
+      .prefault({}),
     /** Pre-stream same-model retry with backoff (epic AIPP-10, 10.3). */
     retry: z
       .object({
@@ -199,11 +199,11 @@ export const routingSchema = z
         jitter: z.boolean().default(true),
       })
       .passthrough()
-      .default({}),
+      .prefault({}),
     policy: z
       .object({ enforce: z.boolean().default(false) })
       .passthrough()
-      .default({}),
+      .prefault({}),
     /**
      * Eligibility records (Task 34; PRD 7.2, 11): hard filters on the
      * (provider, account, credential) tuple of every hop, fallbacks included.
@@ -224,7 +224,7 @@ export const routingSchema = z
         breakOnCompaction: z.boolean().default(false),
       })
       .strict()
-      .default({}),
+      .prefault({}),
     /**
      * Provider-bound conversation state (Task 38): signed thinking and
      * encrypted reasoning are refused on a hop that would drop or replay
@@ -235,7 +235,7 @@ export const routingSchema = z
         onBoundState: z.enum(['reject', 'transform']).default('reject'),
       })
       .strict()
-      .default({}),
+      .prefault({}),
     eligibility: z
       .array(
         z
@@ -290,7 +290,7 @@ export const budgetSchema = z
         imageTokens: z.number().int().nonnegative().default(1600),
       })
       .strict()
-      .default({}),
+      .prefault({}),
   })
   .passthrough();
 
@@ -357,7 +357,7 @@ export const tokemetrySchema = z
         value: z.string().optional(),
       })
       .passthrough()
-      .default({}),
+      .prefault({}),
     queuePath: z.string().optional(),
     batchMaxEvents: z.number().int().positive().default(100),
     batchMaxBytes: z.number().int().positive().default(1_000_000),
@@ -390,7 +390,7 @@ export const agentAuthConfigSchema = z
   .object({
     allowPacks: z.array(z.string()).default([]),
     denyPacks: z.array(z.string()).default([]),
-    toolOverrides: z.record(z.string(), z.enum(['allow', 'deny'])).default({}),
+    toolOverrides: z.record(z.string(), z.enum(['allow', 'deny'])).prefault({}),
   })
   .passthrough();
 
@@ -401,14 +401,14 @@ export const toolsSchema = z
     /** Custom packs; overlay (and may override) the built-in packs by name. */
     packs: z.array(toolPackSchema).default([]),
     /** Agent auth configs keyed by agent id. */
-    agents: z.record(z.string(), agentAuthConfigSchema).default({}),
+    agents: z.record(z.string(), agentAuthConfigSchema).prefault({}),
     /** Global explicit deny list; always wins over pack/agent policy. */
     denyList: z.array(z.string()).default([]),
   })
   .passthrough();
 
 export const integrationsSchema = z
-  .object({ tokemetry: tokemetrySchema.default({}) })
+  .object({ tokemetry: tokemetrySchema.prefault({}) })
   .passthrough();
 
 /** The complete config schema v1. */
@@ -425,26 +425,26 @@ export const storageSchema = z
         synchronous: z.enum(['full', 'normal']).default('full'),
         busyTimeoutMs: z.number().int().min(0).max(60_000).default(1000),
       })
-      .default({}),
+      .prefault({}),
   })
-  .default({});
+  .prefault({});
 
 export const configSchema = z
   .object({
     version: z.literal(CONFIG_VERSION).default(CONFIG_VERSION),
-    server: serverSchema.default({}),
-    protocols: protocolsSchema.default({}),
-    providers: providersSchema.default({}),
-    models: modelsSchema.default({}),
-    routing: routingSchema.default({}),
-    budget: budgetSchema.default({}),
-    cache: cacheSchema.default({}),
-    alerts: alertsSchema.default({}),
-    anomaly: anomalySchema.default({}),
-    contentLog: contentLogSchema.default({}),
-    mesh: meshSchema.default({}),
-    tools: toolsSchema.default({}),
-    integrations: integrationsSchema.default({}),
+    server: serverSchema.prefault({}),
+    protocols: protocolsSchema.prefault({}),
+    providers: providersSchema.prefault({}),
+    models: modelsSchema.prefault({}),
+    routing: routingSchema.prefault({}),
+    budget: budgetSchema.prefault({}),
+    cache: cacheSchema.prefault({}),
+    alerts: alertsSchema.prefault({}),
+    anomaly: anomalySchema.prefault({}),
+    contentLog: contentLogSchema.prefault({}),
+    mesh: meshSchema.prefault({}),
+    tools: toolsSchema.prefault({}),
+    integrations: integrationsSchema.prefault({}),
     storage: storageSchema,
   })
   .passthrough();

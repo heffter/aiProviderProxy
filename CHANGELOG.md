@@ -119,6 +119,12 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Security
 
+- zod upgraded to 4.6.7 (GHSA-mrhx-c7xc-m3w5: memory exhaustion validating
+  oversized constrained collections). Config defaults are unchanged (checked
+  byte for byte against zod 3). Validation messages keep their paths but use
+  zod 4 wording; for example, an invalid enum value is no longer echoed.
+  vitest and @vitest/coverage-v8 upgraded to 4.1.12, and the remaining
+  dev-toolchain advisories fixed: `npm audit` reports none.
 - A client's own upstream credential is forwarded only on a native, primary
   route to the provider it belongs to. Before, every route forwarded it ahead
   of the configured key, so a translated or fallback route could send a Claude
