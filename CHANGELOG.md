@@ -6,6 +6,11 @@ Work that landed after the `v2.1.0` tag.
 
 ### Fixed
 
+- The `providers.<id>` config block is applied. `credential` (an env or file
+  reference), `baseUrl` and `enabled` were validated and then ignored: every
+  provider used its default endpoint and its own env var. A disabled provider
+  is now rejected with an actionable error and left out of fallbacks, and an
+  entry for an unknown provider id logs a startup warning.
 - A streamed response that failed upstream mid-way (a thrown error, an
   Anthropic `event: error` frame or a Responses `response.failed` event) is
   recorded as `provider_stream_error` instead of a success, with the same

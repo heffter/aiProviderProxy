@@ -256,3 +256,39 @@ describe('egressPolicyForConfig (Task 30)', () => {
     ).toBe(true);
   });
 });
+
+describe('providers config reaches the runtime registry (Task 24)', () => {
+  it('sends to the configured base URL with the configured credential', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'aipp-runtime-providers-'));
+    process.env.AIPP_TEST_OPENAI_KEY = 'sk-from-config-ref';
+    const config = defaultConfig();
+    (config.providers as Record<string, unknown>).openai = {
+      enabled: true,
+      allowPrivateNetwork: false,
+      baseUrl: 'https://llm-proxy.example.com/v1',
+      credential: { type: 'env', name: 'AIPP_TEST_OPENAI_KEY' },
+    };
+    const { transport, requests } = recordingTransport();
+    const runtime = createGatewayRuntime(config, { home, transport });
+    try {
+      await runtime.gateway.handle({
+        method: 'POST',
+        url: '/v1/chat/completions',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'gpt-4o',
+          messages: [{ role: 'user', content: 'hi' }],
+        }),
+      });
+      const upstream = requests.find((r) => r.url.includes('llm-proxy'));
+      expect(upstream?.url).toBe(
+        'https://llm-proxy.example.com/v1/chat/completions',
+      );
+      expect(upstream?.headers.authorization).toBe('Bearer sk-from-config-ref');
+    } finally {
+      await runtime.stop();
+      delete process.env.AIPP_TEST_OPENAI_KEY;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});

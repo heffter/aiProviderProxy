@@ -47,7 +47,8 @@ OPENAI_BASE_URL=http://127.0.0.1:4100/v1 openai api chat.completions.create -m g
 ```
 
 Provider credentials come from the environment (`ANTHROPIC_API_KEY`,
-`OPENAI_API_KEY`, `ZAI_API_KEY`, ...) or are passed through from the client.
+`OPENAI_API_KEY`, `ZAI_API_KEY`, ...), from a `providers.<id>.credential`
+reference in the config, or are passed through from the client.
 
 ## CLI
 
@@ -90,6 +91,25 @@ sections:
 ```
 
 `aipp config show` prints the resolved config with secrets redacted.
+
+Each `providers.<id>` entry accepts:
+
+- `credential`: where the API key comes from, as `{ "type": "env", "name":
+"MY_KEY" }` or `{ "type": "file", "path": "/path/to/key" }`. Inline keys are
+  not accepted. Without it the provider's own variable (`OPENAI_API_KEY`, ...)
+  is used. A client `Authorization` header still takes precedence where the
+  provider allows passthrough. A reference that resolves to nothing stops
+  startup with the config path in the error.
+- `baseUrl`: send this provider's traffic to another endpoint (an Azure or
+  company proxy, a self-hosted server). It must be `https` unless
+  `allowPrivateNetwork` is set, and every connection is still checked by the
+  egress guard.
+- `enabled: false`: turn the provider off. Requests for its models are
+  answered with an error that names the setting, and it is never used as a
+  fallback.
+
+An entry for a provider id that has no adapter is ignored with a startup
+warning.
 
 ## Security model
 

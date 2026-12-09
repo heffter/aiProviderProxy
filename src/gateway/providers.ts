@@ -12,20 +12,125 @@ import { createOpenAIAdapter } from '../providers/openai/index.js';
 import { createGoogleAdapter } from '../providers/google/index.js';
 import { createOllamaAdapter } from '../providers/ollama/index.js';
 import { createZaiAdapter } from '../providers/zai/index.js';
-import { registerOpenAICompatibleProviders } from '../providers/openai-compatible.js';
+import {
+  OPENAI_COMPATIBLE_PROVIDERS,
+  registerOpenAICompatibleProviders,
+} from '../providers/openai-compatible.js';
 import { ProviderRegistry } from '../providers/registry.js';
 import type { TokenPool } from '../providers/anthropic/index.js';
+import type {
+  ProviderAdapter,
+  ProviderAdapterConfig,
+} from '../providers/types.js';
+import { resolveCredential } from '../config/credentials.js';
+import type { CredentialRef } from '../config/schema.js';
+
+/** The fields of a `providers.<id>` config entry the registry applies (Task 24). */
+export interface ProviderEntryConfig {
+  enabled?: boolean;
+  baseUrl?: string;
+  credential?: CredentialRef;
+}
 
 export interface BuildRegistryDeps {
   env?: NodeJS.ProcessEnv;
   anthropicTokenPool?: TokenPool;
+  /**
+   * `config.providers` (Task 24). Without it every provider uses its default
+   * base URL and its own env var, as before.
+   */
+  providers?: Record<string, ProviderEntryConfig | undefined>;
+  /** Startup warnings (e.g. a config entry for a provider with no adapter). */
+  warn?: (message: string) => void;
 }
 
-/** Build a registry with every built-in provider adapter registered. */
+/**
+ * The env var each built-in adapter reads its API key from. A configured
+ * `credential` is applied by overlaying this variable, so the adapters keep a
+ * single key-lookup path and today's precedence is untouched: a client header
+ * (where the adapter allows passthrough) first, then the key. Ollama takes no
+ * key.
+ */
+const PROVIDER_KEY_ENV: Readonly<Record<string, string>> = {
+  anthropic: 'ANTHROPIC_API_KEY',
+  openai: 'OPENAI_API_KEY',
+  zai: 'ZAI_API_KEY',
+  google: 'GOOGLE_API_KEY',
+  ...Object.fromEntries(
+    OPENAI_COMPATIBLE_PROVIDERS.map((p) => [p.id, p.apiKeyEnv]),
+  ),
+};
+
+/**
+ * The env the adapters read keys from, with each configured credential
+ * resolved (once, at startup) into its provider's key variable. Returns the
+ * original env object when nothing is configured.
+ * @throws {Error} naming the config path when a reference resolves to nothing.
+ */
+function envWithCredentials(
+  env: NodeJS.ProcessEnv,
+  providers: Record<string, ProviderEntryConfig | undefined>,
+  warn: (message: string) => void,
+): NodeJS.ProcessEnv {
+  let merged: NodeJS.ProcessEnv | undefined;
+  for (const [id, entry] of Object.entries(providers)) {
+    if (!entry?.credential) {
+      continue;
+    }
+    const keyEnv = PROVIDER_KEY_ENV[id];
+    if (!keyEnv) {
+      warn(
+        `providers.${id}.credential is set, but provider "${id}" takes no API key; the credential is ignored.`,
+      );
+      continue;
+    }
+    const value = resolveCredential(entry.credential, env);
+    if (value === undefined) {
+      throw new Error(
+        `providers.${id}.credential resolved to an empty value; set the referenced ${entry.credential.type === 'env' ? 'environment variable' : 'file'} or remove the entry.`,
+      );
+    }
+    merged ??= { ...env };
+    merged[keyEnv] = value;
+  }
+  return merged ?? env;
+}
+
+/**
+ * Bind a provider's configured base URL to its adapter (Task 24), so every
+ * call site (request serialization, base URL reporting, health checks) uses it
+ * without threading config through the gateway. An explicit config argument
+ * still wins.
+ */
+function withProviderConfig(
+  adapter: ProviderAdapter,
+  bound: ProviderAdapterConfig,
+): ProviderAdapter {
+  const healthCheck = adapter.healthCheck;
+  return {
+    ...adapter,
+    resolveBaseUrl: (config) => adapter.resolveBaseUrl(config ?? bound),
+    serializeRequest: (request, config) =>
+      adapter.serializeRequest(request, config ?? bound),
+    ...(healthCheck
+      ? {
+          healthCheck: (transport, config) =>
+            healthCheck(transport, config ?? bound),
+        }
+      : {}),
+  };
+}
+
+/**
+ * Build a registry with every built-in provider adapter registered, with the
+ * `providers.<id>` config applied: credential, baseUrl and enabled (Task 24).
+ */
 export function buildProviderRegistry(
   deps: BuildRegistryDeps = {},
 ): ProviderRegistry {
-  const env = deps.env ?? process.env;
+  const providers = deps.providers ?? {};
+  const warn = deps.warn ?? (() => undefined);
+  const env = envWithCredentials(deps.env ?? process.env, providers, warn);
   const registry = new ProviderRegistry();
   registry.register(
     createAnthropicAdapter({ env, tokenPool: deps.anthropicTokenPool }),
@@ -35,5 +140,26 @@ export function buildProviderRegistry(
   registry.register(createOllamaAdapter());
   registry.register(createZaiAdapter({ env }));
   registerOpenAICompatibleProviders(registry, { env });
+
+  for (const [id, entry] of Object.entries(providers)) {
+    if (!entry) {
+      continue;
+    }
+    if (!registry.has(id)) {
+      warn(
+        `providers.${id} is configured, but no provider adapter is named "${id}"; the entry is ignored.`,
+      );
+      continue;
+    }
+    if (entry.baseUrl) {
+      registry.register(
+        withProviderConfig(registry.get(id), { baseUrl: entry.baseUrl }),
+        { override: true },
+      );
+    }
+    if (entry.enabled === false) {
+      registry.disable(id);
+    }
+  }
   return registry;
 }

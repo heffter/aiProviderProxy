@@ -17,12 +17,13 @@ import type { CredentialRef } from './schema.js';
  */
 export function resolveCredential(
   ref: CredentialRef | undefined,
+  env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
   if (!ref) {
     return undefined;
   }
   if (ref.type === 'env') {
-    const value = process.env[ref.name];
+    const value = env[ref.name];
     return value && value.length > 0 ? value : undefined;
   }
   // type === 'file'

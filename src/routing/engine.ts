@@ -91,6 +91,12 @@ export interface RoutePlannerContext {
   resolve?: ModelResolver;
   /** Surface alias-deprecation warnings (e.g. rp:/relayplane:) to the caller. */
   warn?: (message: string) => void;
+  /**
+   * Providers turned off in config (Task 24). They never appear as fallback
+   * candidates; a primary on one is rejected at dispatch with an actionable
+   * error rather than silently rerouted.
+   */
+  disabledProviders?: ReadonlySet<string>;
 }
 
 function toCandidate(resolved: ResolvedModel): RoutingCandidate {
@@ -267,6 +273,11 @@ export function planRoute(
     req.requiredCapabilities,
     ctx.registry,
   );
+  if (ctx.disabledProviders && ctx.disabledProviders.size > 0) {
+    fallbacks = fallbacks.filter(
+      (c) => !ctx.disabledProviders?.has(c.provider),
+    );
+  }
 
   return {
     requestedModel: req.requestedModel,

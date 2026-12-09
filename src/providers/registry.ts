@@ -33,6 +33,8 @@ export function normalizeProviderId(id: string): string {
 export class ProviderRegistry {
   private readonly adapters = new Map<string, ProviderAdapter>();
   private readonly aliases = new Map<string, string>();
+  /** Providers turned off in config (`providers.<id>.enabled: false`, Task 24). */
+  private readonly disabled = new Set<string>();
 
   /** Register an adapter and optional aliases. Throws on a conflict. */
   register(adapter: ProviderAdapter, options: RegisterOptions = {}): void {
@@ -73,7 +75,27 @@ export class ProviderRegistry {
   /** True if `idOrAlias` resolves to a registered adapter. */
   has(idOrAlias: string): boolean {
     const key = normalizeProviderId(idOrAlias);
-    return this.adapters.has(key) || this.aliases.has(key);
+    const canonical = this.adapters.has(key) ? key : this.aliases.get(key);
+    return canonical !== undefined && !this.disabled.has(canonical);
+  }
+
+  /**
+   * Turn a registered provider off (Task 24): {@link get} then rejects it with
+   * an actionable error, and {@link has} / {@link ids} leave it out.
+   * @throws {ProviderRegistryError} if the provider is not registered.
+   */
+  disable(idOrAlias: string): void {
+    const key = normalizeProviderId(idOrAlias);
+    const canonical = this.adapters.has(key) ? key : this.aliases.get(key);
+    if (!canonical) {
+      throw new ProviderRegistryError(`Unknown provider "${idOrAlias}".`);
+    }
+    this.disabled.add(canonical);
+  }
+
+  /** The canonical ids of providers disabled in config. */
+  disabledIds(): ReadonlySet<string> {
+    return this.disabled;
   }
 
   /**
@@ -86,6 +108,11 @@ export class ProviderRegistry {
     if (!canonical) {
       throw new ProviderRegistryError(
         `Unknown provider "${idOrAlias}". Register an adapter; requests are never routed to a fallback provider.`,
+      );
+    }
+    if (this.disabled.has(canonical)) {
+      throw new ProviderRegistryError(
+        `Provider "${canonical}" is disabled in config (providers.${canonical}.enabled is false). Enable it, or route this model to another provider.`,
       );
     }
     const adapter = this.adapters.get(canonical);
@@ -104,6 +131,6 @@ export class ProviderRegistry {
 
   /** Canonical ids of registered adapters. */
   ids(): string[] {
-    return [...this.adapters.keys()];
+    return [...this.adapters.keys()].filter((id) => !this.disabled.has(id));
   }
 }

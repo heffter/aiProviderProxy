@@ -30,7 +30,10 @@ import { configureSqlite } from '../ops/sqlite.js';
 import { PRODUCT_NAME, PRODUCT_VERSION } from '../identity.js';
 import { createGateway, type Gateway } from '../gateway/server.js';
 import { ContentBuffer } from '../gateway/content-buffer.js';
-import { buildProviderRegistry } from '../gateway/providers.js';
+import {
+  buildProviderRegistry,
+  type ProviderEntryConfig,
+} from '../gateway/providers.js';
 import { createHttpTransport } from '../gateway/transport.js';
 import {
   buildEgressPolicy,
@@ -167,14 +170,19 @@ export function createGatewayRuntime(
   options: RuntimeOptions = {},
 ): GatewayRuntime {
   const home = options.home ?? configHome();
-  const registry = buildProviderRegistry();
+  const now = options.now ?? Date.now;
+  const warn = options.warn ?? ((m: string) => process.stderr.write(`${m}\n`));
+  // providers.<id> config (credential, baseUrl, enabled) is applied here
+  // (Task 24); before, the registry read env vars and defaults only.
+  const registry = buildProviderRegistry({
+    providers: config.providers as Record<string, ProviderEntryConfig>,
+    warn,
+  });
   // One guarded fetch for every outbound call: providers, Tokemetry, webhook.
   const egressFetch: EgressFetch =
     options.egressFetch ??
     createEgressFetch(egressPolicyForConfig(config, registry));
   const transport = options.transport ?? createHttpTransport(egressFetch);
-  const now = options.now ?? Date.now;
-  const warn = options.warn ?? ((m: string) => process.stderr.write(`${m}\n`));
   // Durability settings must be in force before any subsystem opens a database.
   configureSqlite(config.storage.sqlite);
 

@@ -183,7 +183,12 @@ export interface GatewayResponse {
 
 export interface GatewayDeps {
   config: Config;
-  registry: { get(id: string): ProviderAdapter; has(id: string): boolean };
+  registry: {
+    get(id: string): ProviderAdapter;
+    has(id: string): boolean;
+    /** Providers disabled in config, kept out of fallbacks (Task 24). */
+    disabledIds?(): ReadonlySet<string>;
+  };
   transport?: Transport;
   sinks?: EventSinkRegistry;
   outbox?: TokemetryOutbox;
@@ -756,6 +761,7 @@ export class Gateway {
         overrides: this.deps.config.models.overrides,
         registry: this.modelRegistry,
         warn,
+        disabledProviders: this.deps.registry.disabledIds?.(),
       },
     );
     if (decision && this.deps.config.routing.policy.enforce) {
