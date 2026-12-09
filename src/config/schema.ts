@@ -39,7 +39,14 @@ export const serverSchema = z
   .object({
     port: port.default(4100),
     host: z.string().min(1).default('127.0.0.1'),
-    accessToken: z.string().min(1).nullable().default(null),
+    /**
+     * Gateway access token. Prefer a credential reference ({type:'env',name} or
+     * {type:'file',path}); an inline string is still accepted but deprecated.
+     */
+    accessToken: z
+      .union([z.string().min(1), credentialRefSchema])
+      .nullable()
+      .default(null),
   })
   .passthrough();
 

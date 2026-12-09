@@ -157,6 +157,64 @@ describe('FR-AUTH-012 host/token invariant', () => {
     );
     expect(loadConfig(path).config.server.host).toBe('0.0.0.0');
   });
+
+  it('warns that an inline access token is deprecated (Task 26)', () => {
+    writeFileSync(
+      path,
+      JSON.stringify({ server: { host: '0.0.0.0', accessToken: 't0ken' } }),
+      'utf8',
+    );
+    expect(loadConfig(path).warnings.join('\n')).toMatch(
+      /accessToken is set inline; this is deprecated/,
+    );
+  });
+
+  it('accepts an env credential reference for the access token', () => {
+    const name = 'AIPP_TEST_LOADER_TOKEN';
+    process.env[name] = 'from-env';
+    try {
+      writeFileSync(
+        path,
+        JSON.stringify({
+          server: { host: '0.0.0.0', accessToken: { type: 'env', name } },
+        }),
+        'utf8',
+      );
+      const { config, warnings } = loadConfig(path);
+      expect(config.server.accessToken).toEqual({ type: 'env', name });
+      expect(warnings.join('\n')).not.toMatch(/deprecated/);
+    } finally {
+      delete process.env[name];
+    }
+  });
+
+  it('refuses a non-loopback host whose token reference resolves to nothing', () => {
+    writeFileSync(
+      path,
+      JSON.stringify({
+        server: {
+          host: '0.0.0.0',
+          accessToken: { type: 'env', name: 'AIPP_TEST_UNSET_TOKEN_VAR' },
+        },
+      }),
+      'utf8',
+    );
+    expect(() => loadConfig(path)).toThrow(/resolves to an empty value/);
+  });
+
+  it('reports an unreadable token file as a config error', () => {
+    writeFileSync(
+      path,
+      JSON.stringify({
+        server: {
+          host: '127.0.0.1',
+          accessToken: { type: 'file', path: join(dir, 'missing-token') },
+        },
+      }),
+      'utf8',
+    );
+    expect(() => loadConfig(path)).toThrow(ConfigError);
+  });
 });
 
 describe('saveConfig atomic write with backup', () => {

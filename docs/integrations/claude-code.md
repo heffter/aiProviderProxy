@@ -16,6 +16,22 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4100 claude
 - **Routed models** (e.g. an OpenAI or GLM/`glm-*` model, when configured) are
   translated to and from the Anthropic Messages shape.
 
+### Reaching a gateway on another machine
+
+When the gateway is bound to a non-loopback host it requires its access token
+on every request. Send it in the `x-aipp-token` header so Claude Code keeps its
+own login (including a subscription login) for the upstream:
+
+```bash
+ANTHROPIC_BASE_URL=http://jetson.local:4100 \
+ANTHROPIC_CUSTOM_HEADERS="x-aipp-token: $AIPP_ACCESS_TOKEN" \
+claude
+```
+
+Alternatively set `ANTHROPIC_API_KEY` to the gateway token; the gateway accepts
+it, strips it, and uses its configured Anthropic key instead. The gateway token
+is never forwarded to Anthropic either way.
+
 ## Automated acceptance (CI)
 
 The epic acceptance suite runs in CI and requires no credentials:

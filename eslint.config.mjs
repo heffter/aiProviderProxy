@@ -11,7 +11,15 @@ import prettier from 'eslint-config-prettier';
 export default tseslint.config(
   {
     // Legacy RelayPlane sources and their tests are not linted yet.
-    ignores: ['dist/**', 'node_modules/**', 'coverage/**', 'test/e2e/**', '__tests__/**'],
+    ignores: [
+      'dist/**',
+      'node_modules/**',
+      'coverage/**',
+      'test/e2e/**',
+      '__tests__/**',
+      // Claude Code agent worktrees are separate checkouts with their own builds.
+      '.claude/**',
+    ],
   },
   {
     files: [
@@ -34,7 +42,10 @@ export default tseslint.config(
     rules: {
       // TypeScript resolves identifiers; no-undef would false-flag Node/DOM globals.
       'no-undef': 'off',
-      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
+      ],
       // Route secret-bearing values through src/config/redact.ts (subtask 2.4).
       'no-restricted-syntax': [
         'error',

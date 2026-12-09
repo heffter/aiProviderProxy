@@ -92,8 +92,11 @@ sections:
 ## Security model
 
 - **Local by default.** Bound to loopback; binding to a non-loopback host
-  requires `server.accessToken`, and management/dashboard/memory endpoints then
-  require that token (compared in constant time).
+  requires `server.accessToken` (preferably a credential reference such as
+  `{"type":"env","name":"AIPP_ACCESS_TOKEN"}`), and every inference, management,
+  dashboard and memory endpoint then requires that token (compared in constant
+  time). Clients send it in the `x-aipp-token` header or as their API key; the
+  gateway strips it before anything is forwarded upstream.
 - **SSRF-safe.** Provider base URLs must be https public hosts; private,
   loopback, or metadata addresses require an explicit `allowPrivateNetwork`
   opt-in per provider.

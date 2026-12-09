@@ -18,6 +18,19 @@ Work that landed after the `v2.1.0` tag.
 
 ### Security
 
+- Inference endpoints (`POST /v1/*`) now require the gateway access token when
+  the gateway is bound to a non-loopback host; previously only management
+  endpoints did, so any LAN caller could spend the configured provider keys.
+  The token is accepted in `x-aipp-token`, as a Bearer value or as `x-api-key`.
+- The gateway access token is no longer forwarded to upstream providers. A
+  client that presented it as `Authorization: Bearer` (or `x-api-key`) had it
+  passed through as the provider credential. It is now stripped before dispatch
+  and the configured provider key is used; a client's own provider credential
+  (such as a Claude subscription token) still passes through unchanged.
+- `server.accessToken` accepts a credential reference
+  (`{"type":"env","name":...}` or `{"type":"file","path":...}`). Inline tokens
+  still load but log a deprecation warning; a reference that resolves to nothing
+  on a non-loopback host refuses to start.
 - Upgraded the `vitest` / `@vitest/coverage-v8` dev toolchain from 1.x to 4.x,
   clearing five advisories rooted in `esbuild` (reached through `vite` and
   `vite-node`). All were development-only — the shipped dependency set is

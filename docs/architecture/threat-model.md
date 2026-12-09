@@ -56,8 +56,20 @@ Controls:
 - Startup refuses a non-loopback host without an access token (FR-AUTH-012).
 - Management, dashboard, and memory endpoints require loopback or a matching
   access token, compared in constant time (`timingSafeEqualStr`).
-- Model endpoints keep provider-passthrough semantics; the proxy token is
-  accepted additively, never logged.
+- Inference endpoints (every `POST /v1/*`) apply the same rule (Task 26,
+  amended FR-AUTH-012): off loopback, a request without the token gets a
+  surface-shaped `401 authentication_error` and nothing is sent upstream. The
+  token is accepted in `x-aipp-token`, as an `Authorization: Bearer` value, or
+  as `x-api-key`.
+- The gateway token never reaches a provider: `x-aipp-token` is always dropped,
+  and an `Authorization` or `x-api-key` value equal to the token is dropped
+  before dispatch, so the configured provider key is used instead. A client's
+  own provider credential (for example a Claude subscription token) is not the
+  gateway token and still passes through.
+- `server.accessToken` should be a credential reference (`{"type":"env"}` or
+  `{"type":"file"}`), resolved once at startup; a reference that resolves to
+  nothing on a non-loopback host refuses to start. Inline tokens still load but
+  log a deprecation warning.
 
 ### 4. SSRF via provider base URLs
 

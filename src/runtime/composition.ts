@@ -22,14 +22,10 @@
  * subsystems) features do not run in production.
  */
 
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import {
-  configHome,
-  type Config,
-  type CredentialRef,
-} from '../config/index.js';
+import { configHome, type Config } from '../config/index.js';
+import { resolveCredential } from '../config/credentials.js';
 import { PRODUCT_NAME, PRODUCT_VERSION } from '../identity.js';
 import { createGateway, type Gateway } from '../gateway/server.js';
 import { ContentBuffer } from '../gateway/content-buffer.js';
@@ -56,6 +52,9 @@ import {
   TokemetryOutbox,
   TokemetryBatcher,
 } from '../integrations/tokemetry/index.js';
+
+// Re-exported so existing importers of the composition root keep working.
+export { resolveCredential };
 
 /** Default cadence of the Tokemetry export pump. */
 const DEFAULT_FLUSH_INTERVAL_MS = 5_000;
@@ -95,25 +94,6 @@ export interface GatewayRuntime {
    * and close the outbox, and close every SQLite-backed component. Idempotent.
    */
   stop(): Promise<void>;
-}
-
-/**
- * Resolve a {@link CredentialRef} (env var or file) to its secret string.
- * Returns undefined when the ref is absent or resolves to an empty value.
- */
-export function resolveCredential(
-  ref: CredentialRef | undefined,
-): string | undefined {
-  if (!ref) {
-    return undefined;
-  }
-  if (ref.type === 'env') {
-    const value = process.env[ref.name];
-    return value && value.length > 0 ? value : undefined;
-  }
-  // type === 'file'
-  const value = readFileSync(ref.path, 'utf8').trim();
-  return value.length > 0 ? value : undefined;
 }
 
 /** Join a base URL and a path without doubling or dropping the separator. */

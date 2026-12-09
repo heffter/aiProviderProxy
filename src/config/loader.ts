@@ -21,6 +21,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { HOME_DIR_NAME } from '../identity.js';
+import { resolveSecret } from './credentials.js';
 import { secureFile } from './security.js';
 import { validateBaseUrl } from './ssrf.js';
 import {
@@ -139,10 +140,27 @@ export function loadConfig(path: string = configPath()): LoadResult {
 
   applyEnvOverrides(config, warnings);
 
-  if (!isLoopbackHost(config.server.host) && !config.server.accessToken) {
+  if (typeof config.server.accessToken === 'string') {
+    warnings.push(
+      'server.accessToken is set inline; this is deprecated. Use a credential ' +
+        'reference such as {"type":"env","name":"AIPP_ACCESS_TOKEN"} instead.',
+    );
+  }
+  // Resolve a referenced token now so a missing env var/file fails at startup
+  // rather than silently leaving a LAN deployment unauthenticated.
+  let accessToken: string | undefined;
+  try {
+    accessToken = resolveSecret(config.server.accessToken);
+  } catch (err) {
+    throw new ConfigError(
+      `server.accessToken could not be resolved: ${(err as Error).message}`,
+    );
+  }
+  if (!isLoopbackHost(config.server.host) && !accessToken) {
     throw new ConfigError(
       `server.host "${config.server.host}" is not loopback but server.accessToken ` +
-        `is not set. Set an access token or bind 127.0.0.1 (FR-AUTH-012).`,
+        `is not set or resolves to an empty value. Set an access token or bind ` +
+        `127.0.0.1 (FR-AUTH-012).`,
     );
   }
 

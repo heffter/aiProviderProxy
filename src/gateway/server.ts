@@ -113,6 +113,7 @@ import {
 import { dataFile, DATA_FILES } from '../ops/trackers/paths.js';
 import { exporterHealth } from '../integrations/tokemetry/index.js';
 import { isLoopbackHost } from '../config/loader.js';
+import { resolveSecret } from '../config/credentials.js';
 import { timingSafeEqualStr } from '../config/security.js';
 import { checkRequestLimits, type LimitPolicy } from './limits.js';
 import type { ContentBuffer } from './content-buffer.js';
@@ -282,28 +283,101 @@ function json(status: number, body: unknown): GatewayResponse {
   };
 }
 
+/** The bearer value of an `Authorization: Bearer <v>` header, if any. */
+function bearerValue(headers: Record<string, string>): string | undefined {
+  const auth = header(headers, 'authorization');
+  return auth && /^Bearer\s+/i.test(auth)
+    ? auth.replace(/^Bearer\s+/i, '')
+    : undefined;
+}
+
 /**
- * The management-endpoint authorization rule (FR-AUTH-012): allowed when the
- * gateway is bound to loopback (all callers are local), or when a non-loopback
- * deployment presents the configured access token. Applies to dashboard,
- * control, and memory endpoints.
+ * True when the request presents the gateway access token, in `x-aipp-token`,
+ * as an `Authorization: Bearer` value, or as `x-api-key` (clients that can only
+ * be configured with an API key, such as Claude Code's ANTHROPIC_API_KEY).
+ * Constant-time comparison so a token guess cannot be refined by timing.
  */
-function managementAuthorized(
+function presentsGatewayToken(
+  headers: Record<string, string>,
+  token: string | undefined,
+): boolean {
+  if (!token) {
+    return false;
+  }
+  const candidates = [
+    header(headers, 'x-aipp-token'),
+    bearerValue(headers),
+    header(headers, 'x-api-key'),
+  ];
+  return candidates.some(
+    (presented) =>
+      presented !== undefined && timingSafeEqualStr(presented, token),
+  );
+}
+
+/**
+ * The gateway authorization rule (FR-AUTH-012, amended by Task 26 / OD-1):
+ * allowed when the gateway is bound to loopback (all callers are local), or
+ * when a non-loopback deployment presents the configured access token. Applies
+ * to inference endpoints as well as dashboard, control and memory endpoints.
+ */
+function gatewayAuthorized(
   headers: Record<string, string>,
   config: Config,
+  token: string | undefined,
 ): boolean {
   if (isLoopbackHost(config.server.host)) {
     return true;
   }
-  const token = config.server.accessToken;
-  if (!token) {
-    return false;
+  return presentsGatewayToken(headers, token);
+}
+
+/**
+ * Remove the gateway access token from client headers before anything can be
+ * forwarded upstream (Task 26). `x-aipp-token` is always dropped; an
+ * `Authorization: Bearer` or `x-api-key` value is dropped only when it equals
+ * the gateway token, so a client's own provider credential (for example a
+ * Claude subscription token, OD-2) still passes through.
+ */
+function stripGatewayToken(
+  headers: Record<string, string>,
+  token: string | undefined,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    const key = k.toLowerCase();
+    if (key === 'x-aipp-token') {
+      continue;
+    }
+    if (token && key === 'authorization') {
+      const value = /^Bearer\s+/i.test(v) ? v.replace(/^Bearer\s+/i, '') : v;
+      if (timingSafeEqualStr(value, token)) {
+        continue;
+      }
+    }
+    if (token && key === 'x-api-key' && timingSafeEqualStr(v, token)) {
+      continue;
+    }
+    out[k] = v;
   }
-  const auth = header(headers, 'authorization');
-  const bearer = auth?.startsWith('Bearer ') ? auth.slice(7) : undefined;
-  const presented = bearer ?? header(headers, 'x-aipp-token');
-  // Constant-time comparison so a token guess cannot be refined by timing.
-  return presented !== undefined && timingSafeEqualStr(presented, token);
+  return out;
+}
+
+/** A surface-shaped 401 for an inference request missing the gateway token. */
+function inferenceUnauthorized(path: string): GatewayResponse {
+  const message =
+    'this gateway requires its access token: send it in the x-aipp-token ' +
+    'header, or configure it as the client API key';
+  if (path === '/v1/responses') {
+    return responsesErrorResponse(
+      401,
+      responsesError('authentication_error', message),
+    );
+  }
+  if (path === '/v1/chat/completions') {
+    return chatErrorResponse(401, chatError('authentication_error', message));
+  }
+  return errorResponse(anthropicError('authentication_error', message));
 }
 
 /** Query-string value from a URL, or undefined. */
@@ -556,6 +630,8 @@ export class Gateway {
   private readonly cooldown: CooldownManager;
   private readonly routingPolicy: RoutingPolicy | null;
   private readonly estimateLimiter: EstimateRateLimiter;
+  /** The gateway access token, resolved once from inline or a credentialRef. */
+  private readonly accessToken: string | undefined;
   private server?: Server;
 
   constructor(deps: GatewayDeps) {
@@ -585,6 +661,7 @@ export class Gateway {
           ? loadPolicyFile()
           : null;
     this.estimateLimiter = new EstimateRateLimiter({ now: deps.now });
+    this.accessToken = resolveSecret(deps.config.server.accessToken);
   }
 
   /**
@@ -683,14 +760,33 @@ export class Gateway {
   }
 
   /** Handle a single request. Never throws for ordinary errors. */
-  async handle(request: GatewayRequest): Promise<GatewayResponse> {
-    const path = request.url.split('?')[0];
+  async handle(incoming: GatewayRequest): Promise<GatewayResponse> {
+    const path = incoming.url.split('?')[0];
     if (
-      request.method === 'GET' &&
+      incoming.method === 'GET' &&
       (path === '/health' || path === '/healthz')
     ) {
       return json(200, { status: 'ok', service: 'aiproviderproxy' });
     }
+    // Inference endpoints spend provider credentials, so off loopback they need
+    // the gateway token exactly like management endpoints (Task 26, OD-1).
+    if (
+      incoming.method === 'POST' &&
+      path.startsWith('/v1/') &&
+      !gatewayAuthorized(incoming.headers, this.deps.config, this.accessToken)
+    ) {
+      return inferenceUnauthorized(path);
+    }
+    // From here on the gateway token can never reach an upstream provider. Only
+    // POST routes dispatch upstream; GET management routes keep the original
+    // headers so their own token check still sees x-aipp-token.
+    const request: GatewayRequest =
+      incoming.method === 'POST'
+        ? {
+            ...incoming,
+            headers: stripGatewayToken(incoming.headers, this.accessToken),
+          }
+        : incoming;
     // Reject oversized or pathologically nested request bodies before any parse
     // (NFR-SEC-008): a hard resource limit on every POST body.
     if (request.method === 'POST' && request.body.length > 0) {
@@ -731,7 +827,9 @@ export class Gateway {
       return this.handleMemory(request, path);
     }
     if (request.method === 'GET' && (path === '/' || path === '/dashboard')) {
-      if (!managementAuthorized(request.headers, this.deps.config)) {
+      if (
+        !gatewayAuthorized(request.headers, this.deps.config, this.accessToken)
+      ) {
         return json(403, { error: 'dashboard requires authorization' });
       }
       return {
@@ -760,7 +858,9 @@ export class Gateway {
     request: GatewayRequest,
     path: string,
   ): GatewayResponse {
-    if (!managementAuthorized(request.headers, this.deps.config)) {
+    if (
+      !gatewayAuthorized(request.headers, this.deps.config, this.accessToken)
+    ) {
       return json(403, { error: 'dashboard API requires authorization' });
     }
     const historyPath = dataFile(DATA_FILES.history, this.deps.dataDir);
@@ -795,7 +895,9 @@ export class Gateway {
    * store is wired. Never performs network I/O.
    */
   private handleMemory(request: GatewayRequest, path: string): GatewayResponse {
-    if (!managementAuthorized(request.headers, this.deps.config)) {
+    if (
+      !gatewayAuthorized(request.headers, this.deps.config, this.accessToken)
+    ) {
       return json(403, { error: 'management endpoint requires authorization' });
     }
     if (!this.deps.mesh || !this.deps.config.mesh.enabled) {

@@ -31,7 +31,14 @@ wire_api = "responses"
 # still wants a key to send. Point it at any env var the gateway accepts as a
 # passthrough, or a placeholder when the gateway holds the real credential.
 env_key  = "OPENAI_API_KEY"
+# Only needed when the gateway runs on another machine (non-loopback host):
+# send the gateway access token in its own header. It is stripped before the
+# request is forwarded upstream.
+# env_http_headers = { "x-aipp-token" = "AIPP_ACCESS_TOKEN" }
 ```
+
+If `OPENAI_API_KEY` is set to the gateway token instead, the gateway accepts it
+as authentication, strips it, and authenticates upstream with its own key.
 
 ### Credentials
 
