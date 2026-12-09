@@ -13,9 +13,14 @@
  * Everything else -- notably every error status -- stays fully buffered, which
  * is what keeps error classification and pre-stream retry unchanged: the gateway
  * cannot have emitted a byte to the client before it has seen the status.
+ *
+ * Task 30: requests go through the socket-level egress guard
+ * ({@link createEgressFetch}); redirects are never followed, and an upstream
+ * 3xx becomes a 502 so its Location is never relayed to the client.
  */
 
 import type { Transport } from '../providers/types.js';
+import { defaultEgressFetch, type EgressFetch } from '../net/egress.js';
 
 /** Content type that marks a body worth streaming rather than buffering. */
 const EVENT_STREAM = 'text/event-stream';
@@ -57,20 +62,58 @@ async function* decodeTextChunks(
   }
 }
 
-/** Perform provider requests using the global fetch implementation. */
-export const httpTransport: Transport = async (request, options) => {
-  const response = await fetch(request.url, {
-    method: request.method,
-    headers: request.headers,
-    body: request.body,
-    signal: options?.signal,
+/** The body of the 502 that replaces an upstream redirect. */
+function redirectRefused(status: number): string {
+  return JSON.stringify({
+    type: 'error',
+    error: {
+      type: 'api_error',
+      message: `upstream answered with redirect ${status}; redirects are not followed`,
+    },
   });
+}
+
+/**
+ * Build a provider transport over an egress fetch.
+ *
+ * @param egressFetch The guarded fetch (see {@link createEgressFetch}).
+ */
+export function createHttpTransport(egressFetch: EgressFetch): Transport {
+  return async (request, options) => {
+    const response = await egressFetch(request.url, {
+      method: request.method,
+      headers: request.headers,
+      body: request.body,
+      signal: options?.signal,
+    });
+    if (response.status >= 300 && response.status < 400) {
+      // Drain and drop the redirect body; nothing of it reaches the client.
+      await response.body?.cancel();
+      return {
+        status: 502,
+        headers: { 'content-type': 'application/json' },
+        body: redirectRefused(response.status),
+      };
+    }
+    return readResponse(response, options?.stream === true);
+  };
+}
+
+/** Provider transport over the default guarded fetch (no private origins). */
+export const httpTransport: Transport = (request, options) =>
+  createHttpTransport(defaultEgressFetch())(request, options);
+
+/** Convert a fetch response into a transport response. */
+async function readResponse(
+  response: Response,
+  wantStream: boolean,
+): Promise<Awaited<ReturnType<Transport>>> {
   const headers: Record<string, string> = {};
   response.headers.forEach((value, key) => {
     headers[key] = value;
   });
   const streamable =
-    options?.stream === true &&
+    wantStream &&
     response.ok &&
     response.body !== null &&
     (headers['content-type'] ?? '').includes(EVENT_STREAM);
@@ -84,4 +127,4 @@ export const httpTransport: Transport = async (request, options) => {
   }
   const body = await response.text();
   return { status: response.status, headers, body };
-};
+}

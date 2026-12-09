@@ -99,9 +99,10 @@ sections:
   dashboard and memory endpoint then requires that token (compared in constant
   time). Clients send it in the `x-aipp-token` header or as their API key; the
   gateway strips it before anything is forwarded upstream.
-- **SSRF-safe.** Provider base URLs must be https public hosts; private,
-  loopback, or metadata addresses require an explicit `allowPrivateNetwork`
-  opt-in per provider.
+- **SSRF-safe.** Provider base URLs, the Tokemetry endpoint and the alert
+  webhook must be https public hosts; private, loopback, or metadata addresses
+  require an explicit opt-in. The check is repeated at connect time on the
+  resolved address (DNS rebinding), and redirects are never followed.
 - **Header allowlists** in both directions; **redaction** on every diagnostic
   path; **owner-only** permissions on local state files; **request size and JSON
   depth limits** against DoS.

@@ -22,6 +22,8 @@
     "src/config/**/*",
     "src/cli/**/*",
     "src/tools/**/*",
+    "src/net/**/*",
+    "src/runtime/**/*",
     "src/identity.ts",
     "src/fixtures/**/*",
     "test/fixtures/**/*",
@@ -36,6 +38,10 @@
     "test/gateway/**/*",
     "test/models/**/*",
     "test/tools/**/*",
+    "test/net/**/*",
+    "test/runtime/**/*",
+    "test/helpers/**/*",
+    "test/security/**/*",
     "test/skeleton.test.ts"
   ]
 }

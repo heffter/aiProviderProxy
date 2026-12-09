@@ -2,12 +2,16 @@
  * Egress-allowlist harness (epic AIPP-12, subtask 12.4; NFR-SEC-009,
  * FR-IDENT-004).
  *
- * Installs a global fetch interceptor that records every outbound hostname and
- * flags any that is not on the allowlist, then restores the original fetch. No
+ * Installs a fetch interceptor -- on the global fetch and on the egress seam
+ * every first-party outbound call uses (Task 30, `egressRuntime.fetch`) -- that
+ * records every outbound hostname and flags any that is not on the allowlist,
+ * then restores the originals. No
  * request actually leaves the machine while the guard is installed. This is the
  * executable proof that all first-party phone-home behavior is gone and stays
  * gone; a rogue fetch to any other host shows up in `violations`.
  */
+
+import { egressRuntime } from '../../src/net/egress.js';
 
 export interface EgressResult<T> {
   result: T;
@@ -37,7 +41,8 @@ export async function withEgressGuard<T>(
   const violations: string[] = [];
   const calls: string[] = [];
   const original = globalThis.fetch;
-  globalThis.fetch = (async (input: unknown) => {
+  const originalEgress = egressRuntime.fetch;
+  const intercept = async (input: unknown): Promise<Response> => {
     let host = '';
     try {
       host = new URL(targetUrl(input)).hostname.toLowerCase();
@@ -52,11 +57,14 @@ export async function withEgressGuard<T>(
       status: 200,
       headers: { 'content-type': 'application/json' },
     });
-  }) as typeof globalThis.fetch;
+  };
+  globalThis.fetch = intercept as typeof globalThis.fetch;
+  egressRuntime.fetch = intercept;
   try {
     const result = await fn();
     return { result, violations, calls };
   } finally {
     globalThis.fetch = original;
+    egressRuntime.fetch = originalEgress;
   }
 }

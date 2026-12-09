@@ -78,18 +78,34 @@ Controls:
   nothing on a non-loopback host refuses to start. Inline tokens still load but
   log a deprecation warning.
 
-### 4. SSRF via provider base URLs
+### 4. SSRF via outbound URLs (providers, Tokemetry, alert webhook)
 
-Threat: a configured base URL points the gateway (and its credentials) at an
+Threat: a configured URL points the gateway (and its credentials) at an
 internal service — cloud metadata (169.254.169.254), localhost, or an RFC-1918
-address.
+address — either directly, through a public-looking hostname that resolves to
+a private address, through a DNS answer that changes after validation (DNS
+rebinding), or through an upstream redirect.
 
 Controls:
 
-- Base URLs are validated at config load: https required, no embedded
-  credentials, no non-http(s) schemes, and private/loopback/link-local hosts
-  require an explicit per-provider `allowPrivateNetwork` opt-in
-  (NFR-SEC-003/004).
+- Config load: provider base URLs, `alerts.webhookUrl` and
+  `integrations.tokemetry.baseUrl` require https, no embedded credentials and
+  no non-http(s) schemes; a host that is private by spelling needs an explicit
+  opt-in (`providers.<id>.allowPrivateNetwork`,
+  `alerts.webhookAllowPrivateNetwork`,
+  `integrations.tokemetry.allowPrivateNetwork`) (NFR-SEC-003/004). The check
+  sees through decimal, octal and hex IPv4 and IPv4-mapped IPv6 spellings.
+- Connect time (Task 30, `src/net/egress.ts`): every outbound call goes through
+  one undici Agent whose connector refuses private, loopback, link-local,
+  CGNAT, multicast and reserved addresses, including IPv4 embedded in IPv6. A
+  hostname is resolved by a guarded lookup that rejects the whole answer if any
+  address is private, and the socket connects to the address that was
+  validated, so there is no second resolution to rebind.
+- The only exceptions are exact origins (host and port) that are private by
+  spelling and were configured: Ollama's loopback default and the opted-in
+  URLs above. A public hostname is never an exception.
+- Redirects are never followed; an upstream 3xx becomes a 502 and its
+  `Location` is not relayed.
 
 ### 5. Credential and content leakage
 
@@ -116,8 +132,9 @@ Controls:
 
 - An egress-allowlist harness intercepts all outbound calls while exercising the
   subsystems and fails on any hostname outside the configured provider base URLs
-  plus the Tokemetry endpoint (NFR-SEC-009). A meta-test proves the guard flags a
-  rogue fetch.
+  plus the Tokemetry endpoint (NFR-SEC-009). It intercepts both the global fetch
+  and the egress seam first-party code uses; meta-tests prove the guard flags a
+  rogue call through either.
 
 ### 6a. Response replay across accounts
 

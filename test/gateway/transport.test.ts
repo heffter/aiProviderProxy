@@ -7,8 +7,9 @@
  * retry and error classification both read {@link TransportResponse.body}.
  */
 
-import { describe, it, expect, afterEach, vi } from 'vitest';
-import { httpTransport } from '../../src/gateway/transport.js';
+import { describe, it, expect } from 'vitest';
+import { createHttpTransport } from '../../src/gateway/transport.js';
+import type { Transport } from '../../src/providers/types.js';
 
 const REQUEST = {
   url: 'https://upstream.test/v1/messages',
@@ -35,12 +36,12 @@ function textStream(...chunks: string[]): ReadableStream<Uint8Array> {
   return byteStream(chunks.map((chunk) => encoder.encode(chunk)));
 }
 
-/** Install a fetch stub returning the given response. */
+/** The transport under test, over a fetch that answers with `response`. */
+let httpTransport: Transport;
+
+/** Point the transport at a fetch stub returning the given response. */
 function stubFetch(response: Response): void {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => response),
-  );
+  httpTransport = createHttpTransport(async () => response);
 }
 
 /** Drain an async iterable into an array. */
@@ -51,10 +52,6 @@ async function collect(stream: AsyncIterable<string>): Promise<string[]> {
   }
   return out;
 }
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
 
 describe('httpTransport', () => {
   it('buffers the body when streaming was not requested', async () => {

@@ -216,6 +216,8 @@ export const alertsSchema = z
   .object({
     enabled: z.boolean().default(false),
     webhookUrl: z.string().url().optional(),
+    // Opt-in for a webhook on a private or loopback host (Task 30).
+    webhookAllowPrivateNetwork: z.boolean().default(false),
     cooldownMs: z.number().int().min(0).default(300_000),
     maxHistory: z.number().int().positive().default(500),
   })
@@ -249,6 +251,8 @@ export const tokemetrySchema = z
   .object({
     enabled: z.boolean().default(false),
     baseUrl: z.string().url().optional(),
+    // Opt-in for an ingest endpoint on a private or loopback host (Task 30).
+    allowPrivateNetwork: z.boolean().default(false),
     credential: credentialRefSchema.optional(),
     machine: z.string().optional(),
     project: z

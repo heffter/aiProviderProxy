@@ -10,6 +10,7 @@
 
 import type Database from 'better-sqlite3';
 import { applySqlitePragmas, openDb } from '../sqlite.js';
+import { defaultEgressFetch } from '../../net/egress.js';
 import { dataFile } from '../trackers/paths.js';
 import type { AnomalyDetail } from '../anomaly/detector.js';
 
@@ -51,12 +52,18 @@ export const DEFAULT_ALERTS_CONFIG: AlertsConfig = {
 /** Delivers an alert payload to a webhook URL. */
 export type WebhookDeliver = (url: string, payload: unknown) => Promise<void>;
 
+/**
+ * Default delivery through the guarded egress fetch (Task 30): no private
+ * destination, no redirects. The runtime injects a delivery bound to the
+ * config's allowlist instead.
+ */
 const defaultDeliver: WebhookDeliver = async (url, payload) => {
-  await fetch(url, {
+  const res = await defaultEgressFetch()(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
   });
+  await res.body?.cancel();
 };
 
 export interface AlertManagerOptions {

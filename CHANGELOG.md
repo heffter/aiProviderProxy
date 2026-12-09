@@ -26,6 +26,23 @@ Work that landed after the `v2.1.0` tag.
 
 ### Security
 
+- Outbound requests (providers, Tokemetry export, alert webhook) are checked at
+  connect time, not only at config load: a hostname that resolves to a
+  private, loopback, link-local, CGNAT or metadata address is refused, every
+  DNS answer is validated (DNS rebinding), literal IPs are refused in any
+  spelling including IPv4-mapped IPv6, and redirects are never followed (an
+  upstream 3xx becomes a 502). Configured local services stay reachable
+  through an exact-origin allowlist. Adds `undici` 7.30.5 (pinned) as a
+  dependency.
+- `alerts.webhookUrl` and `integrations.tokemetry.baseUrl` are now validated at
+  config load. A private or loopback endpoint needs
+  `alerts.webhookAllowPrivateNetwork` or
+  `integrations.tokemetry.allowPrivateNetwork`. **Upgrade note:** a config
+  with a loopback or plain-http Tokemetry endpoint now fails to load until the
+  opt-in is set.
+- `isPrivateHost` no longer flags public names that start with `fd`, `fc` or
+  `fe80` (for example `fdroid.org`), and now catches CGNAT and IPv4-mapped
+  IPv6 addresses.
 - The local response cache is now **off by default**. When enabled, its key
   includes a fingerprint of the upstream credential and the `anthropic-beta` /
   `anthropic-version` headers, plus the `thinking`, `metadata` and `stream`

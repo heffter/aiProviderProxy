@@ -9,6 +9,8 @@
  * internal service (169.254.x metadata, 10.x, localhost, ...).
  */
 
+import { isPrivateHostName } from '../net/egress.js';
+
 /** Thrown for a base URL that fails validation. */
 export class BaseUrlError extends Error {
   constructor(message: string) {
@@ -21,39 +23,20 @@ export class BaseUrlError extends Error {
 export interface BaseUrlPolicy {
   /** Permit http and private/loopback destinations (default false). */
   allowPrivateNetwork?: boolean;
+  /** The config key that opts in, named in the error message. */
+  optInKey?: string;
 }
 
-/** True when a hostname is loopback, link-local, or an RFC-1918 private range. */
+/**
+ * True when a hostname is private by its own spelling: a private, loopback,
+ * link-local, CGNAT or reserved IP literal (including IPv4 embedded in IPv6),
+ * or a local name (localhost, *.localhost, *.local, *.internal). Hostnames are
+ * expected as `URL.hostname` gives them, which already normalizes decimal,
+ * octal and hex IPv4 spellings. This is the config-time check; the
+ * socket-level guard in `src/net/egress.ts` also validates resolved addresses.
+ */
 export function isPrivateHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (
-    host === 'localhost' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host === '::' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal')
-  ) {
-    return true;
-  }
-  // IPv6 unique-local / link-local.
-  if (
-    host.startsWith('fd') ||
-    host.startsWith('fc') ||
-    host.startsWith('fe80')
-  ) {
-    return true;
-  }
-  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (!m) {
-    return false;
-  }
-  const [a, b] = [Number(m[1]), Number(m[2])];
-  if (a === 127 || a === 10 || a === 0) return true; // loopback / private / this-host
-  if (a === 169 && b === 254) return true; // link-local (cloud metadata)
-  if (a === 192 && b === 168) return true; // private
-  if (a === 172 && b >= 16 && b <= 31) return true; // private
-  return false;
+  return isPrivateHostName(hostname);
 }
 
 /**
@@ -84,7 +67,7 @@ export function validateBaseUrl(raw: string, policy: BaseUrlPolicy = {}): void {
     if (priv) {
       throw new BaseUrlError(
         `base URL host "${url.hostname}" is private/loopback; ` +
-          'set providers.<id>.allowPrivateNetwork to opt in',
+          `set ${policy.optInKey ?? 'providers.<id>.allowPrivateNetwork'} to opt in`,
       );
     }
   } else if (scheme === 'http' && !priv) {

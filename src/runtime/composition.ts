@@ -31,7 +31,14 @@ import { PRODUCT_NAME, PRODUCT_VERSION } from '../identity.js';
 import { createGateway, type Gateway } from '../gateway/server.js';
 import { ContentBuffer } from '../gateway/content-buffer.js';
 import { buildProviderRegistry } from '../gateway/providers.js';
-import { httpTransport } from '../gateway/transport.js';
+import { createHttpTransport } from '../gateway/transport.js';
+import {
+  buildEgressPolicy,
+  createEgressFetch,
+  type EgressFetch,
+  type EgressPolicy,
+} from '../net/egress.js';
+import type { ProviderRegistry } from '../providers/registry.js';
 import type { Transport } from '../providers/types.js';
 import { EventSinkRegistry } from '../lifecycle/event-sinks.js';
 import {
@@ -69,9 +76,14 @@ export interface RuntimeOptions {
   home?: string;
   /**
    * Provider transport, shared by the gateway and the Tokemetry batcher.
-   * Defaults to {@link httpTransport}; tests inject a fake.
+   * Defaults to a transport over the guarded egress fetch; tests inject a fake.
    */
   transport?: Transport;
+  /**
+   * The guarded fetch for every outbound call (Task 30). Defaults to one built
+   * from {@link egressPolicyForConfig}; tests inject a recorder.
+   */
+  egressFetch?: EgressFetch;
   /** Export-pump cadence in ms (default 5000). Ignored when Tokemetry is off. */
   flushIntervalMs?: number;
   /** Clock injection for deterministic tests. */
@@ -103,6 +115,44 @@ function joinUrl(baseUrl: string, path: string): string {
 }
 
 /**
+ * The egress allowlist for a config (Task 30): built-in provider base URLs
+ * (Ollama's loopback default), provider base URLs that opted in with
+ * `allowPrivateNetwork`, and the Tokemetry endpoint and alert webhook when
+ * they opted in. {@link buildEgressPolicy} keeps only origins that are private
+ * by name or literal; everything else goes through the guarded resolver.
+ */
+export function egressPolicyForConfig(
+  config: Config,
+  registry: ProviderRegistry,
+): EgressPolicy {
+  const urls: string[] = [];
+  const providers = config.providers as Record<
+    string,
+    { baseUrl?: string; allowPrivateNetwork?: boolean } | undefined
+  >;
+  for (const id of registry.ids()) {
+    const adapter = registry.get(id);
+    const provider = providers[id];
+    try {
+      urls.push(adapter.resolveBaseUrl());
+      if (provider?.baseUrl && provider.allowPrivateNetwork === true) {
+        urls.push(adapter.resolveBaseUrl(provider));
+      }
+    } catch {
+      // An adapter without a resolvable base URL contributes nothing.
+    }
+  }
+  const tk = config.integrations.tokemetry;
+  if (tk.baseUrl && tk.allowPrivateNetwork) {
+    urls.push(tk.baseUrl);
+  }
+  if (config.alerts.webhookUrl && config.alerts.webhookAllowPrivateNetwork) {
+    urls.push(config.alerts.webhookUrl);
+  }
+  return buildEgressPolicy(urls);
+}
+
+/**
  * Build a fully wired gateway runtime from config.
  *
  * Driven by config flags, this constructs the sink registry (history + agents +
@@ -117,7 +167,12 @@ export function createGatewayRuntime(
   options: RuntimeOptions = {},
 ): GatewayRuntime {
   const home = options.home ?? configHome();
-  const transport = options.transport ?? httpTransport;
+  const registry = buildProviderRegistry();
+  // One guarded fetch for every outbound call: providers, Tokemetry, webhook.
+  const egressFetch: EgressFetch =
+    options.egressFetch ??
+    createEgressFetch(egressPolicyForConfig(config, registry));
+  const transport = options.transport ?? createHttpTransport(egressFetch);
   const now = options.now ?? Date.now;
   const warn = options.warn ?? ((m: string) => process.stderr.write(`${m}\n`));
   // Durability settings must be in force before any subsystem opens a database.
@@ -165,7 +220,18 @@ export function createGatewayRuntime(
   // --- Anomaly detection + alerting (both flags required) --------------------
   if (config.anomaly.enabled && config.alerts.enabled) {
     const detector = new AnomalyDetector(config.anomaly, { now });
-    const alerts = new AlertManager(config.alerts, { dir: home, now });
+    const alerts = new AlertManager(config.alerts, {
+      dir: home,
+      now,
+      deliver: async (url, payload) => {
+        const res = await egressFetch(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        await res.body?.cancel();
+      },
+    });
     closables.push(alerts);
     sinks.register(new AnomalyAlertSink(detector, alerts));
   }
@@ -244,7 +310,7 @@ export function createGatewayRuntime(
   // --- Compose the gateway ---------------------------------------------------
   const gateway = createGateway({
     config,
-    registry: buildProviderRegistry(),
+    registry,
     transport,
     sinks,
     outbox,

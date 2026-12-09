@@ -50,6 +50,7 @@
   "dependencies": {
     "better-sqlite3": "^11.10.0",
     "js-yaml": "^4.1.0",
+    "undici": "7.30.5",
     "zod": "^3.25.76"
   },
   "devDependencies": {

@@ -178,6 +178,7 @@ export function loadConfig(path: string = configPath()): LoadResult {
   // SSRF: every configured provider base URL must be a safe destination
   // (AIPP-12, 12.2; NFR-SEC-003/004).
   validateProviderBaseUrls(config);
+  validateOutboundUrls(config);
 
   return { config, warnings, path };
 }
@@ -202,6 +203,39 @@ function validateProviderBaseUrls(config: Config): void {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       throw new ConfigError(`providers.${id}.baseUrl: ${message}`);
+    }
+  }
+}
+
+/**
+ * Validate the non-provider outbound URLs (Task 30): the alert webhook and the
+ * Tokemetry ingest endpoint get the same SSRF policy as provider base URLs,
+ * each with its own private-network opt-in.
+ */
+function validateOutboundUrls(config: Config): void {
+  const targets: Array<[string, string | undefined, boolean, string]> = [
+    [
+      'alerts.webhookUrl',
+      config.alerts.webhookUrl,
+      config.alerts.webhookAllowPrivateNetwork,
+      'alerts.webhookAllowPrivateNetwork',
+    ],
+    [
+      'integrations.tokemetry.baseUrl',
+      config.integrations.tokemetry.baseUrl,
+      config.integrations.tokemetry.allowPrivateNetwork,
+      'integrations.tokemetry.allowPrivateNetwork',
+    ],
+  ];
+  for (const [key, url, allowPrivateNetwork, optInKey] of targets) {
+    if (!url) {
+      continue;
+    }
+    try {
+      validateBaseUrl(url, { allowPrivateNetwork, optInKey });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new ConfigError(`${key}: ${message}`);
     }
   }
 }

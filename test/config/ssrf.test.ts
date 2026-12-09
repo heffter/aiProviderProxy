@@ -112,4 +112,56 @@ describe('loadConfig SSRF validation', () => {
     );
     expect(() => loadConfig(path)).not.toThrow();
   });
+
+  function write(cfg: unknown): void {
+    writeFileSync(path, JSON.stringify(cfg), 'utf8');
+  }
+
+  it('rejects an alert webhook on a private address (Task 30)', () => {
+    write({ alerts: { webhookUrl: 'http://169.254.169.254/hook' } });
+    expect(() => loadConfig(path)).toThrow(/alerts\.webhookUrl/);
+  });
+
+  it('rejects a plain-http public alert webhook (Task 30)', () => {
+    write({ alerts: { webhookUrl: 'http://hooks.example.com/x' } });
+    expect(() => loadConfig(path)).toThrow(/alerts\.webhookUrl.*https/);
+  });
+
+  it('allows a private alert webhook with its opt-in (Task 30)', () => {
+    write({
+      alerts: {
+        webhookUrl: 'http://127.0.0.1:9000/hook',
+        webhookAllowPrivateNetwork: true,
+      },
+    });
+    expect(() => loadConfig(path)).not.toThrow();
+  });
+
+  it('rejects a Tokemetry endpoint with embedded credentials (Task 30)', () => {
+    write({
+      integrations: {
+        tokemetry: { baseUrl: 'https://user:pw@ingest.example.com' },
+      },
+    });
+    expect(() => loadConfig(path)).toThrow(/integrations\.tokemetry\.baseUrl/);
+  });
+
+  it('rejects a loopback Tokemetry endpoint without opt-in (Task 30)', () => {
+    write({
+      integrations: { tokemetry: { baseUrl: 'http://127.0.0.1:8787' } },
+    });
+    expect(() => loadConfig(path)).toThrow(/integrations\.tokemetry\.baseUrl/);
+  });
+
+  it('allows a loopback Tokemetry endpoint with its opt-in (Task 30)', () => {
+    write({
+      integrations: {
+        tokemetry: {
+          baseUrl: 'http://127.0.0.1:8787',
+          allowPrivateNetwork: true,
+        },
+      },
+    });
+    expect(() => loadConfig(path)).not.toThrow();
+  });
 });

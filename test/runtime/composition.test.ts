@@ -17,6 +17,8 @@ import {
   createGatewayRuntime,
   resolveCredential,
 } from '../../src/runtime/index.js';
+import { egressPolicyForConfig } from '../../src/runtime/composition.js';
+import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import type { Transport, TransportRequest } from '../../src/providers/types.js';
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
 
@@ -205,5 +207,52 @@ describe('resolveCredential', () => {
     expect(
       resolveCredential({ type: 'env', name: 'AIPP_TEST_CRED' }),
     ).toBeUndefined();
+  });
+});
+
+describe('egressPolicyForConfig (Task 30)', () => {
+  const registry = buildProviderRegistry();
+
+  it('allows the built-in Ollama loopback default and nothing public', () => {
+    const policy = egressPolicyForConfig(defaultConfig(), registry);
+    expect([...policy.allowedOrigins]).toEqual(['127.0.0.1:11434']);
+  });
+
+  it('adds opted-in private endpoints only', () => {
+    const config = defaultConfig();
+    config.integrations.tokemetry.baseUrl = 'http://127.0.0.1:8787';
+    config.alerts.webhookUrl = 'http://10.0.0.5:9000/hook';
+    expect(
+      egressPolicyForConfig(config, registry).allowedOrigins.has(
+        '127.0.0.1:8787',
+      ),
+    ).toBe(false);
+    config.integrations.tokemetry.allowPrivateNetwork = true;
+    config.alerts.webhookAllowPrivateNetwork = true;
+    const policy = egressPolicyForConfig(config, registry);
+    expect(policy.allowedOrigins.has('127.0.0.1:8787')).toBe(true);
+    expect(policy.allowedOrigins.has('10.0.0.5:9000')).toBe(true);
+  });
+
+  it('adds a provider base URL only with allowPrivateNetwork', () => {
+    const config = defaultConfig();
+    (config.providers as Record<string, unknown>).ollama = {
+      baseUrl: 'http://192.168.1.20:11434',
+      allowPrivateNetwork: false,
+    };
+    expect(
+      egressPolicyForConfig(config, registry).allowedOrigins.has(
+        '192.168.1.20:11434',
+      ),
+    ).toBe(false);
+    (config.providers as Record<string, unknown>).ollama = {
+      baseUrl: 'http://192.168.1.20:11434',
+      allowPrivateNetwork: true,
+    };
+    expect(
+      egressPolicyForConfig(config, registry).allowedOrigins.has(
+        '192.168.1.20:11434',
+      ),
+    ).toBe(true);
   });
 });
