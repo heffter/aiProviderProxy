@@ -45,6 +45,11 @@ Controls:
   and a JSON nesting-depth limit (`MAX_JSON_DEPTH`, 64) **before any parse**;
   violations are rejected with a client error (NFR-SEC-008). Both limits are
   configurable via `GatewayDeps.limits`.
+- The listener enforces the size limit **while the body streams in** (Task 27):
+  a declared `Content-Length` above the cap, or the first chunk that crosses it,
+  is answered with `413` and the connection is closed, so an oversized upload is
+  never fully buffered in memory. Chunks are kept as bytes and decoded once, so
+  a multi-byte UTF-8 character split across TCP chunks is not corrupted.
 
 ### 3. Hostile local-network clients (token-exposed deployment)
 

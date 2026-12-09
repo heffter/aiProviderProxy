@@ -12,7 +12,12 @@
  * `listen()` wraps it in a node:http server.
  */
 
-import { createServer, type Server, type ServerResponse } from 'node:http';
+import {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Config } from '../config/index.js';
 import {
@@ -115,7 +120,12 @@ import { exporterHealth } from '../integrations/tokemetry/index.js';
 import { isLoopbackHost } from '../config/loader.js';
 import { resolveSecret } from '../config/credentials.js';
 import { timingSafeEqualStr } from '../config/security.js';
-import { checkRequestLimits, type LimitPolicy } from './limits.js';
+import {
+  checkRequestLimits,
+  MAX_REQUEST_BYTES,
+  type LimitPolicy,
+} from './limits.js';
+import { readRequestBody } from './intake.js';
 import type { ContentBuffer } from './content-buffer.js';
 import {
   EstimateRateLimiter,
@@ -2551,19 +2561,31 @@ export class Gateway {
           controller.abort();
         }
       });
-      let body = '';
-      req.on('data', (c) => {
-        body += c;
-      });
-      req.on('end', () => {
-        void this.handle({
-          method: req.method ?? 'GET',
-          url: req.url ?? '/',
-          headers: req.headers as Record<string, string>,
-          body,
-          signal: controller.signal,
-        }).then((response) => writeResponse(res, response, controller.signal));
-      });
+      // Bounded, Buffer-based intake (Task 27): the cap is enforced while the
+      // body streams in, and chunks are decoded once so split multi-byte
+      // characters survive.
+      const maxBytes = this.deps.limits?.maxBytes ?? MAX_REQUEST_BYTES;
+      void readRequestBody(req, maxBytes, req.headers['content-length'])
+        .then((read) => {
+          if (!read.ok) {
+            rejectOversizedBody(req, res, read.reason);
+            return;
+          }
+          return this.handle({
+            method: req.method ?? 'GET',
+            url: req.url ?? '/',
+            headers: req.headers as Record<string, string>,
+            body: read.body,
+            signal: controller.signal,
+          }).then((response) =>
+            writeResponse(res, response, controller.signal),
+          );
+        })
+        .catch(() => {
+          // The body stream failed or the response could not be written; close
+          // the socket instead of leaving the connection hanging.
+          req.destroy();
+        });
     });
     await new Promise<void>((resolve) =>
       this.server!.listen(port, host, resolve),
@@ -2576,6 +2598,24 @@ export class Gateway {
     this.server?.close();
     this.server = undefined;
   }
+}
+
+/**
+ * Answer an oversized request with 413 and close the connection without reading
+ * the rest of the body (Task 27). The socket is destroyed once the response has
+ * been flushed, so the remaining upload is never buffered.
+ */
+function rejectOversizedBody(
+  req: IncomingMessage,
+  res: ServerResponse,
+  reason: string,
+): void {
+  res.on('finish', () => req.destroy());
+  res.writeHead(413, {
+    'content-type': 'application/json',
+    connection: 'close',
+  });
+  res.end(JSON.stringify(anthropicError('invalid_request_error', reason)));
 }
 
 /**
