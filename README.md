@@ -92,6 +92,9 @@ sections:
 
 `aipp config show` prints the resolved config with secrets redacted.
 
+Eligibility records decide which provider, account and credential
+combinations may be used at all; see [docs/eligibility.md](docs/eligibility.md).
+
 Budgets and cost alerts price requests from a local snapshot of Tokemetry's
 rate cards; see [docs/budget.md](docs/budget.md).
 

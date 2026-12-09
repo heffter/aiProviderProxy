@@ -20,7 +20,9 @@ export type FallbackTrigger =
   /** A same-provider switch to a different account/credential. */
   | 'rotation'
   /** A same-provider escalation to a stronger model (cascade quality). */
-  | 'escalation';
+  | 'escalation'
+  /** The hop before was skipped as not eligible (Task 34). */
+  | 'eligibility';
 
 /** Budget auto-downgrade configuration (ported from the legacy proxy). */
 export interface DowngradeConfig {

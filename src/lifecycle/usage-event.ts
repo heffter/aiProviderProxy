@@ -99,6 +99,11 @@ export interface CanonicalUsageEvent {
     fallbackTrigger?: string;
     accountLabel?: string;
     credentialClass?: 'subscription' | 'client' | 'configured';
+    /**
+     * Hops of this logical request that eligibility filtering skipped before
+     * this attempt (Task 34), as `eligibility:<status>:<provider>/<account>/<credential>`.
+     */
+    eligibilityExclusions?: string[];
   };
 
   provenance: UsageProvenance;
@@ -329,6 +334,7 @@ export function buildUsageEvent(input: UsageEventInput): CanonicalUsageEvent {
       fallbackTrigger: attempt.routing.fallbackTrigger,
       accountLabel: attempt.routing.accountLabel,
       credentialClass: attempt.routing.credentialClass,
+      eligibilityExclusions: attempt.routing.eligibilityExclusions,
     },
 
     provenance: input.provenance,

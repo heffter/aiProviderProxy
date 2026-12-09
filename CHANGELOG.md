@@ -4,6 +4,15 @@
 
 Work that landed after the `v2.1.0` tag.
 
+### Added
+
+- Eligibility records (`routing.eligibility`) are hard routing filters on the
+  provider, account and credential of every hop, including retries and
+  fallbacks. A disallowed or unknown tuple is never dispatched, and the
+  reasons are recorded on later attempts, in the Tokemetry export and in the
+  routing log. Built-in records keep today's behaviour. See
+  `docs/eligibility.md`.
+
 ### Fixed
 
 - Budget and anomaly costs come from a local snapshot of Tokemetry's rate

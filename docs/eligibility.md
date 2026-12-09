@@ -1,0 +1,91 @@
+# Eligibility records
+
+An eligibility record says whether aipp may send a request as a given tuple:
+provider, account and credential class (Task 34; PRD v2.3 sections 7.2 and
+11). The records are hard filters. aipp checks every hop before dispatch,
+including same-model retries, account rotations, downgrades and cross-provider
+fallbacks. Only `allowed` is ever sent. `disallowed` and `unknown` are both
+refused: an unknown is never a permissive default.
+
+## The tuple
+
+| Part         | Values                                                                                                                                                                                                                         |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `provider`   | A provider id, or `*` for any provider in a record.                                                                                                                                                                            |
+| `account`    | The account label. `default` is the provider's single configured account. In a record, omitted means `default` and `*` means any account.                                                                                      |
+| `credential` | `configured` (the operator's key), `client` (the caller's own key, forwarded only on a native primary route, see [subscription-credentials.md](subscription-credentials.md)), or `subscription` (a Claude subscription token). |
+
+## Built-in records
+
+With no configuration, aipp behaves as before, because three tuples are
+allowed by earlier decisions:
+
+- any provider, any account, `configured` credential (Task 24: an account
+  exists only because the operator configured it);
+- any provider, `default` account, `client` credential (Task 33);
+- `anthropic`, `default` account, `subscription` credential (D-012, OD-2).
+
+Anything else has no record and is `unknown`, for example a subscription
+token sent to another provider, or a client key on a non-default account.
+
+## Configuring records
+
+Records in `routing.eligibility` override the built-in ones. The most
+specific match wins: an exact provider beats `*`, then an exact account beats
+`*`. Among equally specific records the first one wins.
+
+```jsonc
+{
+  "routing": {
+    "eligibility": [
+      {
+        "provider": "anthropic",
+        "credential": "subscription",
+        "status": "disallowed",
+        "evidence": "company policy: no personal plans on work traffic",
+        "reviewer": "owner",
+        "date": "2026-12-09",
+        "billingPool": "subscription",
+      },
+      {
+        "provider": "anthropic",
+        "account": "work",
+        "credential": "configured",
+        "status": "allowed",
+        "evidence": "company API contract",
+        "billingPool": "company-api",
+      },
+    ],
+  },
+}
+```
+
+`evidence`, `reviewer`, `date` and `billingPool` are recorded for audit and do
+not affect the decision. An unknown field is a config error.
+
+## What happens to an excluded hop
+
+- **Messages** (`/v1/messages`): the hop is skipped without an upstream call,
+  like a cooling provider. A skipped account moves on to the provider's next
+  account, as an auth failure would. Otherwise the next candidate is marked as
+  a fallback from it with trigger `eligibility`. If no candidate remains, the
+  request fails with HTTP 403 `permission_error` naming every excluded tuple,
+  and a not-dispatched `policy_rejected` event is recorded.
+- **Responses, Chat Completions and count_tokens** each have a single hop. An
+  excluded hop is refused with HTTP 403 before dispatch. The OpenAI surfaces
+  use the code `route_not_eligible`.
+
+Every attempt that follows a skipped hop carries the reasons, in the form
+`eligibility:<status>:<provider>/<account>/<credential>`. They appear in:
+
+- `routing.eligibilityExclusions` on the usage event;
+- `extra.gateway.eligibility_exclusions` in the Tokemetry export;
+- `eligibilityExclusions` in the routing log, for replay.
+
+## Not yet wired
+
+Multiple accounts for one provider (`TokenPool` / `accountsFor`) are not
+composed into the runtime yet. That subtask starts when a second account is
+configured. Until then the account is always `default`. The filter already
+checks account labels and skips a disallowed account during rotation, which
+the tests cover with an injected account list.

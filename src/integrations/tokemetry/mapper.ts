@@ -183,6 +183,8 @@ export function mapToIngest(
         account_label: r.accountLabel,
         // Task 33: subscription traffic is not API spend.
         credential_class: r.credentialClass,
+        // Task 34: hops skipped by eligibility before this attempt.
+        eligibility_exclusions: r.eligibilityExclusions,
         cost_estimate_usd: event.costEstimateUsd,
         usage_provenance: event.provenance,
         usage_uncertain: event.provenance === 'uncertain',

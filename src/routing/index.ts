@@ -34,6 +34,17 @@ export {
 } from './engine.js';
 
 export {
+  checkEligibility,
+  isDispatchable,
+  BUILTIN_ELIGIBILITY,
+  type CredentialClass,
+  type EligibilityDecision,
+  type EligibilityRecord,
+  type EligibilityStatus,
+  type EligibilityTuple,
+} from './eligibility.js';
+
+export {
   checkDowngrade,
   applyDowngradeHeaders,
   isReliabilityStatus,

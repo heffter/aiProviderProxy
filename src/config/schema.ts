@@ -195,6 +195,29 @@ export const routingSchema = z
       .object({ enforce: z.boolean().default(false) })
       .passthrough()
       .default({}),
+    /**
+     * Eligibility records (Task 34; PRD 7.2, 11): hard filters on the
+     * (provider, account, credential) tuple of every hop, fallbacks included.
+     * `unknown` and `disallowed` are never dispatched. Built-in records allow
+     * the configured key, the client's own key on its native primary route and
+     * an Anthropic subscription; entries here override them.
+     */
+    eligibility: z
+      .array(
+        z
+          .object({
+            provider: z.string().min(1),
+            account: z.string().min(1).optional(),
+            credential: z.enum(['subscription', 'client', 'configured']),
+            status: z.enum(['allowed', 'disallowed', 'unknown']),
+            evidence: z.string().optional(),
+            reviewer: z.string().optional(),
+            date: z.string().optional(),
+            billingPool: z.string().optional(),
+          })
+          .strict(),
+      )
+      .default([]),
   })
   .passthrough();
 

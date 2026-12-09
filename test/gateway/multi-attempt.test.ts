@@ -252,6 +252,42 @@ describe('401 account rotation', () => {
     });
   });
 
+  it('skips a disallowed account during rotation (Task 34)', async () => {
+    let calls = 0;
+    const config = defaultConfig();
+    config.routing.eligibility = [
+      {
+        provider: 'anthropic',
+        account: 'acct-b',
+        credential: 'configured',
+        status: 'disallowed',
+      },
+    ];
+    const { gateway, attempts, finals } = harness(
+      async (): Promise<TransportResponse> => {
+        calls += 1;
+        return calls === 1
+          ? { status: 401, headers: {}, body: '{"error":{}}' }
+          : { status: 200, headers: { 'request-id': 'r' }, body: anthropicOk };
+      },
+      {
+        config,
+        accountsFor: (p) =>
+          p === 'anthropic' ? ['acct-a', 'acct-b', 'acct-c'] : [],
+      },
+    );
+    const res = await gateway.handle(messages('claude-sonnet-4-5'));
+    expect(res.status).toBe(200);
+    expect(calls).toBe(2);
+    expect(attempts.map((a) => a.routing.accountLabel)).toEqual(['acct-a']);
+    expect(finals[0].routing).toMatchObject({
+      accountLabel: 'acct-c',
+      eligibilityExclusions: [
+        'eligibility:disallowed:anthropic/acct-b/configured',
+      ],
+    });
+  });
+
   it('is terminal when no further account is available', async () => {
     const { gateway, attempts, finals } = harness(
       async () => ({ status: 401, headers: {}, body: '{"error":{}}' }),

@@ -148,6 +148,12 @@ import {
 } from './stream-pipeline.js';
 import type { UsageProvenance } from '../lifecycle/usage-event.js';
 import type { PriceSource } from '../ops/pricing/store.js';
+import {
+  checkEligibility,
+  isDispatchable,
+  type CredentialClass,
+  type EligibilityDecision,
+} from '../routing/eligibility.js';
 import { ratesFor } from '../ops/pricing/snapshot.js';
 import {
   DEFAULT_CREDENTIAL_MODE,
@@ -763,6 +769,31 @@ export class Gateway {
   }
 
   /**
+   * The eligibility of one hop's (provider, account, credential) tuple
+   * (Task 34). Checked before every dispatch; only `allowed` is sent.
+   */
+  private hopEligibility(
+    provider: string,
+    accountLabel: string | undefined,
+    credential: CredentialClass,
+  ): EligibilityDecision {
+    return checkEligibility(this.deps.config.routing.eligibility, {
+      provider,
+      account: accountLabel ?? 'default',
+      credential,
+    });
+  }
+
+  /** The client-facing text for a refused hop (Task 34). */
+  private static eligibilityMessage(reasons: readonly string[]): string {
+    return (
+      'No eligible route: every candidate provider/account/credential is ' +
+      'disallowed or has no eligibility record (routing.eligibility). ' +
+      `Excluded: ${reasons.join(', ')}.`
+    );
+  }
+
+  /**
    * The subscription gate (Task 33, OD-2 / D-012). Returns an error response
    * when the client sent a Claude subscription token and passthrough is off,
    * else undefined. Unset means on for this personal deployment.
@@ -1349,6 +1380,32 @@ export class Gateway {
   }
 
   /**
+   * Queue the next account of the same provider and model, if one is left
+   * (account rotation). Used after an auth failure and when an account is
+   * skipped as not eligible (Task 34).
+   */
+  private queueNextAccount(
+    queue: RoutingHop[],
+    hop: RoutingHop,
+    accountCursor: Map<string, number>,
+  ): boolean {
+    const accounts = this.accountsFor(hop.provider);
+    const used = accountCursor.get(hop.provider) ?? 0;
+    if (used + 1 >= accounts.length) {
+      return false;
+    }
+    accountCursor.set(hop.provider, used + 1);
+    queue.unshift({
+      provider: hop.provider,
+      model: hop.model,
+      accountLabel: accounts[used + 1],
+      fallbackFrom: hop.model,
+      fallbackTrigger: 'rotation',
+    });
+    return true;
+  }
+
+  /**
    * A single planned upstream attempt within a logical request: a resolved
    * provider/model plus the linkage explaining why this attempt exists.
    */
@@ -1374,20 +1431,7 @@ export class Gateway {
     // Account rotation: on an auth failure, switch to the next account of the
     // SAME provider/model before considering a cross-provider fallback.
     if (category === 'provider_auth_error') {
-      const accounts = this.accountsFor(hop.provider);
-      const used = accountCursor.get(hop.provider) ?? 0;
-      if (used + 1 < accounts.length) {
-        accountCursor.set(hop.provider, used + 1);
-        queue.unshift({
-          provider: hop.provider,
-          model: hop.model,
-          accountLabel: accounts[used + 1],
-          fallbackFrom: hop.model,
-          fallbackTrigger: 'rotation',
-        });
-        return true;
-      }
-      return false;
+      return this.queueNextAccount(queue, hop, accountCursor);
     }
     // Reliability fallback: on a transient upstream failure, advance to the next
     // queued candidate and stamp the linkage onto it.
@@ -1639,6 +1683,8 @@ export class Gateway {
     // emits the logical-request event.
     const accountCursor = new Map<string, number>();
     let firstHop = true;
+    // Hops skipped by eligibility (Task 34), carried on every later attempt.
+    const exclusions: string[] = [];
     while (queue.length > 0) {
       const hop = queue.shift() as RoutingHop;
       // Only the original hop may carry the client's credential: never a
@@ -1652,7 +1698,55 @@ export class Gateway {
       const routingCtx = {
         ...this.hopRouting(route, hop),
         credentialClass: hopAuth.credentialClass,
+        ...(exclusions.length > 0
+          ? { eligibilityExclusions: [...exclusions] }
+          : {}),
       };
+
+      // Eligibility (Task 34): a hard filter before every dispatch, retries
+      // and fallbacks included. A skipped hop is not an attempt: the next
+      // candidate becomes a fallback from it, and the reason rides along.
+      const eligibility = this.hopEligibility(
+        hop.provider,
+        hop.accountLabel,
+        hopAuth.credentialClass,
+      );
+      if (!isDispatchable(eligibility)) {
+        exclusions.push(eligibility.reason);
+        // A skipped account moves on to the provider's next account first,
+        // as an auth failure would.
+        if (hop.accountLabel !== undefined) {
+          this.queueNextAccount(queue, hop, accountCursor);
+        }
+        if (queue.length > 0) {
+          queue[0] = {
+            ...queue[0],
+            fallbackFrom: queue[0].fallbackFrom ?? hop.model,
+            fallbackTrigger: queue[0].fallbackTrigger ?? 'eligibility',
+          };
+          continue;
+        }
+        const attempt = ctx.startAttempt({
+          provider: hop.provider,
+          upstreamProtocol: 'unknown',
+          routedModel: hop.model,
+          nativeModel: hop.model,
+          routing: { ...routingCtx, eligibilityExclusions: [...exclusions] },
+        });
+        attempt.complete('policy_rejected');
+        ctx.complete('policy_rejected');
+        this.emit(ctx, attempt, {
+          notDispatched: true,
+          success: false,
+          outcome: 'policy_rejected',
+        });
+        return errorResponse(
+          anthropicError(
+            'permission_error',
+            Gateway.eligibilityMessage(exclusions),
+          ),
+        );
+      }
 
       // Cooldown: skip a cooling provider without an upstream call. Advance to
       // the next candidate (stamping reliability linkage); if none remain, the
@@ -2048,15 +2142,29 @@ export class Gateway {
     if (refusal) {
       return refusal;
     }
+    const countAuth = this.hopHeaders(request.headers, credentialKind, {
+      provider: 'anthropic',
+      native: true,
+      primary: true,
+    });
+    const countEligibility = this.hopEligibility(
+      'anthropic',
+      undefined,
+      countAuth.credentialClass,
+    );
+    if (!isDispatchable(countEligibility)) {
+      return errorResponse(
+        anthropicError(
+          'permission_error',
+          Gateway.eligibilityMessage([countEligibility.reason]),
+        ),
+      );
+    }
     const serialized = adapter.serializeRequest({
       model: resolved.model,
       stream: false,
       body: { ...(body as Record<string, unknown>), model: resolved.model },
-      headers: this.hopHeaders(request.headers, credentialKind, {
-        provider: 'anthropic',
-        native: true,
-        primary: true,
-      }).headers,
+      headers: countAuth.headers,
       upstreamProtocol: 'anthropic',
     });
     let transportResponse;
@@ -2181,6 +2289,30 @@ export class Gateway {
       nativeModel: resolved.model,
       routing: { ...routing, credentialClass: hopAuth.credentialClass },
     });
+
+    // Eligibility (Task 34): a single hop, refused before dispatch.
+    const eligibility = this.hopEligibility(
+      resolved.provider,
+      undefined,
+      hopAuth.credentialClass,
+    );
+    if (!isDispatchable(eligibility)) {
+      attempt.complete('policy_rejected');
+      ctx.complete('policy_rejected');
+      this.emit(ctx, attempt, {
+        notDispatched: true,
+        success: false,
+        outcome: 'policy_rejected',
+      });
+      return responsesErrorResponse(
+        403,
+        responsesError(
+          'permission_error',
+          Gateway.eligibilityMessage([eligibility.reason]),
+          { code: 'route_not_eligible' },
+        ),
+      );
+    }
 
     // Tool-router authorization on the requested function tools (FR-TOOLS-008).
     let toolsDeniedHeader: string | undefined;
@@ -2517,6 +2649,30 @@ export class Gateway {
       nativeModel: resolved.model,
       routing: { ...routing, credentialClass: hopAuth.credentialClass },
     });
+
+    // Eligibility (Task 34): a single hop, refused before dispatch.
+    const eligibility = this.hopEligibility(
+      resolved.provider,
+      undefined,
+      hopAuth.credentialClass,
+    );
+    if (!isDispatchable(eligibility)) {
+      attempt.complete('policy_rejected');
+      ctx.complete('policy_rejected');
+      this.emit(ctx, attempt, {
+        notDispatched: true,
+        success: false,
+        outcome: 'policy_rejected',
+      });
+      return chatErrorResponse(
+        403,
+        chatError(
+          'permission_error',
+          Gateway.eligibilityMessage([eligibility.reason]),
+          { code: 'route_not_eligible' },
+        ),
+      );
+    }
 
     // Tool-router authorization on the requested function tools (FR-TOOLS-008).
     let toolsDeniedHeader: string | undefined;

@@ -34,6 +34,8 @@ export interface RoutingContext {
    * Claude subscription token), `client` (another client key) or `configured`.
    */
   credentialClass?: 'subscription' | 'client' | 'configured';
+  /** Hops skipped by eligibility filtering before this one (Task 34). */
+  eligibilityExclusions?: string[];
 }
 
 /** Wall-clock (UTC ISO-8601) plus a monotonic millisecond reading. */

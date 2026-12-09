@@ -34,7 +34,8 @@ export interface RoutingLogRecord {
   fallbackFrom?: string;
   fallbackTrigger?: string;
   policy?: string;
-  reason?: string;
+  reason?: string; /** Hops skipped by eligibility before this attempt (Task 34; additive). */
+  eligibilityExclusions?: string[];
 }
 
 export interface RoutingLogSinkOptions {
@@ -63,6 +64,9 @@ export function toRoutingLogRecord(
     fallbackTrigger: event.routing.fallbackTrigger,
     policy: event.routing.policy,
     reason: event.routing.reason,
+    ...(event.routing.eligibilityExclusions?.length
+      ? { eligibilityExclusions: event.routing.eligibilityExclusions }
+      : {}),
   };
 }
 

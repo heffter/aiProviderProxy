@@ -55,6 +55,11 @@ default when unset for this personal deployment:
 When it is `false`, `/v1/messages` and `/v1/messages/count_tokens` refuse such
 a request with `403 permission_error`, naming the setting.
 
+Eligibility records ([eligibility.md](eligibility.md)) apply on top of this.
+A built-in record allows `anthropic/default/subscription`. A
+`routing.eligibility` record can disallow it, or disallow `client` keys for a
+provider, and the request is then refused before dispatch.
+
 ```jsonc
 {
   "providers": {
