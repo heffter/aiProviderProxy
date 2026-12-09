@@ -807,15 +807,17 @@ AIPP-6, AIPP-7, AIPP-8 are parallelizable after AIPP-4/5. AIPP-9 needs the trans
 ## 20. Resolved Decisions (2026-07-12)
 
 - D-001: Remove all RelayPlane cloud integration entirely.
-- D-002: Tokemetry contract comes from the existing spec at `C:\devel\tokemetry`; exporter built against a contract-faithful mock; live integration when Tokemetry Phase 1 deploys.
+- D-002: Tokemetry contract comes from the existing spec at `C:\devel\tokemetry`; exporter built against a contract-faithful mock; live integration when Tokemetry Phase 1 deploys. *Amended 2026-12-09: Pricing authority for admission restated by D-013. See `docs/architecture/decisions/`.*
 - D-003: `/v1/messages` gets full cross-protocol translation (Anthropic clients to OpenAI-protocol upstreams), with verbatim passthrough retained as the Anthropic fast path.
 - D-004: Private fork; no external compatibility obligations; no npm publication.
-- D-005: Keep dashboard, budget, alerts/anomaly, tool router (extended to all surfaces), response cache, and mesh/osmosis stores (local-only). Delete listed dead code.
-- D-006: Content logging stays on by default, prominently documented, CLI-toggleable, retention-limited.
-- D-007: Loopback binding by default without token; non-loopback binding requires a configured access token.
+- D-005: Keep dashboard, budget, alerts/anomaly, tool router (extended to all surfaces), response cache, and mesh/osmosis stores (local-only). Delete listed dead code. *Amended 2026-12-09: Response cache off by default: D-014. See `docs/architecture/decisions/`.*
+- D-006: Content logging stays on by default, prominently documented, CLI-toggleable, retention-limited. *Amended 2026-12-09: Scope beyond loopback: D-015. See `docs/architecture/decisions/`.*
+- D-007: Loopback binding by default without token; non-loopback binding requires a configured access token. *Amended 2026-12-09: Token also required on inference endpoints off loopback, and never forwarded upstream: D-011. See `docs/architecture/decisions/`.*
 - D-008: Full rename to `aiproviderproxy` / `aipp` / `~/.aiproviderproxy` with one-time migration from `~/.relayplane`.
-- D-009: Greenfield gateway (approach B) with parity-validated cutover and legacy deletion.
+- D-009: Greenfield gateway (approach B) with parity-validated cutover and legacy deletion. *Amended 2026-12-09: Deployment targets: D-018 (JetPack 6, LAN over Tailscale/WireGuard) and D-019 (Bedrock Ergo). See `docs/architecture/decisions/`.*
 - D-010: The conformance baseline audit is committed together with this PRD (Epic AIPP-1 shrinks accordingly).
+
+Decisions from D-011 onward (PRD v2.3 consensus, 2026-12-09) are recorded in `docs/architecture/decisions/`.
 
 ### Remaining Open Questions
 

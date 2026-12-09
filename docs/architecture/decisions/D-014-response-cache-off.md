@@ -1,0 +1,22 @@
+# D-014: Response cache off by default
+
+- **Status:** accepted, 2026-12-09
+- **Owner decision:** OD-4 in `.taskmaster/docs/prd-v2.3-consensus.md`
+- **Tasks:** 29 (done)
+- **Relation:** Amends D-005
+
+## Context
+
+D-005 kept the exact-match response cache, enabled by default. Coding-agent turns almost never repeat exactly, so the hit rate is near zero, while the old key omitted the credential and beta headers, so a response could be replayed across accounts.
+
+## Decision
+
+- `cache.enabled` defaults to `false`.
+- When enabled, the key includes a fingerprint of the upstream credential, `anthropic-beta`, `anthropic-version`, and the `thinking`, `metadata` and `stream` fields.
+- Only an explicit `temperature: 0` counts as deterministic, unless `cache.unsetTemperatureIsDeterministic` is set.
+- Provider-side prompt caching is unrelated and unaffected.
+
+## Consequences
+
+- No behaviour change for users who never relied on the cache.
+- Existing cached entries are orphaned by the key change and expire by TTL.
