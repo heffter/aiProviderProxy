@@ -1075,9 +1075,11 @@ export class Gateway {
           ? {
               inputTokens: usage.inputTokens ?? 0,
               outputTokens: usage.outputTokens ?? 0,
-              ...(usage.cachedTokens !== undefined
-                ? { cacheReadTokens: usage.cachedTokens }
-                : {}),
+              cacheReadTokens: usage.cacheReadTokens,
+              cacheWriteShortTokens: usage.cacheWriteShortTokens,
+              cacheWriteLongTokens: usage.cacheWriteLongTokens,
+              reasoningTokens: usage.reasoningTokens,
+              extra: usage.extra,
             }
           : undefined,
       );

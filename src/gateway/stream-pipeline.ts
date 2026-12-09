@@ -48,12 +48,22 @@ import {
   type ResponsesStreamEncoderDeps,
 } from '../protocols/openai-responses/index.js';
 import { sseFrames, SseFrameSplitter } from './sse.js';
+import { extractAnthropicUsage } from '../providers/anthropic/adapter.js';
 
-/** Token counts an upstream reported over the course of a stream. */
+/**
+ * Token counts an upstream reported over the course of a stream. The fields
+ * match the buffered {@link ProviderUsage}, so a streamed response reports the
+ * same categories as a buffered one (Task 32.2). A field the upstream never
+ * reported stays undefined.
+ */
 export interface StreamUsage {
   inputTokens?: number;
   outputTokens?: number;
-  cachedTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteShortTokens?: number;
+  cacheWriteLongTokens?: number;
+  reasoningTokens?: number;
+  extra?: Record<string, number>;
 }
 
 /** Options shared by every translated pipeline. */
@@ -118,9 +128,16 @@ export async function* anthropicToChatStream(
   const translator = new AnthropicToChatTranslator(options.model);
   const encoder = new ChatChunkEncoder(deps);
   const captured = new ResponseAccumulator();
+  let cacheWrite: number | undefined;
   try {
     for await (const event of anthropicEvents(chunks, options.adapter)) {
       accumulateAnthropic(captured, event);
+      if (
+        (event.type === 'message_start' || event.type === 'message_delta') &&
+        event.usage?.cacheWriteTokens !== undefined
+      ) {
+        cacheWrite = event.usage.cacheWriteTokens;
+      }
       for (const chatEvent of translator.push(event)) {
         yield encoder.encode(chatEvent);
       }
@@ -140,7 +157,12 @@ export async function* anthropicToChatStream(
       usage: {
         inputTokens: usage?.promptTokens,
         outputTokens: usage?.completionTokens,
-        cachedTokens: usage?.cachedTokens,
+        cacheReadTokens: usage?.cachedTokens,
+        // The decoded Anthropic stream carries only the aggregate cache write;
+        // like the buffered path, an aggregate goes to the 5m bucket.
+        ...(cacheWrite !== undefined
+          ? { cacheWriteShortTokens: cacheWrite, cacheWriteLongTokens: 0 }
+          : {}),
       },
       response: captured.result(),
     });
@@ -200,7 +222,7 @@ export async function* chatToAnthropicStream(
       usage: {
         inputTokens: usage?.inputTokens,
         outputTokens: usage?.outputTokens,
-        cachedTokens: usage?.cacheReadTokens,
+        cacheReadTokens: usage?.cacheReadTokens,
       },
       response: captured.result(),
     });
@@ -242,7 +264,7 @@ export async function* chatToResponsesStream(
       usage: {
         inputTokens: usage?.inputTokens,
         outputTokens: usage?.outputTokens,
-        cachedTokens: usage?.cachedInputTokens,
+        cacheReadTokens: usage?.cachedInputTokens,
       },
       response: captured.result(),
     });
@@ -396,27 +418,48 @@ function numberOrUndefined(value: unknown): number | undefined {
  * `message_start`, the final output count on `message_delta`.
  */
 function anthropicUsageAccumulator(): StreamObserver {
-  const total: StreamUsage = {};
+  // The raw usage objects are merged and then read with the same function as
+  // a buffered response, so the 5m/1h cache-write split is identical on both
+  // paths (Task 32.2).
+  const raw: Record<string, unknown> = {};
   const captured = new ResponseAccumulator();
   return {
     observe(event) {
       const decoded = decodeAnthropicStreamEvent(event);
-      if (!decoded) {
-        return;
+      if (decoded) {
+        accumulateAnthropic(captured, decoded);
       }
-      accumulateAnthropic(captured, decoded);
       const usage =
-        decoded.type === 'message_start' || decoded.type === 'message_delta'
-          ? decoded.usage
-          : undefined;
-      if (!usage) {
+        event.event === 'message_start'
+          ? at(event.data, 'message', 'usage')
+          : event.event === 'message_delta'
+            ? at(event.data, 'usage')
+            : undefined;
+      if (typeof usage !== 'object' || usage === null) {
         return;
       }
-      total.inputTokens = usage.inputTokens ?? total.inputTokens;
-      total.outputTokens = usage.outputTokens ?? total.outputTokens;
-      total.cachedTokens = usage.cacheReadTokens ?? total.cachedTokens;
+      for (const [k, v] of Object.entries(usage)) {
+        raw[k] =
+          k === 'cache_creation' && typeof raw[k] === 'object'
+            ? { ...(raw[k] as object), ...(v as object) }
+            : v;
+      }
     },
-    usage: () => total,
+    usage: () => {
+      if (Object.keys(raw).length === 0) {
+        return {};
+      }
+      const mapped = extractAnthropicUsage({ usage: raw });
+      return {
+        // Unreported input/output stay undefined: unknown is not zero.
+        inputTokens: numberOrUndefined(raw.input_tokens),
+        outputTokens: numberOrUndefined(raw.output_tokens),
+        cacheReadTokens: mapped?.cacheReadTokens,
+        cacheWriteShortTokens: mapped?.cacheWriteShortTokens,
+        cacheWriteLongTokens: mapped?.cacheWriteLongTokens,
+        ...(mapped?.extra ? { extra: mapped.extra } : {}),
+      };
+    },
     response: () => captured.result(),
   };
 }
@@ -432,8 +475,22 @@ function chatUsageAccumulator(): StreamObserver {
         if (decoded.type === 'usage') {
           total.inputTokens = decoded.usage.promptTokens;
           total.outputTokens = decoded.usage.completionTokens;
-          total.cachedTokens = decoded.usage.cachedTokens ?? total.cachedTokens;
+          total.cacheReadTokens =
+            decoded.usage.cachedTokens ?? total.cacheReadTokens;
         }
+      }
+      // Reasoning tokens are not part of the decoded usage; read them off the
+      // raw usage chunk, as the buffered adapters do.
+      const reasoning = numberOrUndefined(
+        at(
+          event.data,
+          'usage',
+          'completion_tokens_details',
+          'reasoning_tokens',
+        ),
+      );
+      if (reasoning !== undefined) {
+        total.reasoningTokens = reasoning;
       }
     },
     usage: () => total,
@@ -466,9 +523,13 @@ function responsesUsageAccumulator(): StreamObserver {
         numberOrUndefined(at(usage, 'input_tokens')) ?? total.inputTokens;
       total.outputTokens =
         numberOrUndefined(at(usage, 'output_tokens')) ?? total.outputTokens;
-      total.cachedTokens =
+      total.cacheReadTokens =
         numberOrUndefined(at(usage, 'input_tokens_details', 'cached_tokens')) ??
-        total.cachedTokens;
+        total.cacheReadTokens;
+      total.reasoningTokens =
+        numberOrUndefined(
+          at(usage, 'output_tokens_details', 'reasoning_tokens'),
+        ) ?? total.reasoningTokens;
     },
     usage: () => total,
     response: () => captured.result(),

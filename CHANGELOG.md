@@ -6,6 +6,11 @@ Work that landed after the `v2.1.0` tag.
 
 ### Fixed
 
+- Streamed responses report the same usage categories as buffered ones:
+  Anthropic cache writes split by TTL (5m / 1h), and reasoning tokens from
+  Chat Completions and Responses streams. Previously a stream kept only input,
+  output and cache-read counts, so cache writes were never counted for Claude
+  Code traffic.
 - Usage the provider did not report is no longer recorded as 0 tokens. The
   event carries null counts and provenance `uncertain` (the provenance values
   are now `observed`, `estimated`, `abort-estimated`, `uncertain` and
