@@ -1,0 +1,6 @@
+# Every platform checks out LF, which is what prettier enforces (Task 50).
+# The index already stores LF, so this changes no committed content.
+* text=auto eol=lf
+
+# Release archives are binary.
+*.tgz binary
