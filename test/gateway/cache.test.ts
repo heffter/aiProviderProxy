@@ -56,15 +56,19 @@ function harness(cache: ResponseCache) {
   return { gateway: createGateway(deps), events, outbox, calls: () => calls };
 }
 
-function messages(extra: Record<string, unknown> = {}): GatewayRequest {
+function messages(
+  extra: Record<string, unknown> = {},
+  headers: Record<string, string> = {},
+): GatewayRequest {
   return {
     method: 'POST',
     url: '/v1/messages',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify({
       model: 'claude-sonnet-4-5',
       max_tokens: 128,
       messages: [{ role: 'user', content: 'hi' }],
+      temperature: 0,
       ...extra,
     }),
   };
@@ -102,6 +106,39 @@ describe('response cache', () => {
     expect(events).toHaveLength(2);
     expect(events[1].outcome).toBe('cache_hit');
     expect(outbox.counts().pending).toBe(1); // only the miss was enqueued
+  });
+
+  it('does not cache a request with unset temperature by default (Task 29)', async () => {
+    const { gateway, calls } = harness(cache());
+    await gateway.handle(messages({ temperature: undefined }));
+    await gateway.handle(messages({ temperature: undefined }));
+    expect(calls()).toBe(2);
+  });
+
+  it("never replays one credential's response to another (Task 29)", async () => {
+    const { gateway, calls } = harness(cache());
+    await gateway.handle(
+      messages({}, { 'x-api-key': 'sk-ant-api03-client-a' }),
+    );
+    const second = await gateway.handle(
+      messages({}, { 'x-api-key': 'sk-ant-api03-client-b' }),
+    );
+    expect(second.headers['x-aipp-cache']).toBeUndefined();
+    expect(calls()).toBe(2);
+    // The same credential does hit.
+    const third = await gateway.handle(
+      messages({}, { 'x-api-key': 'sk-ant-api03-client-a' }),
+    );
+    expect(third.headers['x-aipp-cache']).toBe('hit');
+  });
+
+  it('does not replay across different anthropic-beta headers (Task 29)', async () => {
+    const { gateway, calls } = harness(cache());
+    await gateway.handle(messages());
+    await gateway.handle(
+      messages({}, { 'anthropic-beta': 'interleaved-thinking-2025-05-14' }),
+    );
+    expect(calls()).toBe(2);
   });
 
   it('does not cache a non-deterministic request', async () => {

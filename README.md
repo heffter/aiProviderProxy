@@ -21,8 +21,8 @@ The CLI is `aipp`.
   capability-preserving fallback; pre-stream retry with backoff; provider
   cooldowns; and an optional agent-routing policy.
 - **Local operations** — a dashboard, unified budget enforcement, alerts and
-  anomaly detection, an exact-match response cache, and a local-only mesh/memory
-  store. Every subsystem is a non-blocking consumer of the request lifecycle.
+  anomaly detection, an exact-match response cache (off by default), and a
+  local-only mesh/memory store. Every subsystem is a non-blocking consumer of the request lifecycle.
 - **Optional Tokemetry export** — content-free usage metadata to a single
   configured endpoint, with a durable commit-before-export outbox. Off by
   default. See [docs/integrations/tokemetry.md](docs/integrations/tokemetry.md).
@@ -81,7 +81,9 @@ sections:
   },
   "routing": { "mode": "standard", "cooldown": { "enabled": true } },
   "budget": { "enabled": false, "dailyUsd": 50, "onBreach": "downgrade" },
-  "cache": { "enabled": true },
+  // Off by default. When on, only requests with an explicit temperature of 0
+  // are cached, keyed per credential and anthropic-beta/version header.
+  "cache": { "enabled": false },
   "contentLog": { "enabled": true, "retentionDays": 7 },
   "integrations": { "tokemetry": { "enabled": false } },
 }

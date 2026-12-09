@@ -33,7 +33,8 @@ describe('defaultConfig', () => {
     expect(cfg.routing.mode).toBe('standard');
     expect(cfg.integrations.tokemetry.enabled).toBe(false);
     expect(cfg.integrations.tokemetry.project.mode).toBe('hash');
-    expect(cfg.cache.enabled).toBe(true);
+    // Off by default since Task 29 (OD-4).
+    expect(cfg.cache.enabled).toBe(false);
   });
 
   it('defaults cross-provider cascade trigger statuses', () => {

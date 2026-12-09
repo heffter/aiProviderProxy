@@ -107,7 +107,12 @@ import {
 } from '../providers/zai/index.js';
 import { ToolAuthorizer, decideToolEnforcement } from '../tools/index.js';
 import type { BudgetManager } from '../ops/budget/index.js';
-import { computeCacheKey, type ResponseCache } from '../ops/cache/index.js';
+import {
+  computeCacheKey,
+  credentialFingerprint,
+  type CacheScope,
+  type ResponseCache,
+} from '../ops/cache/index.js';
 import type { MeshStore } from '../ops/mesh/index.js';
 import {
   dashboardHtml,
@@ -371,6 +376,30 @@ function stripGatewayToken(
     out[k] = v;
   }
   return out;
+}
+
+/**
+ * The response-cache scope of a request (Task 29): a fingerprint of the
+ * credential that will be used upstream (the client's own credential when it
+ * sent one, otherwise the configured provider/account), plus the Anthropic beta
+ * and version headers. Runs after gateway-token stripping, so the gateway token
+ * never contributes.
+ */
+function cacheScopeFor(
+  headers: Record<string, string>,
+  hop: { provider: string; accountLabel?: string },
+): CacheScope {
+  const clientCredential =
+    header(headers, 'authorization') ?? header(headers, 'x-api-key');
+  return {
+    credential: credentialFingerprint(
+      clientCredential !== undefined
+        ? `client:${clientCredential}`
+        : `configured:${hop.provider}:${hop.accountLabel ?? 'default'}`,
+    ),
+    anthropicBeta: header(headers, 'anthropic-beta'),
+    anthropicVersion: header(headers, 'anthropic-version'),
+  };
 }
 
 /** A surface-shaped 401 for an inference request missing the gateway token. */
@@ -1314,7 +1343,7 @@ export class Gateway {
     const cacheBody = parsed.request.raw as Record<string, unknown>;
     const cacheKey =
       this.deps.cache && !this.deps.cache.shouldBypass(cacheBody)
-        ? computeCacheKey(cacheBody)
+        ? computeCacheKey(cacheBody, cacheScopeFor(request.headers, primaryHop))
         : undefined;
     if (this.deps.cache && cacheKey) {
       const cached = this.deps.cache.get(cacheKey);

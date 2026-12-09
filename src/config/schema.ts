@@ -201,10 +201,13 @@ export const budgetSchema = z
 /** Response cache (epic AIPP-11, subtask 11.4): exact-match, deterministic-gated. */
 export const cacheSchema = z
   .object({
-    enabled: z.boolean().default(true),
+    // Off by default (Task 29 / OD-4): coding-agent turns almost never repeat
+    // exactly, so the hit rate is near zero while a wrong replay is costly.
+    enabled: z.boolean().default(false),
     maxSizeMb: z.number().positive().default(100),
     defaultTtlSeconds: z.number().int().positive().default(3600),
     onlyWhenDeterministic: z.boolean().default(true),
+    unsetTemperatureIsDeterministic: z.boolean().default(false),
   })
   .passthrough();
 

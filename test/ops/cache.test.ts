@@ -5,11 +5,13 @@
 import { describe, it, expect } from 'vitest';
 import Database from 'better-sqlite3';
 import {
+  DEFAULT_CACHE_CONFIG,
   ResponseCache,
   computeCacheKey,
   isDeterministic,
   type CacheConfig,
 } from '../../src/ops/cache/index.js';
+import { defaultConfig } from '../../src/config/schema.js';
 
 const T0 = Date.parse('2026-07-26T12:00:00.000Z');
 
@@ -31,18 +33,51 @@ function cache(cfg: CacheConfig, clock = { t: T0 }) {
 }
 
 describe('computeCacheKey', () => {
-  it('is stable and ignores non-keyed fields (stream, headers)', () => {
+  it('is stable under field order and ignores non-keyed fields', () => {
     const a = {
       model: 'm',
       messages: [{ role: 'user', content: 'hi' }],
-      stream: true,
+      unrelated: 1,
     };
     const b = {
       messages: [{ role: 'user', content: 'hi' }],
       model: 'm',
-      stream: false,
     };
     expect(computeCacheKey(a)).toBe(computeCacheKey(b));
+  });
+
+  it('keys on thinking, metadata and stream (Task 29)', () => {
+    const base = { model: 'm', messages: [{ role: 'user', content: 'hi' }] };
+    const k = computeCacheKey(base);
+    expect(computeCacheKey({ ...base, stream: true })).not.toBe(k);
+    expect(
+      computeCacheKey({
+        ...base,
+        thinking: { type: 'enabled', budget_tokens: 1024 },
+      }),
+    ).not.toBe(k);
+    expect(computeCacheKey({ ...base, metadata: { user_id: 'u1' } })).not.toBe(
+      k,
+    );
+  });
+
+  it('keys on the request scope: credential, beta and version headers (Task 29)', () => {
+    const body = { model: 'm', messages: [{ role: 'user', content: 'hi' }] };
+    const a = computeCacheKey(body, { credential: 'account-a' });
+    expect(computeCacheKey(body, { credential: 'account-b' })).not.toBe(a);
+    expect(
+      computeCacheKey(body, {
+        credential: 'account-a',
+        anthropicBeta: 'interleaved-thinking-2025-05-14',
+      }),
+    ).not.toBe(a);
+    expect(
+      computeCacheKey(body, {
+        credential: 'account-a',
+        anthropicVersion: '2023-01-01',
+      }),
+    ).not.toBe(a);
+    expect(computeCacheKey(body, { credential: 'account-a' })).toBe(a);
   });
 
   it('differs when a keyed field differs', () => {
@@ -59,10 +94,16 @@ describe('computeCacheKey', () => {
 });
 
 describe('isDeterministic', () => {
-  it('is true for unset/0 temperature, false otherwise', () => {
-    expect(isDeterministic({})).toBe(true);
+  it('is true only for an explicit temperature 0 by default (Task 29)', () => {
+    expect(isDeterministic({})).toBe(false);
+    expect(isDeterministic({ temperature: null })).toBe(false);
     expect(isDeterministic({ temperature: 0 })).toBe(true);
     expect(isDeterministic({ temperature: 0.7 })).toBe(false);
+  });
+
+  it('treats unset temperature as deterministic only when opted in', () => {
+    expect(isDeterministic({}, true)).toBe(true);
+    expect(isDeterministic({ temperature: 0.7 }, true)).toBe(false);
   });
 });
 
@@ -71,6 +112,16 @@ describe('ResponseCache', () => {
     expect(cache(config({ enabled: false })).shouldBypass({})).toBe(true);
     expect(cache(config()).shouldBypass({ temperature: 0.9 })).toBe(true);
     expect(cache(config()).shouldBypass({ temperature: 0 })).toBe(false);
+    // Unset temperature is not deterministic by default (Task 29).
+    expect(cache(config()).shouldBypass({})).toBe(true);
+    expect(
+      cache(config({ unsetTemperatureIsDeterministic: true })).shouldBypass({}),
+    ).toBe(false);
+  });
+
+  it('is disabled by default (Task 29, OD-4)', () => {
+    expect(DEFAULT_CACHE_CONFIG.enabled).toBe(false);
+    expect(defaultConfig().cache.enabled).toBe(false);
   });
 
   it('stores and replays a body (miss then hit)', () => {

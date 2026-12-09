@@ -5,9 +5,15 @@
  * affect the response (model, system, messages, tools, sampling params). The
  * cached body is gzip-compressed and stored in a SQLite index with a TTL and a
  * size budget (LRU-ish eviction of the oldest entries). Only deterministic
- * requests are cached by default (temperature unset or 0), so a cache hit is a
- * faithful replay. A cache hit consumed no provider tokens, so the caller emits
- * a local-only event that is excluded from Tokemetry export.
+ * requests are cached (an explicit temperature 0; unset temperature only when
+ * `unsetTemperatureIsDeterministic` is opted in), so a cache hit is a faithful
+ * replay. A cache hit consumed no provider tokens, so the caller emits a
+ * local-only event that is excluded from Tokemetry export.
+ *
+ * Task 29 (OD-4): the cache is OFF by default, and the key includes the request
+ * scope (a fingerprint of the upstream credential, the anthropic-beta and
+ * anthropic-version headers) so a response is never replayed to another
+ * account or to a request with different beta features.
  */
 
 import { createHash } from 'node:crypto';
@@ -22,18 +28,45 @@ import { dataFile } from '../trackers/paths.js';
 export const CACHE_KEY_FIELDS = [
   'max_tokens',
   'messages',
+  'metadata',
   'model',
   'stop_sequences',
+  'stream',
   'system',
   'temperature',
+  'thinking',
   'tool_choice',
   'tools',
   'top_k',
   'top_p',
 ] as const;
 
-/** SHA-256 cache key over the canonical (sorted) request fields. */
-export function computeCacheKey(body: Record<string, unknown>): string {
+/**
+ * Request context outside the body that changes what the upstream returns, or
+ * who may see it. `credential` must be a non-secret fingerprint (see
+ * {@link credentialFingerprint}), never the credential itself.
+ */
+export interface CacheScope {
+  credential?: string;
+  anthropicBeta?: string;
+  anthropicVersion?: string;
+}
+
+/** A one-way, non-reversible fingerprint of a credential for cache scoping. */
+export function credentialFingerprint(secret: string): string {
+  return createHash('sha256')
+    .update(`aipp-cache-scope:${secret}`)
+    .digest('hex');
+}
+
+/**
+ * SHA-256 cache key over the canonical (sorted) request fields plus the
+ * request scope.
+ */
+export function computeCacheKey(
+  body: Record<string, unknown>,
+  scope: CacheScope = {},
+): string {
   const canonical: Record<string, unknown> = {};
   for (const field of CACHE_KEY_FIELDS) {
     if (body[field] !== undefined) {
@@ -44,13 +77,31 @@ export function computeCacheKey(body: Record<string, unknown>): string {
   for (const k of Object.keys(canonical).sort()) {
     ordered[k] = canonical[k];
   }
-  return createHash('sha256').update(JSON.stringify(ordered)).digest('hex');
+  const scoped = {
+    body: ordered,
+    scope: {
+      credential: scope.credential ?? null,
+      anthropicBeta: scope.anthropicBeta ?? null,
+      anthropicVersion: scope.anthropicVersion ?? null,
+    },
+  };
+  return createHash('sha256').update(JSON.stringify(scoped)).digest('hex');
 }
 
-/** True when a request is deterministic (temperature unset, null, or 0). */
-export function isDeterministic(body: Record<string, unknown>): boolean {
+/**
+ * True when a request is deterministic: an explicit temperature of 0. An unset
+ * temperature means the provider default (usually 1), so it counts only when
+ * `unsetIsDeterministic` is opted in.
+ */
+export function isDeterministic(
+  body: Record<string, unknown>,
+  unsetIsDeterministic = false,
+): boolean {
   const temp = body.temperature;
-  return temp === undefined || temp === null || temp === 0;
+  if (temp === undefined || temp === null) {
+    return unsetIsDeterministic;
+  }
+  return temp === 0;
 }
 
 /** Response-cache configuration. */
@@ -60,13 +111,15 @@ export interface CacheConfig {
   maxSizeMb: number;
   /** Default entry TTL in seconds. */
   defaultTtlSeconds: number;
-  /** Cache only deterministic requests (temperature 0/unset). */
+  /** Cache only deterministic requests (explicit temperature 0). */
   onlyWhenDeterministic: boolean;
+  /** Also treat an unset temperature as deterministic (opt-in, Task 29). */
+  unsetTemperatureIsDeterministic?: boolean;
 }
 
-/** The default cache configuration (enabled). */
+/** The default cache configuration (disabled, Task 29 / OD-4). */
 export const DEFAULT_CACHE_CONFIG: CacheConfig = {
-  enabled: true,
+  enabled: false,
   maxSizeMb: 100,
   defaultTtlSeconds: 3600,
   onlyWhenDeterministic: true,
@@ -133,7 +186,13 @@ export class ResponseCache {
     if (!this.config.enabled) {
       return true;
     }
-    return this.config.onlyWhenDeterministic && !isDeterministic(body);
+    return (
+      this.config.onlyWhenDeterministic &&
+      !isDeterministic(
+        body,
+        this.config.unsetTemperatureIsDeterministic ?? false,
+      )
+    );
   }
 
   /** A cached response body for a key, or undefined on miss/expiry. */

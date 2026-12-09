@@ -119,6 +119,24 @@ Controls:
   plus the Tokemetry endpoint (NFR-SEC-009). A meta-test proves the guard flags a
   rogue fetch.
 
+### 6a. Response replay across accounts
+
+Threat: the local response cache replays a response produced for one account,
+beta feature set or sampling setting to a different request.
+
+Controls (Task 29, OD-4):
+
+- The response cache is off by default; coding-agent turns almost never repeat
+  exactly, so the benefit is near zero while a wrong replay is costly.
+- When enabled, the key covers the canonical body (including `thinking`,
+  `metadata` and `stream`) plus the request scope: a one-way fingerprint of the
+  upstream credential (the client's own credential, or the configured
+  provider/account), and the `anthropic-beta` and `anthropic-version` headers.
+- Only an explicit `temperature: 0` counts as deterministic; an unset
+  temperature (provider default, usually 1) is cached only with the opt-in
+  `cache.unsetTemperatureIsDeterministic`.
+- Provider prompt caching is unrelated and unaffected.
+
 ### 7. Disk exhaustion
 
 Threat: unbounded local state files (history, cache, logs) fill the disk.

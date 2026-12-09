@@ -26,6 +26,14 @@ Work that landed after the `v2.1.0` tag.
 
 ### Security
 
+- The local response cache is now **off by default**. When enabled, its key
+  includes a fingerprint of the upstream credential and the `anthropic-beta` /
+  `anthropic-version` headers, plus the `thinking`, `metadata` and `stream`
+  fields, so a response can no longer be replayed to another account or to a
+  request with different beta features. Only an explicit `temperature: 0` is
+  treated as deterministic; the old "unset counts as deterministic" behaviour is
+  available as `cache.unsetTemperatureIsDeterministic`. Provider prompt caching
+  is unaffected.
 - Every local SQLite database is opened through one helper that sets
   `journal_mode=WAL`, `synchronous=FULL` and a bounded `busy_timeout` on every
   open (configurable under `storage.sqlite`). better-sqlite3 silently reopens
