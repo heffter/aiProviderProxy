@@ -22,6 +22,11 @@ export class AnomalyAlertSink implements UsageEventSink {
   ) {}
 
   onLogicalRequestFinal(event: CanonicalUsageEvent): void {
+    // Unknown usage (Task 32) is not fed to the token and cost heuristics as
+    // zero; such requests are skipped rather than distorting the baselines.
+    if (event.inputTokens === null || event.outputTokens === null) {
+      return;
+    }
     const costUsd =
       event.costEstimateUsd ??
       estimateCostFromTokens(

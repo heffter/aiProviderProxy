@@ -69,7 +69,7 @@ function baseInput(ctx: RequestContext, attempt: Attempt): UsageEventInput {
     outcome: 'success',
     streaming: false,
     tokens: { inputTokens: 100, outputTokens: 25 },
-    provenance: 'provider_reported',
+    provenance: 'observed',
   };
 }
 
@@ -203,5 +203,40 @@ describe('allowlist enforcement (FR-USAGE-009)', () => {
     expect(serialized).not.toContain('SECRET_RESPONSE_CONTENT');
     expect(serialized).not.toContain('promptText');
     expect(serialized).not.toContain('responseBody');
+  });
+});
+
+describe('uncertain usage (Task 32)', () => {
+  it('keeps null counts instead of turning unknown into zero', () => {
+    const { ctx, attempt } = scenario();
+    const event = buildUsageEvent({
+      ...baseInput(ctx, attempt),
+      tokens: { inputTokens: null, outputTokens: null },
+      provenance: 'uncertain',
+    });
+    expect(event.inputTokens).toBeNull();
+    expect(event.outputTokens).toBeNull();
+    expect(event.cacheReadTokens).toBeNull();
+    expect(event.cacheWriteShortTokens).toBeNull();
+    expect(event.cacheWriteLongTokens).toBeNull();
+    expect(event.provenance).toBe('uncertain');
+  });
+
+  it('rejects uncertain provenance with known counts and vice versa', () => {
+    const { ctx, attempt } = scenario();
+    expect(() =>
+      buildUsageEvent({
+        ...baseInput(ctx, attempt),
+        tokens: { inputTokens: 5, outputTokens: 1 },
+        provenance: 'uncertain',
+      }),
+    ).toThrow(/uncertain/);
+    expect(() =>
+      buildUsageEvent({
+        ...baseInput(ctx, attempt),
+        tokens: { inputTokens: null, outputTokens: null },
+        provenance: 'observed',
+      }),
+    ).toThrow(/uncertain/);
   });
 });

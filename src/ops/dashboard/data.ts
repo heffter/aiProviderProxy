@@ -72,6 +72,8 @@ export interface DashboardSummary {
   totalCostUsd: number;
   totalInputTokens: number;
   totalOutputTokens: number;
+  /** Requests whose usage is unknown (Task 32); excluded from the totals. */
+  uncertainUsageRequests: number;
   byProvider: Record<string, { requests: number; costUsd: number }>;
   byAgent: Record<string, { requests: number; costUsd: number }>;
 }
@@ -85,6 +87,7 @@ export function summarize(path: string): DashboardSummary {
     totalCostUsd: 0,
     totalInputTokens: 0,
     totalOutputTokens: 0,
+    uncertainUsageRequests: 0,
     byProvider: {},
     byAgent: {},
   };
@@ -95,8 +98,14 @@ export function summarize(path: string): DashboardSummary {
     }
     const cost = e.costEstimateUsd ?? 0;
     summary.totalCostUsd += cost;
-    summary.totalInputTokens += e.inputTokens;
-    summary.totalOutputTokens += e.outputTokens;
+    // Unknown usage (null) is counted, never summed as zero. Entries written
+    // before Task 32 always carry numbers.
+    if (e.inputTokens === null || e.outputTokens === null) {
+      summary.uncertainUsageRequests += 1;
+    } else {
+      summary.totalInputTokens += e.inputTokens;
+      summary.totalOutputTokens += e.outputTokens;
+    }
 
     const p = (summary.byProvider[e.provider] ??= { requests: 0, costUsd: 0 });
     p.requests += 1;

@@ -109,4 +109,22 @@ describe('dashboard data', () => {
     expect(s.byProvider.zai.requests).toBe(1);
     expect(s.byAgent.cc.requests).toBe(1);
   });
+
+  it('counts unknown usage separately instead of summing it as zero (Task 32)', () => {
+    writeFileSync(
+      path,
+      [
+        entry({ id: '1', inputTokens: 10, outputTokens: 5 }),
+        entry({ id: '2', inputTokens: null, outputTokens: null }),
+      ]
+        .map((e) => JSON.stringify(e))
+        .join('\n') + '\n',
+      'utf8',
+    );
+    const s = summarize(path);
+    expect(s.totalRequests).toBe(2);
+    expect(s.totalInputTokens).toBe(10);
+    expect(s.totalOutputTokens).toBe(5);
+    expect(s.uncertainUsageRequests).toBe(1);
+  });
 });

@@ -32,9 +32,11 @@ export interface HistoryEntry {
   nativeModel: string;
   outcome: string;
   success: boolean;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
+  /** Null when the usage is unknown (Task 32). */
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  provenance?: string;
   latencyMs: number;
   sessionId?: string;
   agentId?: string;
@@ -77,6 +79,7 @@ export class HistorySink implements UsageEventSink {
       inputTokens: event.inputTokens,
       outputTokens: event.outputTokens,
       cacheReadTokens: event.cacheReadTokens,
+      provenance: event.provenance,
       latencyMs: event.latencyMs,
       sessionId: event.sessionId,
       agentId: event.agentId,

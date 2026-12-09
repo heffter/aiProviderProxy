@@ -110,6 +110,8 @@ export interface BudgetStatus {
   hourlyPercent: number;
   breached: boolean;
   breachType: BreachType;
+  /** Events with unknown usage since start; their spend is not recorded. */
+  uncertainEvents: number;
 }
 
 export interface BudgetManagerOptions {
@@ -149,6 +151,8 @@ export class BudgetManager {
   private hourlyKey = '';
   private dailyCache = 0;
   private hourlyCache = 0;
+  /** Events with unknown usage since start (Task 32); not persisted. */
+  private uncertainEvents = 0;
   private readonly firedThresholds = new Set<string>();
 
   constructor(
@@ -289,12 +293,23 @@ export class BudgetManager {
    * present, else an estimate from token counts. Exactly one call per attempt.
    */
   recordEvent(event: CanonicalUsageEvent): void {
+    // Unknown usage (Task 32) is never priced as $0 or guessed: it is counted
+    // so the gap is visible. Holding a reservation for it is task 36.
+    if (
+      event.costEstimateUsd === undefined &&
+      (event.inputTokens === null || event.outputTokens === null)
+    ) {
+      this.uncertainEvents += 1;
+      return;
+    }
     const cost =
       event.costEstimateUsd ??
       estimateCostFromTokens(
         event.nativeModel,
-        event.inputTokens,
-        event.outputTokens,
+        // Only reached with known usage: the uncertain case returned above
+        // unless a provider cost was reported.
+        event.inputTokens ?? 0,
+        event.outputTokens ?? 0,
       );
     if (cost > 0) {
       this.recordSpend(cost, event.nativeModel);
@@ -334,6 +349,7 @@ export class BudgetManager {
           : 0,
       breached: breachType !== 'none',
       breachType,
+      uncertainEvents: this.uncertainEvents,
     };
   }
 

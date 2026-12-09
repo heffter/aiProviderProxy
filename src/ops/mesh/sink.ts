@@ -16,6 +16,11 @@ export class MeshSink implements UsageEventSink {
   constructor(private readonly store: MeshStore) {}
 
   onLogicalRequestFinal(event: CanonicalUsageEvent): void {
+    // Episode token columns are NOT NULL in existing stores; an episode with
+    // unknown usage (Task 32) is skipped rather than recorded as zero.
+    if (event.inputTokens === null || event.outputTokens === null) {
+      return;
+    }
     this.store.captureEpisode({
       sessionId: event.sessionId,
       model: event.nativeModel,

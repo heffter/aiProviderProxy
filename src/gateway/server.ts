@@ -967,8 +967,19 @@ export class Gateway {
       usage?: ProviderUsage;
       /** Skip the Tokemetry outbox (e.g. a cache hit consumed no tokens). */
       skipExport?: boolean;
+      /**
+       * Nothing was sent upstream (cache hit, budget or policy rejection,
+       * cooldown, unsupported capability): usage is an exact zero, not unknown.
+       */
+      notDispatched?: boolean;
     },
   ): void {
+    // Task 32: usage the provider did not report is unknown (null counts,
+    // provenance `uncertain`), never zero. Only a request that was never
+    // dispatched has a known zero usage.
+    const usage: ProviderUsage | undefined =
+      input.usage ??
+      (input.notDispatched ? { inputTokens: 0, outputTokens: 0 } : undefined);
     const event = buildUsageEvent({
       ctx,
       attempt,
@@ -982,16 +993,18 @@ export class Gateway {
       providerResponseId: input.providerResponseId,
       stopReason: input.stopReason,
       streaming: ctx.streaming,
-      tokens: {
-        inputTokens: input.usage?.inputTokens ?? 0,
-        outputTokens: input.usage?.outputTokens ?? 0,
-        cacheReadTokens: input.usage?.cacheReadTokens,
-        cacheWriteShortTokens: input.usage?.cacheWriteShortTokens,
-        cacheWriteLongTokens: input.usage?.cacheWriteLongTokens,
-        reasoningTokens: input.usage?.reasoningTokens,
-        extra: input.usage?.extra,
-      },
-      provenance: input.usage ? 'provider_reported' : 'local_estimate',
+      tokens: usage
+        ? {
+            inputTokens: usage.inputTokens,
+            outputTokens: usage.outputTokens,
+            cacheReadTokens: usage.cacheReadTokens,
+            cacheWriteShortTokens: usage.cacheWriteShortTokens,
+            cacheWriteLongTokens: usage.cacheWriteLongTokens,
+            reasoningTokens: usage.reasoningTokens,
+            extra: usage.extra,
+          }
+        : { inputTokens: null, outputTokens: null },
+      provenance: usage ? 'observed' : 'uncertain',
     });
     try {
       if (kind === 'attempt') {
@@ -1020,6 +1033,7 @@ export class Gateway {
       stopReason?: string;
       usage?: ProviderUsage;
       skipExport?: boolean;
+      notDispatched?: boolean;
     },
   ): void {
     this.emitEvent('logical_request', ctx, attempt, input);
@@ -1359,6 +1373,7 @@ export class Gateway {
         attempt.complete('success');
         ctx.complete('success');
         this.emit(ctx, attempt, {
+          notDispatched: true,
           success: true,
           outcome: 'cache_hit',
           skipExport: true,
@@ -1404,7 +1419,11 @@ export class Gateway {
         });
         attempt.complete('policy_rejected');
         ctx.complete('policy_rejected');
-        this.emit(ctx, attempt, { success: false, outcome: 'budget_exceeded' });
+        this.emit(ctx, attempt, {
+          notDispatched: true,
+          success: false,
+          outcome: 'budget_exceeded',
+        });
         return errorResponse(
           anthropicError(
             'rate_limit_error',
@@ -1436,7 +1455,11 @@ export class Gateway {
         });
         attempt.complete('policy_rejected');
         ctx.complete('policy_rejected');
-        this.emit(ctx, attempt, { success: false, outcome: 'policy_rejected' });
+        this.emit(ctx, attempt, {
+          notDispatched: true,
+          success: false,
+          outcome: 'policy_rejected',
+        });
         return errorResponse(
           anthropicError(
             'permission_error',
@@ -1482,6 +1505,7 @@ export class Gateway {
         attempt.complete('upstream_error');
         ctx.complete('upstream_error');
         this.emit(ctx, attempt, {
+          notDispatched: true,
           success: false,
           outcome: 'provider_overloaded',
         });
@@ -1508,6 +1532,7 @@ export class Gateway {
           attempt.complete('internal_error');
           ctx.complete('internal_error');
           this.emit(ctx, attempt, {
+            notDispatched: true,
             success: false,
             outcome: 'capability_unsupported',
           });
@@ -1941,6 +1966,7 @@ export class Gateway {
         attempt.complete('internal_error');
         ctx.complete('internal_error');
         this.emit(ctx, attempt, {
+          notDispatched: true,
           success: false,
           outcome: 'capability_unsupported',
         });
@@ -1976,7 +2002,11 @@ export class Gateway {
       if (decision.action === 'reject') {
         attempt.complete('policy_rejected');
         ctx.complete('policy_rejected');
-        this.emit(ctx, attempt, { success: false, outcome: 'policy_rejected' });
+        this.emit(ctx, attempt, {
+          notDispatched: true,
+          success: false,
+          outcome: 'policy_rejected',
+        });
         return responsesErrorResponse(
           403,
           responsesError(
@@ -2007,6 +2037,7 @@ export class Gateway {
       attempt.complete('validation_error');
       ctx.complete('validation_error');
       this.emit(ctx, attempt, {
+        notDispatched: true,
         success: false,
         outcome: 'capability_unsupported',
       });
@@ -2249,6 +2280,7 @@ export class Gateway {
         attempt.complete('internal_error');
         ctx.complete('internal_error');
         this.emit(ctx, attempt, {
+          notDispatched: true,
           success: false,
           outcome: 'capability_unsupported',
         });
@@ -2292,7 +2324,11 @@ export class Gateway {
       if (decision.action === 'reject') {
         attempt.complete('policy_rejected');
         ctx.complete('policy_rejected');
-        this.emit(ctx, attempt, { success: false, outcome: 'policy_rejected' });
+        this.emit(ctx, attempt, {
+          notDispatched: true,
+          success: false,
+          outcome: 'policy_rejected',
+        });
         return chatErrorResponse(
           403,
           chatError(

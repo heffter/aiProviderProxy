@@ -37,6 +37,15 @@ Prompts and responses are never included. Export is **off by default**.
   sequence, provider request/response ids, routing, token counts); gateway-specific
   detail lives under the allowed `extra.gateway` namespace. It retries with
   backoff and dead-letters poison events. The request path never blocks on export.
+- **Unknown usage (Task 32).** When a provider reports no usage, aipp records
+  the attempt with null token counts and provenance `uncertain`, and prices it
+  nowhere. Tokemetry's v2 counters cannot be null, so the wire still carries 0
+  and `provenance: local_estimate`, exactly as before. The honest state travels
+  as `extra.gateway.usage_provenance` (`observed`, `estimated`,
+  `abort-estimated`, `uncertain` or `provider-billed`) and
+  `extra.gateway.usage_uncertain`. A transcript-collector record for the same
+  request id still wins under keep-max dedup. Whether Tokemetry should model
+  unknown usage natively is its decision (PRD OQ-003).
 - `aipp tokemetry status` shows exporter health (queue depth, exported count,
   dead-lettered count). `aipp tokemetry dlq` lists dead-lettered events; their
   stored error records are redacted.

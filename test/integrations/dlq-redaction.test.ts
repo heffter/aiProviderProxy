@@ -50,7 +50,7 @@ function event(id: string): CanonicalUsageEvent {
     streaming: false,
     toolCallCount: 0,
     routing: { attemptIndex: 0 },
-    provenance: 'local_estimate',
+    provenance: 'estimated',
     extra: {},
   } as CanonicalUsageEvent;
 }

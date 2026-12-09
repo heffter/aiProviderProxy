@@ -9,11 +9,33 @@
  * of (logicalRequestId, attemptId, provider, model, timestampStarted) so it is
  * stable for replay and dedup (FR-USAGE-003/004). Snapshots of one attempt reuse
  * the eventId with an increasing sequence; the last is flagged final.
+ *
+ * Usage honesty (Task 32, PRD v2.3 section 6.2): usage the provider did not
+ * report is UNKNOWN, not zero. Such an event carries null token counts and
+ * provenance `uncertain`, and nothing may price it as $0.
  */
 
 import { createHash } from 'node:crypto';
 import type { Attempt } from './attempt.js';
 import type { ClientProtocol, RequestContext } from './request-context.js';
+
+/**
+ * Where an event's token counts come from (Task 32).
+ *
+ * - `observed`: counts known exactly: reported by the provider in the
+ *   response, or an exact zero for a local cache hit.
+ * - `estimated`: computed locally (for example a token-count estimate).
+ * - `abort-estimated`: the client disconnected before final usage; counts
+ *   estimated from relayed output. An estimate, never a bound (errata E-01).
+ * - `uncertain`: unknown; all counts are null.
+ * - `provider-billed`: reconciled against provider billing data.
+ */
+export type UsageProvenance =
+  | 'observed'
+  | 'estimated'
+  | 'abort-estimated'
+  | 'uncertain'
+  | 'provider-billed';
 
 /** The canonical usage event, schema v1 (PRD section 11.14). */
 export interface CanonicalUsageEvent {
@@ -42,11 +64,12 @@ export interface CanonicalUsageEvent {
   machine?: string;
   agentId?: string;
 
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheWriteShortTokens: number;
-  cacheWriteLongTokens: number;
+  /** Null exactly when {@link provenance} is `uncertain`. */
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteShortTokens: number | null;
+  cacheWriteLongTokens: number | null;
   reasoningTokens?: number;
 
   success: boolean;
@@ -71,15 +94,16 @@ export interface CanonicalUsageEvent {
     accountLabel?: string;
   };
 
-  provenance: 'provider_reported' | 'local_estimate';
+  provenance: UsageProvenance;
   costEstimateUsd?: number;
   extra: Record<string, unknown>;
 }
 
 /** Token counts; unknown categories go to {@link UsageTokens.extra} -> extra.usage. */
 export interface UsageTokens {
-  inputTokens: number;
-  outputTokens: number;
+  /** Null when unknown (provenance `uncertain`). */
+  inputTokens: number | null;
+  outputTokens: number | null;
   cacheReadTokens?: number;
   cacheWriteShortTokens?: number;
   cacheWriteLongTokens?: number;
@@ -104,7 +128,7 @@ export interface UsageEventInput {
   streaming: boolean;
   toolCallCount?: number;
   tokens: UsageTokens;
-  provenance: 'provider_reported' | 'local_estimate';
+  provenance: UsageProvenance;
   costEstimateUsd?: number;
   /** Namespaced diagnostics only (extra.anthropic, extra.zai, ...); never content. */
   extra?: Record<string, unknown>;
@@ -152,8 +176,11 @@ export function deriveEventId(
   return `evt_${hash}`;
 }
 
-function assertNonNegative(name: string, value: number | undefined): void {
-  if (value === undefined) {
+function assertNonNegative(
+  name: string,
+  value: number | null | undefined,
+): void {
+  if (value === undefined || value === null) {
     return;
   }
   if (typeof value !== 'number' || Number.isNaN(value) || value < 0) {
@@ -191,6 +218,16 @@ export function buildUsageEvent(input: UsageEventInput): CanonicalUsageEvent {
   assertNonNegative('reasoningTokens', tokens.reasoningTokens);
   for (const [name, value] of Object.entries(tokens.extra ?? {})) {
     assertNonNegative(`extra usage "${name}"`, value);
+  }
+  // Unknown usage and the `uncertain` provenance go together, so a consumer can
+  // rely on either to know it must not price the event.
+  const unknown = tokens.inputTokens === null || tokens.outputTokens === null;
+  if (unknown !== (input.provenance === 'uncertain')) {
+    throw new UsageEventError(
+      unknown
+        ? `null token counts require provenance "uncertain", got "${input.provenance}"`
+        : 'provenance "uncertain" requires null input/output token counts',
+    );
   }
 
   const timestampStarted = attempt.startedWall;
@@ -234,9 +271,11 @@ export function buildUsageEvent(input: UsageEventInput): CanonicalUsageEvent {
 
     inputTokens: tokens.inputTokens,
     outputTokens: tokens.outputTokens,
-    cacheReadTokens: tokens.cacheReadTokens ?? 0,
-    cacheWriteShortTokens: tokens.cacheWriteShortTokens ?? 0,
-    cacheWriteLongTokens: tokens.cacheWriteLongTokens ?? 0,
+    // Unreported cache categories are 0 when the usage is known, null when the
+    // whole usage is unknown.
+    cacheReadTokens: unknown ? null : (tokens.cacheReadTokens ?? 0),
+    cacheWriteShortTokens: unknown ? null : (tokens.cacheWriteShortTokens ?? 0),
+    cacheWriteLongTokens: unknown ? null : (tokens.cacheWriteLongTokens ?? 0),
     reasoningTokens: tokens.reasoningTokens,
 
     success: input.success,

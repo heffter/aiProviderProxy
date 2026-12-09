@@ -54,7 +54,7 @@ async function refresh(){
     document.querySelector('#runs tbody').innerHTML = runs.map(function(r){
       return '<tr><td>'+r.timestamp+'</td><td>'+r.provider+'</td><td>'+r.routedModel+'</td>'+
         '<td class="'+(r.success?'ok':'bad')+'">'+r.outcome+'</td>'+
-        '<td>'+r.inputTokens+'/'+r.outputTokens+'</td><td>'+((r.costEstimateUsd||0).toFixed(4))+'</td></tr>';
+        '<td>'+(r.inputTokens==null?'?':r.inputTokens)+'/'+(r.outputTokens==null?'?':r.outputTokens)+'</td><td>'+((r.costEstimateUsd||0).toFixed(4))+'</td></tr>';
     }).join('');
   } catch (err) { console.error(err); }
 }

@@ -6,6 +6,15 @@ Work that landed after the `v2.1.0` tag.
 
 ### Fixed
 
+- Usage the provider did not report is no longer recorded as 0 tokens. The
+  event carries null counts and provenance `uncertain` (the provenance values
+  are now `observed`, `estimated`, `abort-estimated`, `uncertain` and
+  `provider-billed`, replacing `provider_reported` / `local_estimate`). Budget
+  and anomaly detection no longer price such events as $0, the dashboard
+  counts them separately, and history entries store null. Requests that never
+  reached a provider (cache hit, budget or policy rejection, cooldown) record
+  an exact 0. The Tokemetry wire is unchanged apart from two new
+  `extra.gateway` fields.
 - A response-cache hit for a streaming request is replayed as an Anthropic
   event stream, like the miss that filled it. It used to return a JSON body to
   a client expecting `text/event-stream`.

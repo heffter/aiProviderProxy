@@ -138,7 +138,7 @@ function poisonedEvent(): {
     outcome: 'success',
     streaming: false,
     tokens: { inputTokens: 100, outputTokens: 25, cacheReadTokens: 7 },
-    provenance: 'provider_reported',
+    provenance: 'observed',
     providerRequestId: 'req_priv',
     extra: { anthropic: { serviceTier: 'standard' } },
   });

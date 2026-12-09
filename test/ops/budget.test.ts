@@ -132,6 +132,19 @@ describe('unification: spend counted once', () => {
     expect(m.getStatus().dailySpend).toBeCloseTo(6, 5);
   });
 
+  it('records no spend for uncertain usage instead of $0 or a guess (Task 32)', () => {
+    const m = manager(config({ onBreach: 'warn' }));
+    m.recordEvent({
+      nativeModel: 'claude-sonnet-4-6',
+      inputTokens: null,
+      outputTokens: null,
+      provenance: 'uncertain',
+      costEstimateUsd: undefined,
+    } as unknown as CanonicalUsageEvent);
+    expect(m.getStatus().dailySpend).toBe(0);
+    expect(m.getStatus().uncertainEvents).toBe(1);
+  });
+
   it('prefers a provider-reported cost when present', () => {
     const m = manager(config({ onBreach: 'warn' }));
     m.recordEvent({

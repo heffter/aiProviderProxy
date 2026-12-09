@@ -152,11 +152,13 @@ export function mapToIngest(
     project: resolveProject(event, config),
     session_id: event.sessionId,
     agent_id: event.agentId,
-    input_tokens: event.inputTokens,
-    output_tokens: event.outputTokens,
-    cache_read_tokens: event.cacheReadTokens,
-    cache_write_short_tokens: event.cacheWriteShortTokens,
-    cache_write_long_tokens: event.cacheWriteLongTokens,
+    // Tokemetry's counters are non-negative integers with no null (OQ-003), so
+    // unknown usage goes out as 0, flagged under extra.gateway (Task 32).
+    input_tokens: event.inputTokens ?? 0,
+    output_tokens: event.outputTokens ?? 0,
+    cache_read_tokens: event.cacheReadTokens ?? 0,
+    cache_write_short_tokens: event.cacheWriteShortTokens ?? 0,
+    cache_write_long_tokens: event.cacheWriteLongTokens ?? 0,
     reasoning_tokens: event.reasoningTokens,
     success: event.success,
     outcome: event.outcome,
@@ -180,6 +182,8 @@ export function mapToIngest(
         upstream_protocol: event.upstreamProtocol,
         account_label: r.accountLabel,
         cost_estimate_usd: event.costEstimateUsd,
+        usage_provenance: event.provenance,
+        usage_uncertain: event.provenance === 'uncertain',
       },
     },
   };

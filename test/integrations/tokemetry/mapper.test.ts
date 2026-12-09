@@ -46,7 +46,7 @@ function canonical(
     streaming: true,
     toolCallCount: 2,
     routing: { attemptIndex: 0 },
-    provenance: 'provider_reported',
+    provenance: 'observed',
     costEstimateUsd: 0.0031,
     extra: {},
     ...overrides,
@@ -93,6 +93,34 @@ describe('mapToIngest', () => {
       source: { type: 'gateway', name: 'aiproviderproxy', version: '2.0.0' },
       routing: { attempt_index: 0 },
     });
+  });
+
+  it('keeps the wire numeric for uncertain usage and flags it (Task 32)', () => {
+    // Tokemetry counters are non-negative ints with no null and no
+    // "unknown" provenance, so the wire stays as before; the honest
+    // provenance travels under the gateway namespace (OQ-003).
+    const wire = mapToIngest(
+      canonical({
+        inputTokens: null,
+        outputTokens: null,
+        cacheReadTokens: null,
+        cacheWriteShortTokens: null,
+        cacheWriteLongTokens: null,
+        provenance: 'uncertain',
+        costEstimateUsd: undefined,
+      }),
+    );
+    expect(wire.input_tokens).toBe(0);
+    expect(wire.output_tokens).toBe(0);
+    expect(wire.cache_read_tokens).toBe(0);
+    expect(wire.provenance).toBe('local_estimate');
+    expect(wire.extra.gateway.usage_provenance).toBe('uncertain');
+    expect(wire.extra.gateway.usage_uncertain).toBe(true);
+  });
+
+  it('marks known usage as not uncertain on the wire (Task 32)', () => {
+    expect(ingest.extra.gateway.usage_provenance).toBe('observed');
+    expect(ingest.extra.gateway.usage_uncertain).toBe(false);
   });
 
   it('never sends cost_usd; puts the estimate under the gateway namespace', () => {
