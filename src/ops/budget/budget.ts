@@ -12,7 +12,8 @@
  * failure degrades to memory-only).
  */
 
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { applySqlitePragmas, openDb } from '../sqlite.js';
 import { dataFile } from '../trackers/paths.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
 
@@ -119,6 +120,9 @@ export interface BudgetManagerOptions {
   now?: () => number;
 }
 
+/** `model` value of the offsetting rows written by {@link BudgetManager.reset}. */
+export const RESET_ADJUSTMENT_MODEL = 'adjustment:reset';
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS spend_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -153,8 +157,9 @@ export class BudgetManager {
   ) {
     this.config = config;
     this.now = options.now ?? Date.now;
-    this.db =
-      options.database ?? new Database(dataFile('budget.db', options.dir));
+    this.db = options.database
+      ? applySqlitePragmas(options.database)
+      : openDb(dataFile('budget.db', options.dir));
     this.db.exec(SCHEMA);
     this.refreshWindows();
   }
@@ -332,11 +337,38 @@ export class BudgetManager {
     };
   }
 
-  /** Clear today's spend (control-endpoint reset). */
+  /**
+   * Clear today's spend (control-endpoint reset). Spend history is never
+   * deleted (PRD v2.3 s9.4: administrative adjustments are separate ledger
+   * events): for each hourly window of today an offsetting row
+   * (`model = RESET_ADJUSTMENT_MODEL`, negative amount) brings that hour, and
+   * therefore the day, back to zero.
+   */
   reset(): void {
-    this.db
-      .prepare('DELETE FROM spend_log WHERE daily_window = ?')
-      .run(this.dailyKey);
+    const totals = this.db
+      .prepare(
+        `SELECT hourly_window, SUM(amount) AS total FROM spend_log
+         WHERE daily_window = ? GROUP BY hourly_window`,
+      )
+      .all(this.dailyKey) as Array<{ hourly_window: string; total: number }>;
+    const insert = this.db.prepare(
+      `INSERT INTO spend_log (amount, model, daily_window, hourly_window, timestamp)
+       VALUES (?, ?, ?, ?, ?)`,
+    );
+    const now = this.now();
+    this.db.transaction(() => {
+      for (const row of totals) {
+        if (row.total !== 0) {
+          insert.run(
+            -row.total,
+            RESET_ADJUSTMENT_MODEL,
+            this.dailyKey,
+            row.hourly_window,
+            now,
+          );
+        }
+      }
+    })();
     this.firedThresholds.clear();
     this.refreshWindows();
   }

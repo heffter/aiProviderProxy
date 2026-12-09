@@ -309,6 +309,23 @@ export const integrationsSchema = z
   .passthrough();
 
 /** The complete config schema v1. */
+/**
+ * Local storage settings (Task 28). `sqlite.synchronous` defaults to `full`,
+ * which keeps committed rows on power loss; `normal` is an explicit opt-in
+ * trade-off (faster, may lose recent commits on OS crash or power failure).
+ * `busyTimeoutMs` bounds how long a write waits for a competing writer.
+ */
+export const storageSchema = z
+  .object({
+    sqlite: z
+      .object({
+        synchronous: z.enum(['full', 'normal']).default('full'),
+        busyTimeoutMs: z.number().int().min(0).max(60_000).default(1000),
+      })
+      .default({}),
+  })
+  .default({});
+
 export const configSchema = z
   .object({
     version: z.literal(CONFIG_VERSION).default(CONFIG_VERSION),
@@ -325,6 +342,7 @@ export const configSchema = z
     mesh: meshSchema.default({}),
     tools: toolsSchema.default({}),
     integrations: integrationsSchema.default({}),
+    storage: storageSchema,
   })
   .passthrough();
 

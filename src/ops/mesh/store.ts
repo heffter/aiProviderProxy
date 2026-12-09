@@ -14,7 +14,8 @@
 
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { applySqlitePragmas, openDb } from '../sqlite.js';
 import { dataFile } from '../trackers/paths.js';
 
 /** A semantic knowledge atom. */
@@ -74,11 +75,11 @@ export class MeshStore {
   constructor(options: MeshStoreOptions = {}) {
     this.now = options.now ?? Date.now;
     if (options.database) {
-      this.db = options.database;
+      this.db = applySqlitePragmas(options.database);
     } else {
       const path = dataFile('mesh/mesh.db', options.dir);
       mkdirSync(dirname(path), { recursive: true });
-      this.db = new Database(path);
+      this.db = openDb(path);
     }
     this.db.exec(SCHEMA);
   }

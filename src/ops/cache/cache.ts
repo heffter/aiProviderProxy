@@ -14,7 +14,8 @@ import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { applySqlitePragmas, openDb } from '../sqlite.js';
 import { dataFile } from '../trackers/paths.js';
 
 /** Request fields that affect the response and so key the cache. */
@@ -111,11 +112,11 @@ export class ResponseCache {
     this.config = config;
     this.now = options.now ?? Date.now;
     if (options.database) {
-      this.db = options.database;
+      this.db = applySqlitePragmas(options.database);
     } else {
       const path = dataFile('cache/index.db', options.dir);
       mkdirSync(dirname(path), { recursive: true });
-      this.db = new Database(path);
+      this.db = openDb(path);
     }
     this.db.exec(SCHEMA);
   }

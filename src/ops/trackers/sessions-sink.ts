@@ -9,7 +9,8 @@
 
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { applySqlitePragmas, openDb } from '../sqlite.js';
 import type { UsageEventSink } from '../../lifecycle/event-sinks.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
 import { dataFile, DATA_FILES } from './paths.js';
@@ -55,11 +56,11 @@ export class SessionsSink implements UsageEventSink {
 
   constructor(options: SessionsSinkOptions = {}) {
     if (options.database) {
-      this.db = options.database;
+      this.db = applySqlitePragmas(options.database);
     } else {
       const path = dataFile(DATA_FILES.sessions, options.dir);
       mkdirSync(dirname(path), { recursive: true });
-      this.db = new Database(path);
+      this.db = openDb(path);
     }
     this.db.exec(SCHEMA);
   }

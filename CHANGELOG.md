@@ -26,6 +26,14 @@ Work that landed after the `v2.1.0` tag.
 
 ### Security
 
+- Every local SQLite database is opened through one helper that sets
+  `journal_mode=WAL`, `synchronous=FULL` and a bounded `busy_timeout` on every
+  open (configurable under `storage.sqlite`). better-sqlite3 silently reopens
+  WAL databases at `synchronous=NORMAL`, so from the second start onward a
+  committed Tokemetry outbox row could be lost on power failure despite the
+  code claiming it was fsynced. See `docs/architecture/storage-durability.md`.
+- Budget `reset()` no longer deletes spend history; it appends offsetting
+  `adjustment:reset` rows.
 - Inference endpoints (`POST /v1/*`) now require the gateway access token when
   the gateway is bound to a non-loopback host; previously only management
   endpoints did, so any LAN caller could spend the configured provider keys.

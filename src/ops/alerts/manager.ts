@@ -8,7 +8,8 @@
  * and webhook delivery are injectable for deterministic tests.
  */
 
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { applySqlitePragmas, openDb } from '../sqlite.js';
 import { dataFile } from '../trackers/paths.js';
 import type { AnomalyDetail } from '../anomaly/detector.js';
 
@@ -93,8 +94,9 @@ export class AlertManager {
     this.config = config;
     this.now = options.now ?? Date.now;
     this.deliver = options.deliver ?? defaultDeliver;
-    this.db =
-      options.database ?? new Database(dataFile('alerts.db', options.dir));
+    this.db = options.database
+      ? applySqlitePragmas(options.database)
+      : openDb(dataFile('alerts.db', options.dir));
     this.db.exec(SCHEMA);
     // Prune alerts older than seven days on open.
     this.db

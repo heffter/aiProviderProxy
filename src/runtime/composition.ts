@@ -26,6 +26,7 @@ import { join } from 'node:path';
 
 import { configHome, type Config } from '../config/index.js';
 import { resolveCredential } from '../config/credentials.js';
+import { configureSqlite } from '../ops/sqlite.js';
 import { PRODUCT_NAME, PRODUCT_VERSION } from '../identity.js';
 import { createGateway, type Gateway } from '../gateway/server.js';
 import { ContentBuffer } from '../gateway/content-buffer.js';
@@ -119,6 +120,8 @@ export function createGatewayRuntime(
   const transport = options.transport ?? httpTransport;
   const now = options.now ?? Date.now;
   const warn = options.warn ?? ((m: string) => process.stderr.write(`${m}\n`));
+  // Durability settings must be in force before any subsystem opens a database.
+  configureSqlite(config.storage.sqlite);
 
   // Components that hold a SQLite handle and must be closed on shutdown.
   const closables: Array<{ close(): void }> = [];

@@ -10,7 +10,8 @@
 
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { applySqlitePragmas, openDb } from '../sqlite.js';
 import type { UsageEventSink } from '../../lifecycle/event-sinks.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
 import { dataDir, DATA_FILES } from './paths.js';
@@ -68,11 +69,11 @@ export class TracesSink implements UsageEventSink {
 
   constructor(options: TracesSinkOptions = {}) {
     if (options.database) {
-      this.db = options.database;
+      this.db = applySqlitePragmas(options.database);
     } else {
       const dir = join(dataDir(options.dir), DATA_FILES.tracesDir);
       mkdirSync(dir, { recursive: true });
-      this.db = new Database(join(dir, 'index.db'));
+      this.db = openDb(join(dir, 'index.db'));
     }
     this.db.exec(SCHEMA);
     this.getHashes = options.getHashes;

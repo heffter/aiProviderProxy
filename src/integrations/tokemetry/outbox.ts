@@ -13,7 +13,8 @@
 
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { applySqlitePragmas, openDb } from '../../ops/sqlite.js';
 import { redactString } from '../../config/redact.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
 
@@ -68,26 +69,23 @@ export class TokemetryOutbox {
 
   constructor(options: OutboxOptions = {}) {
     if (options.database) {
-      this.db = options.database;
+      this.db = applySqlitePragmas(options.database);
     } else {
       const path = options.path ?? ':memory:';
       if (path !== ':memory:') {
         mkdirSync(dirname(path), { recursive: true });
       }
-      this.db = new Database(path);
-    }
-    // WAL improves durability/concurrency for a file-backed outbox.
-    try {
-      this.db.pragma('journal_mode = WAL');
-    } catch {
-      // in-memory or restricted fs: keep the default journal
+      this.db = openDb(path);
     }
     this.db.exec(SCHEMA);
   }
 
   /**
    * Durably commit an event to the outbox (commit-before-export). Returns the
-   * row id. Synchronous: the write is fsynced before the call returns.
+   * row id. Synchronous: with the default storage.sqlite.synchronous=full the
+   * commit is on stable storage before the call returns; with the opt-in
+   * `normal` it survives a process kill but may be lost on power failure
+   * (see src/ops/sqlite.ts).
    */
   enqueue(event: CanonicalUsageEvent, now: number = Date.now()): number {
     const info = this.db
