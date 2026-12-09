@@ -11,8 +11,9 @@ Work that landed after the `v2.1.0` tag.
   emoji, CJK) that happened to straddle a TCP chunk boundary, replacing it with
   U+FFFD before the request reached the provider.
 - The request size cap is enforced while the body streams in: an oversized body
-  gets `413` as soon as the cap is crossed and the connection is closed, instead
-  of being buffered in full and then rejected.
+  gets `413` as soon as the cap is crossed, the rest of the upload is discarded
+  rather than buffered, and a still-streaming upload is cut off after one
+  second.
 - `POST /v1/messages` rejected mid-conversation system messages with
   `400 messages.N.role: must be "user" or "assistant"`. Claude Code places
   operator instructions as `{"role":"system"}` entries inside the `messages`

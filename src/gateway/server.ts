@@ -2601,20 +2601,35 @@ export class Gateway {
 }
 
 /**
- * Answer an oversized request with 413 and close the connection without reading
- * the rest of the body (Task 27). The socket is destroyed once the response has
- * been flushed, so the remaining upload is never buffered.
+ * How long a rejected upload may keep streaming (into a discard sink) before
+ * its socket is destroyed. Closing the socket while upload bytes are still
+ * arriving makes the kernel answer with a TCP reset, and on some stacks
+ * (Windows) that reset discards the 413 the client has not read yet; a short
+ * lingering close lets the client read the response first.
+ */
+const OVERSIZE_LINGER_MS = 1000;
+
+/**
+ * Answer an oversized request with 413 without buffering the rest of the body
+ * (Task 27). The request stream is resumed into a discard sink so the client
+ * can finish writing and read the 413; if the upload is still going after
+ * {@link OVERSIZE_LINGER_MS} the socket is destroyed.
  */
 function rejectOversizedBody(
   req: IncomingMessage,
   res: ServerResponse,
   reason: string,
 ): void {
-  res.on('finish', () => req.destroy());
-  res.writeHead(413, {
-    'content-type': 'application/json',
-    connection: 'close',
+  res.on('finish', () => {
+    setTimeout(() => {
+      if (!req.complete) {
+        req.destroy();
+      }
+    }, OVERSIZE_LINGER_MS).unref();
   });
+  // Discard the remaining upload instead of buffering it.
+  req.resume();
+  res.writeHead(413, { 'content-type': 'application/json' });
   res.end(JSON.stringify(anthropicError('invalid_request_error', reason)));
 }
 

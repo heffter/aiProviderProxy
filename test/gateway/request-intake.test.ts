@@ -65,23 +65,32 @@ function postChunks(
       },
       (res) => {
         const parts: Buffer[] = [];
-        res.on('data', (c: Buffer) => parts.push(c));
-        res.on('end', () =>
+        const done = (): void =>
           resolve({
             status: res.statusCode ?? 0,
             body: Buffer.concat(parts).toString('utf8'),
-          }),
-        );
+          });
+        res.on('data', (c: Buffer) => parts.push(c));
+        res.on('end', done);
+        // After a 413 the server resets the socket, so the response may finish
+        // with 'close' (or an abort error) instead of 'end'.
+        res.on('close', done);
+        res.on('error', () => undefined);
       },
     );
-    // The server may reset the socket after answering 413; that is expected.
+    // Writes still in flight when the server resets the socket fail with
+    // ECONNRESET or EPIPE; that is the expected outcome of an early 413.
     req.on('error', (err) => {
-      if ((err as NodeJS.ErrnoException).code !== 'ECONNRESET') {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ECONNRESET' && code !== 'EPIPE') {
         reject(err);
       }
     });
     let i = 0;
     const writeNext = (): void => {
+      if (req.destroyed) {
+        return;
+      }
       if (i < chunks.length) {
         req.write(chunks[i++], () => setTimeout(writeNext, 5));
       } else if (opts.endAfterWrite !== false) {

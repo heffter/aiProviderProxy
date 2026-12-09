@@ -47,8 +47,10 @@ Controls:
   configurable via `GatewayDeps.limits`.
 - The listener enforces the size limit **while the body streams in** (Task 27):
   a declared `Content-Length` above the cap, or the first chunk that crosses it,
-  is answered with `413` and the connection is closed, so an oversized upload is
-  never fully buffered in memory. Chunks are kept as bytes and decoded once, so
+  is answered with `413`. The rest of the upload is discarded, never buffered,
+  and if it is still streaming one second later the socket is destroyed
+  (lingering close, so the client can read the 413 before the connection
+  drops). Chunks are kept as bytes and decoded once, so
   a multi-byte UTF-8 character split across TCP chunks is not corrupted.
 
 ### 3. Hostile local-network clients (token-exposed deployment)
