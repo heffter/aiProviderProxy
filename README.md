@@ -116,7 +116,9 @@ See [docs/architecture/threat-model.md](docs/architecture/threat-model.md).
 When content logging is **on** (the default), full prompt and response content
 is written to a local `history.jsonl` (owner-only, pruned to a retention
 window). It never leaves your machine. Turn it off with `aipp content-log off`.
-See [docs/content-logging.md](docs/content-logging.md).
+When the gateway binds a non-loopback host with content logging on, startup
+prints a warning: the log then holds content from every client on the network
+(decision D-015). See [docs/content-logging.md](docs/content-logging.md).
 
 ## Run at boot
 

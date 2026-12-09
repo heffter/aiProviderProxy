@@ -26,6 +26,9 @@ Work that landed after the `v2.1.0` tag.
 
 ### Security
 
+- Startup warns when content logging is on and the gateway binds a
+  non-loopback host, because the local log then holds prompts and responses
+  from every client on the network (D-015).
 - Outbound requests (providers, Tokemetry export, alert webhook) are checked at
   connect time, not only at config load: a hostname that resolves to a
   private, loopback, link-local, CGNAT or metadata address is refused, every

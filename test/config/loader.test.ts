@@ -158,6 +158,53 @@ describe('FR-AUTH-012 host/token invariant', () => {
     expect(loadConfig(path).config.server.host).toBe('0.0.0.0');
   });
 
+  it('warns when content logging is on beyond loopback (D-015, Task 26.1)', () => {
+    process.env.AIPP_TEST_CL_TOKEN = 'tok';
+    try {
+      writeFileSync(
+        path,
+        JSON.stringify({
+          server: {
+            host: '0.0.0.0',
+            accessToken: { type: 'env', name: 'AIPP_TEST_CL_TOKEN' },
+          },
+        }),
+        'utf8',
+      );
+      expect(loadConfig(path).warnings.join('\n')).toMatch(
+        /content logging is on and server\.host "0\.0\.0\.0" is not loopback/,
+      );
+    } finally {
+      delete process.env.AIPP_TEST_CL_TOKEN;
+    }
+  });
+
+  it('does not warn about content logging on loopback or when it is off', () => {
+    process.env.AIPP_TEST_CL_TOKEN = 'tok';
+    try {
+      writeFileSync(path, JSON.stringify({}), 'utf8');
+      expect(loadConfig(path).warnings.join('\n')).not.toMatch(
+        /content logging/,
+      );
+      writeFileSync(
+        path,
+        JSON.stringify({
+          server: {
+            host: '0.0.0.0',
+            accessToken: { type: 'env', name: 'AIPP_TEST_CL_TOKEN' },
+          },
+          contentLog: { enabled: false },
+        }),
+        'utf8',
+      );
+      expect(loadConfig(path).warnings.join('\n')).not.toMatch(
+        /content logging/,
+      );
+    } finally {
+      delete process.env.AIPP_TEST_CL_TOKEN;
+    }
+  });
+
   it('warns that an inline access token is deprecated (Task 26)', () => {
     writeFileSync(
       path,

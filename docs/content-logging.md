@@ -60,3 +60,12 @@ aipp content-log on       # resume storing content
 
 On first run the gateway prints a one-time notice pointing at this behavior and
 how to disable it.
+
+## Beyond loopback
+
+When `server.host` is not a loopback address and content logging is on, the
+gateway prints a startup warning: the log then stores prompts and responses
+from every client that reaches it over the network, for
+`contentLog.retentionDays` days. The log stays on by default for local use
+(decision D-015, `docs/architecture/decisions/D-015-content-log-scope.md`).
+Run `aipp content-log off` if a shared deployment should not keep content.

@@ -163,6 +163,16 @@ export function loadConfig(path: string = configPath()): LoadResult {
         `127.0.0.1 (FR-AUTH-012).`,
     );
   }
+  // D-015 (OD-5): the content log stays on for local use, but beyond loopback
+  // it records prompts and responses from every device on the network.
+  if (!isLoopbackHost(config.server.host) && config.contentLog.enabled) {
+    warnings.push(
+      `content logging is on and server.host "${config.server.host}" is not ` +
+        'loopback: prompts and responses from every client are stored locally ' +
+        `for ${config.contentLog.retentionDays} days. Disable it with ` +
+        '`aipp content-log off` if that is not intended.',
+    );
+  }
 
   // Z.ai Coding Plan is not implemented and must not be enabled (AIPP-9, 9.5;
   // FR-PA-ZAI-008/009). The flag exists only so the intent is explicit in config.
