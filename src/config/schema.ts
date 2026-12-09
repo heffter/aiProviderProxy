@@ -214,6 +214,15 @@ export const budgetSchema = z
       .default('downgrade'),
     downgradeTo: z.string().default('claude-sonnet-4-6'),
     alertThresholds: z.array(z.number()).default([50, 80, 95]),
+    /**
+     * Price events from a local snapshot of Tokemetry's rate cards (Task 25,
+     * D-013). Needs integrations.tokemetry.baseUrl and a credential with the
+     * query:read scope. There is no built-in price table: without a snapshot
+     * every event is unpriced (counted, never booked as $0).
+     */
+    useTokemetryPricing: z.boolean().default(true),
+    /** How long a fetched price snapshot is used before it is refreshed. */
+    pricingTtlMinutes: z.number().int().positive().default(60),
   })
   .passthrough();
 

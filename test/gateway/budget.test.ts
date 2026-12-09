@@ -18,6 +18,7 @@ import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import { TokemetryOutbox } from '../../src/integrations/tokemetry/index.js';
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
 import type { Transport } from '../../src/providers/types.js';
+import { fixedPricing, inOut, snapshotOf } from '../ops/pricing-fixture.js';
 import {
   BudgetManager,
   BudgetSink,
@@ -88,8 +89,16 @@ function messages(): GatewayRequest {
   };
 }
 
+// Sonnet at $3 / $15 per 1M tokens from a Tokemetry snapshot (Task 25).
+const PRICING = fixedPricing(
+  snapshotOf(inOut('anthropic', 'claude-sonnet-4-5', 3, 15)),
+);
+
 function newManager(cfg: BudgetConfig): BudgetManager {
-  return new BudgetManager(cfg, { database: new Database(':memory:') });
+  return new BudgetManager(cfg, {
+    database: new Database(':memory:'),
+    pricing: PRICING,
+  });
 }
 
 describe('budget gate', () => {

@@ -7,8 +7,14 @@
  * sinks, flushes the outbox, and closes every DB cleanly.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -288,6 +294,63 @@ describe('providers config reaches the runtime registry (Task 24)', () => {
     } finally {
       await runtime.stop();
       delete process.env.AIPP_TEST_OPENAI_KEY;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Tokemetry price snapshot in the runtime (Task 25)', () => {
+  it('fetches rate cards with the bearer token and saves the snapshot', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'aipp-runtime-pricing-'));
+    process.env.AIPP_TEST_TOKEMETRY_TOKEN = 'secret-token';
+    const requests: TransportRequest[] = [];
+    const transport: Transport = async (request) => {
+      requests.push(request);
+      const body = request.url.includes('/api/v2/pricing')
+        ? [
+            {
+              id: 1,
+              provider: 'anthropic',
+              native_model: 'claude-sonnet-4-5',
+              unit_type: 'input_token',
+              effective_from: '2026-01-01',
+              effective_to: null,
+              currency: 'USD',
+              region: null,
+              service_tier: null,
+              mode: 'realtime',
+              context_bracket: null,
+              unit_price: '0.000003',
+              source: 'litellm',
+              priority: 0,
+              override: false,
+            },
+          ]
+        : { accepted: 0 };
+      return { status: 200, headers: {}, body: JSON.stringify(body) };
+    };
+    const runtime = createGatewayRuntime(fullConfig(home), {
+      home,
+      transport,
+      flushIntervalMs: 60_000,
+      warn: () => undefined,
+    });
+    const file = join(home, 'pricing-snapshot.json');
+    try {
+      await vi.waitFor(() => expect(existsSync(file)).toBe(true));
+      const get = requests.find((r) => r.url.includes('/api/v2/pricing'));
+      expect(get?.method).toBe('GET');
+      expect(get?.url).toMatch(
+        /^http:\/\/ingest\.test\/api\/v2\/pricing\?active_on=\d{4}-\d{2}-\d{2}$/,
+      );
+      expect(get?.headers.authorization).toBe('Bearer secret-token');
+      const saved = JSON.parse(readFileSync(file, 'utf8')) as {
+        models: Record<string, { input?: number }>;
+      };
+      expect(saved.models['anthropic/claude-sonnet-4-5']?.input).toBe(3e-6);
+    } finally {
+      await runtime.stop();
+      delete process.env.AIPP_TEST_TOKEMETRY_TOKEN;
       rmSync(home, { recursive: true, force: true });
     }
   });

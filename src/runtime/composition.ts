@@ -31,6 +31,10 @@ import { PRODUCT_NAME, PRODUCT_VERSION } from '../identity.js';
 import { createGateway, type Gateway } from '../gateway/server.js';
 import { ContentBuffer } from '../gateway/content-buffer.js';
 import {
+  PriceSnapshotStore,
+  fetchTokemetryPricing,
+} from '../ops/pricing/store.js';
+import {
   buildProviderRegistry,
   type ProviderEntryConfig,
 } from '../gateway/providers.js';
@@ -217,16 +221,68 @@ export function createGatewayRuntime(
 
   sinks.register(new RoutingLogSink({ dir: home }));
 
+  // --- Price snapshot from Tokemetry (Task 25, D-013) ------------------------
+  // Only budgets and cost anomaly detection need prices. The snapshot is
+  // persisted so a restart has prices before the first refresh completes.
+  const anomalyOn = config.anomaly.enabled && config.alerts.enabled;
+  let pricing: PriceSnapshotStore | undefined;
+  if (
+    config.budget.useTokemetryPricing &&
+    (config.budget.enabled || anomalyOn)
+  ) {
+    const tk = config.integrations.tokemetry;
+    const pricingToken = resolveCredential(tk.credential);
+    const ttlMs = config.budget.pricingTtlMinutes * 60_000;
+    if (!tk.baseUrl || !pricingToken) {
+      warn(
+        'pricing: integrations.tokemetry.baseUrl or credential is missing, so ' +
+          'no price snapshot can be fetched; costs stay unpriced unless a ' +
+          'saved snapshot exists',
+      );
+    }
+    const baseUrl = tk.baseUrl;
+    pricing = new PriceSnapshotStore({
+      path: join(home, 'pricing-snapshot.json'),
+      now: () => new Date(now()),
+      warn,
+      ...(baseUrl && pricingToken
+        ? {
+            fetchSnapshot: () =>
+              fetchTokemetryPricing(
+                {
+                  baseUrl,
+                  token: pricingToken,
+                  fetch: async (url, init) => {
+                    const res = await transport({
+                      url,
+                      method: init.method,
+                      headers: init.headers,
+                    });
+                    return {
+                      status: res.status,
+                      json: async () => JSON.parse(res.body) as unknown,
+                    };
+                  },
+                },
+                { now: new Date(now()), ttlMs },
+              ),
+          }
+        : {}),
+    });
+    pricing.load();
+    pricing.refreshIfExpired();
+  }
+
   // --- Budget: manager + gate + spend sink (config-gated) --------------------
   let budget: BudgetManager | undefined;
   if (config.budget.enabled) {
-    budget = new BudgetManager(config.budget, { dir: home, now });
+    budget = new BudgetManager(config.budget, { dir: home, now, pricing });
     closables.push(budget);
     sinks.register(new BudgetSink(budget));
   }
 
   // --- Anomaly detection + alerting (both flags required) --------------------
-  if (config.anomaly.enabled && config.alerts.enabled) {
+  if (anomalyOn) {
     const detector = new AnomalyDetector(config.anomaly, { now });
     const alerts = new AlertManager(config.alerts, {
       dir: home,
@@ -241,7 +297,7 @@ export function createGatewayRuntime(
       },
     });
     closables.push(alerts);
-    sinks.register(new AnomalyAlertSink(detector, alerts));
+    sinks.register(new AnomalyAlertSink(detector, alerts, pricing));
   }
 
   // --- Mesh: episodic memory store + capture sink (config-gated) -------------
@@ -325,6 +381,7 @@ export function createGatewayRuntime(
     budget,
     cache,
     mesh,
+    pricing,
     dataDir: home,
     contentBuffer,
   });

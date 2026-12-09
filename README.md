@@ -92,6 +92,9 @@ sections:
 
 `aipp config show` prints the resolved config with secrets redacted.
 
+Budgets and cost alerts price requests from a local snapshot of Tokemetry's
+rate cards; see [docs/budget.md](docs/budget.md).
+
 Each `providers.<id>` entry accepts:
 
 - `credential`: where the API key comes from, as `{ "type": "env", "name":

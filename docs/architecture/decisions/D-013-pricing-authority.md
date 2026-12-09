@@ -2,7 +2,7 @@
 
 - **Status:** accepted, 2026-12-09
 - **Owner decision:** OD-3 in `.taskmaster/docs/prd-v2.3-consensus.md`
-- **Tasks:** 25 (pending), 36
+- **Tasks:** 25 (done), 36
 - **Relation:** Restates D-002 and R-009 for PRD v2.3
 
 ## Context

@@ -6,12 +6,17 @@ import { describe, it, expect } from 'vitest';
 import Database from 'better-sqlite3';
 import {
   BudgetManager,
-  estimateCostFromTokens,
+  estimateEventCost,
   dailyWindow,
   hourlyWindow,
   type BudgetConfig,
 } from '../../src/ops/budget/index.js';
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
+import type { PriceSource } from '../../src/ops/pricing/store.js';
+import { fixedPricing, inOut, snapshotOf } from './pricing-fixture.js';
+
+// Sonnet at $3 / $15 per 1M tokens, as Tokemetry rate cards.
+const PRICES = snapshotOf(inOut('anthropic', 'claude-sonnet-4-6', 3, 15));
 
 const DAY = 24 * 60 * 60 * 1000;
 const T0 = Date.parse('2026-07-26T12:00:00.000Z');
@@ -29,20 +34,42 @@ function config(over: Partial<BudgetConfig> = {}): BudgetConfig {
   };
 }
 
-function manager(cfg: BudgetConfig, start = { t: T0 }) {
+function manager(
+  cfg: BudgetConfig,
+  start = { t: T0 },
+  pricing: PriceSource = fixedPricing(PRICES),
+) {
   return new BudgetManager(cfg, {
     database: new Database(':memory:'),
     now: () => start.t,
+    pricing,
   });
 }
 
-describe('estimateCostFromTokens', () => {
-  it('prices a known model and zeroes an unknown one', () => {
+function usage(over: Record<string, unknown> = {}): CanonicalUsageEvent {
+  return {
+    provider: 'anthropic',
+    nativeModel: 'claude-sonnet-4-6',
+    inputTokens: 1_000_000,
+    outputTokens: 0,
+    costEstimateUsd: undefined,
+    ...over,
+  } as unknown as CanonicalUsageEvent;
+}
+
+describe('estimateEventCost (Task 25)', () => {
+  it('prices a model in the snapshot', () => {
     // sonnet: $3/1M in, $15/1M out. 1M in + 1M out = 18.
     expect(
-      estimateCostFromTokens('claude-sonnet-4-6', 1_000_000, 1_000_000),
-    ).toBe(18);
-    expect(estimateCostFromTokens('unknown-model', 1000, 1000)).toBe(0);
+      estimateEventCost(usage({ outputTokens: 1_000_000 }), PRICES),
+    ).toBeCloseTo(18, 9);
+  });
+
+  it('reports an unknown model as unpriced, never $0', () => {
+    expect(
+      estimateEventCost(usage({ nativeModel: 'unknown-model' }), PRICES),
+    ).toBeUndefined();
+    expect(estimateEventCost(usage(), undefined)).toBeUndefined();
   });
 });
 
@@ -121,12 +148,7 @@ describe('window rollover', () => {
 describe('unification: spend counted once', () => {
   it('records exactly one entry per lifecycle event', () => {
     const m = manager(config({ onBreach: 'warn' }));
-    const event = {
-      nativeModel: 'claude-sonnet-4-6',
-      inputTokens: 1_000_000,
-      outputTokens: 0,
-      costEstimateUsd: undefined,
-    } as unknown as CanonicalUsageEvent;
+    const event = usage();
     m.recordEvent(event); // $3
     m.recordEvent(event); // $3
     expect(m.getStatus().dailySpend).toBeCloseTo(6, 5);
@@ -147,15 +169,30 @@ describe('unification: spend counted once', () => {
 
   it('does not count subscription traffic as API spend (Task 33)', () => {
     const m = manager(config({ onBreach: 'warn' }));
-    m.recordEvent({
-      nativeModel: 'claude-sonnet-4-6',
-      inputTokens: 1_000_000,
-      outputTokens: 0,
-      costEstimateUsd: undefined,
-      routing: { attemptIndex: 0, credentialClass: 'subscription' },
-    } as unknown as CanonicalUsageEvent);
+    m.recordEvent(
+      usage({ routing: { attemptIndex: 0, credentialClass: 'subscription' } }),
+    );
     expect(m.getStatus().dailySpend).toBe(0);
     expect(m.getStatus().subscriptionEvents).toBe(1);
+    // Kept apart as the API-price equivalent (Task 25).
+    expect(m.getStatus().subscriptionEquivalentUsd).toBeCloseTo(3, 9);
+  });
+
+  it('counts an unpriced event instead of booking $0 (Task 25)', () => {
+    const m = manager(config({ onBreach: 'warn' }));
+    m.recordEvent(usage({ nativeModel: 'claude-opus-9' }));
+    expect(m.getStatus().dailySpend).toBe(0);
+    expect(m.getStatus().unpricedEvents).toBe(1);
+  });
+
+  it('reports the price snapshot health in its status (Task 25)', () => {
+    const m = manager(config({ onBreach: 'warn' }));
+    expect(m.getStatus().pricing).toMatchObject({
+      knownModels: 1,
+      stale: false,
+    });
+    const without = manager(config(), { t: T0 }, fixedPricing(undefined));
+    expect(without.getStatus().pricing?.stale).toBe(true);
   });
 
   it('prefers a provider-reported cost when present', () => {

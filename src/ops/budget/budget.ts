@@ -7,7 +7,8 @@
  * cache serves a fast pre-request check. Daily/hourly/per-request ceilings each
  * have the same configurable breach action (block/warn/downgrade/alert).
  *
- * Cost is derived from token counts against a pricing table; the request path
+ * Cost is derived from token counts against the local Tokemetry price snapshot
+ * (Task 25); an unpriced event is counted, never booked as $0. The request path
  * never blocks on the database (writes are synchronous but tiny, and any DB
  * failure degrades to memory-only).
  */
@@ -16,69 +17,60 @@ import type Database from 'better-sqlite3';
 import { applySqlitePragmas, openDb } from '../sqlite.js';
 import { dataFile } from '../trackers/paths.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
-
-/** Per-million-token pricing (USD) for known models. */
-export const MODEL_PRICING: Record<
-  string,
-  { inputPer1M: number; outputPer1M: number }
-> = {
-  'claude-opus-4-6': { inputPer1M: 5.0, outputPer1M: 25.0 },
-  'claude-opus-4-5': { inputPer1M: 5.0, outputPer1M: 25.0 },
-  'claude-sonnet-4-6': { inputPer1M: 3.0, outputPer1M: 15.0 },
-  'claude-sonnet-4-5': { inputPer1M: 3.0, outputPer1M: 15.0 },
-  'claude-haiku-4-5': { inputPer1M: 0.8, outputPer1M: 4.0 },
-  'claude-haiku-4-5-20251001': { inputPer1M: 0.8, outputPer1M: 4.0 },
-  'claude-3-5-sonnet-20241022': { inputPer1M: 3.0, outputPer1M: 15.0 },
-  'claude-3-5-haiku-20241022': { inputPer1M: 0.8, outputPer1M: 4.0 },
-  'claude-3-opus-20240229': { inputPer1M: 15.0, outputPer1M: 75.0 },
-};
-
-/** Estimate USD cost for token counts; 0 for an unknown model. */
-export function estimateCostFromTokens(
-  model: string,
-  inputTokens: number,
-  outputTokens: number,
-): number {
-  const pricing = MODEL_PRICING[model];
-  if (!pricing) {
-    return 0;
-  }
-  return (
-    (inputTokens / 1_000_000) * pricing.inputPer1M +
-    (outputTokens / 1_000_000) * pricing.outputPer1M
-  );
-}
+import { priceUsage, type PriceSnapshot } from '../pricing/snapshot.js';
+import type { PricingStats, PriceSource } from '../pricing/store.js';
 
 /**
- * Estimated cost of a usage event with known token counts: the executor's
- * tokens at the event model's price plus each advisor sub-inference at its
- * own model's price (Task 32.4; errata E-02). A provider-reported cost wins.
- * Cache tokens are not priced here (the pricing table has no cache rates).
+ * Estimated cost of a usage event with known token counts, from the local
+ * Tokemetry price snapshot (Task 25; D-013): the executor's tokens at the
+ * event model's price plus each advisor sub-inference at its own model's price
+ * (Task 32.4; errata E-02). A provider-reported cost wins. Returns undefined
+ * when anything billed is unpriced: an unpriced model is never $0.
  */
 export function estimateEventCost(
   event: Pick<
     CanonicalUsageEvent,
+    | 'provider'
     | 'nativeModel'
     | 'inputTokens'
     | 'outputTokens'
+    | 'cacheReadTokens'
+    | 'cacheWriteShortTokens'
+    | 'cacheWriteLongTokens'
     | 'costEstimateUsd'
     | 'subInferences'
   >,
-): number {
+  snapshot: PriceSnapshot | undefined,
+): number | undefined {
   if (event.costEstimateUsd !== undefined) {
     return event.costEstimateUsd;
   }
-  let cost = estimateCostFromTokens(
-    event.nativeModel,
-    event.inputTokens ?? 0,
-    event.outputTokens ?? 0,
-  );
+  if (event.inputTokens === null || event.outputTokens === null) {
+    return undefined;
+  }
+  let cost = priceUsage(snapshot, {
+    provider: event.provider,
+    model: event.nativeModel,
+    inputTokens: event.inputTokens,
+    outputTokens: event.outputTokens,
+    cacheReadTokens: event.cacheReadTokens ?? 0,
+    cacheWriteShortTokens: event.cacheWriteShortTokens ?? 0,
+    cacheWriteLongTokens: event.cacheWriteLongTokens ?? 0,
+  });
   for (const sub of event.subInferences ?? []) {
-    cost += estimateCostFromTokens(
-      sub.model,
-      sub.inputTokens,
-      sub.outputTokens,
-    );
+    if (cost === undefined) {
+      return undefined;
+    }
+    // Advisor iterations run on the same provider as the executor.
+    const subCost = priceUsage(snapshot, {
+      provider: event.provider,
+      model: sub.model,
+      inputTokens: sub.inputTokens,
+      outputTokens: sub.outputTokens,
+      cacheReadTokens: sub.cacheReadTokens,
+      cacheWriteShortTokens: sub.cacheWriteTokens,
+    });
+    cost = subCost === undefined ? undefined : cost + subCost;
   }
   return cost;
 }
@@ -151,6 +143,15 @@ export interface BudgetStatus {
    * not API spend, so not recorded against the ceilings.
    */
   subscriptionEvents: number;
+  /**
+   * What the subscription traffic since start would have cost at API prices
+   * (unpriced parts excluded). Never part of the spend above.
+   */
+  subscriptionEquivalentUsd: number;
+  /** Events whose model has no price in the snapshot; their spend is unknown. */
+  unpricedEvents: number;
+  /** Price snapshot health (Task 25); absent when no price source is wired. */
+  pricing?: PricingStats;
 }
 
 export interface BudgetManagerOptions {
@@ -159,6 +160,11 @@ export interface BudgetManagerOptions {
   database?: Database.Database;
   /** Clock (injected for deterministic tests). */
   now?: () => number;
+  /**
+   * The local Tokemetry price snapshot (Task 25). Without it every event is
+   * unpriced: counted, never recorded as $0 spend.
+   */
+  pricing?: PriceSource;
 }
 
 /** `model` value of the offsetting rows written by {@link BudgetManager.reset}. */
@@ -193,6 +199,9 @@ export class BudgetManager {
   /** Events with unknown usage since start (Task 32); not persisted. */
   private uncertainEvents = 0;
   private subscriptionEvents = 0;
+  private subscriptionEquivalentUsd = 0;
+  private unpricedEvents = 0;
+  private readonly pricing: PriceSource | undefined;
   private readonly firedThresholds = new Set<string>();
 
   constructor(
@@ -201,6 +210,7 @@ export class BudgetManager {
   ) {
     this.config = config;
     this.now = options.now ?? Date.now;
+    this.pricing = options.pricing;
     this.db = options.database
       ? applySqlitePragmas(options.database)
       : openDb(dataFile('budget.db', options.dir));
@@ -333,10 +343,15 @@ export class BudgetManager {
    * present, else an estimate from token counts. Exactly one call per attempt.
    */
   recordEvent(event: CanonicalUsageEvent): void {
+    this.pricing?.refreshIfExpired();
     // Subscription traffic (Task 33, D-012) is billed to the owner's plan, not
-    // to an API key: counting it would trip API ceilings for free usage.
+    // to an API key: counting it would trip API ceilings for free usage. Its
+    // API-price equivalent is kept apart (Task 25: api_billed vs
+    // subscription_equivalent).
     if (event.routing?.credentialClass === 'subscription') {
       this.subscriptionEvents += 1;
+      this.subscriptionEquivalentUsd +=
+        estimateEventCost(event, this.pricing?.current()) ?? 0;
       return;
     }
     // Unknown usage (Task 32) is never priced as $0 or guessed: it is counted
@@ -348,9 +363,12 @@ export class BudgetManager {
       this.uncertainEvents += 1;
       return;
     }
-    // Only reached with known usage: the uncertain case returned above
-    // unless a provider cost was reported.
-    const cost = estimateEventCost(event);
+    const cost = estimateEventCost(event, this.pricing?.current());
+    if (cost === undefined) {
+      // Unpriced (Task 25): visible as a count, never booked as $0.
+      this.unpricedEvents += 1;
+      return;
+    }
     if (cost > 0) {
       this.recordSpend(cost, event.nativeModel);
     }
@@ -391,6 +409,9 @@ export class BudgetManager {
       breachType,
       uncertainEvents: this.uncertainEvents,
       subscriptionEvents: this.subscriptionEvents,
+      subscriptionEquivalentUsd: this.subscriptionEquivalentUsd,
+      unpricedEvents: this.unpricedEvents,
+      ...(this.pricing ? { pricing: this.pricing.stats() } : {}),
     };
   }
 

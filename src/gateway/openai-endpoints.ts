@@ -152,6 +152,8 @@ export interface EstimateResult {
   estimated_output_tokens: number;
   estimated_cost_usd: number;
   currency: 'USD';
+  /** Where the price came from: Tokemetry's snapshot or the advisory table. */
+  pricing_source: 'tokemetry' | 'advisory';
 }
 
 const DEFAULT_OUTPUT_MULTIPLIER = 0.5;
@@ -164,7 +166,19 @@ export function estimateChat(
     max_tokens?: number;
     max_output_tokens?: number;
   },
-  options: { overrides?: Record<string, string> } = {},
+  options: {
+    overrides?: Record<string, string>;
+    /**
+     * Preferred price lookup (Task 25: the Tokemetry snapshot). Returning
+     * undefined falls back to the advisory table below.
+     */
+    price?: (
+      model: string,
+      provider: string,
+    ) =>
+      | { inputPerM: number; outputPerM: number; source: 'tokemetry' }
+      | undefined;
+  } = {},
 ): EstimateResult | null {
   const resolved = resolveModel(body.model, { overrides: options.overrides });
   if (!resolved) {
@@ -176,7 +190,8 @@ export function estimateChat(
     typeof requestedOutput === 'number' && requestedOutput > 0
       ? requestedOutput
       : Math.ceil(inputTokens * DEFAULT_OUTPUT_MULTIPLIER);
-  const price = pricingFor(resolved.model, resolved.provider);
+  const preferred = options.price?.(resolved.model, resolved.provider);
+  const price = preferred ?? pricingFor(resolved.model, resolved.provider);
   const cost =
     (inputTokens / 1_000_000) * price.inputPerM +
     (outputTokens / 1_000_000) * price.outputPerM;
@@ -187,6 +202,7 @@ export function estimateChat(
     estimated_output_tokens: outputTokens,
     estimated_cost_usd: Math.round(cost * 1_000_000) / 1_000_000,
     currency: 'USD',
+    pricing_source: preferred ? 'tokemetry' : 'advisory',
   };
 }
 

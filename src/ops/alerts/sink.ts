@@ -12,6 +12,7 @@ import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
 import { estimateEventCost } from '../budget/budget.js';
 import type { AnomalyDetector } from '../anomaly/detector.js';
 import type { AlertManager } from './manager.js';
+import type { PriceSource } from '../pricing/store.js';
 
 export class AnomalyAlertSink implements UsageEventSink {
   readonly name = 'anomaly-alerts';
@@ -19,6 +20,8 @@ export class AnomalyAlertSink implements UsageEventSink {
   constructor(
     private readonly detector: AnomalyDetector,
     private readonly alerts: AlertManager,
+    /** The local price snapshot (Task 25); unpriced events are skipped. */
+    private readonly pricing?: PriceSource,
   ) {}
 
   onLogicalRequestFinal(event: CanonicalUsageEvent): void {
@@ -27,7 +30,11 @@ export class AnomalyAlertSink implements UsageEventSink {
     if (event.inputTokens === null || event.outputTokens === null) {
       return;
     }
-    const costUsd = estimateEventCost(event);
+    const costUsd = estimateEventCost(event, this.pricing?.current());
+    if (costUsd === undefined) {
+      // Unpriced (Task 25): a $0 would distort the cost baselines.
+      return;
+    }
     const result = this.detector.recordAndAnalyze({
       model: event.nativeModel,
       tokensIn: event.inputTokens,

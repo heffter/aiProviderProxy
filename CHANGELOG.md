@@ -6,6 +6,15 @@ Work that landed after the `v2.1.0` tag.
 
 ### Fixed
 
+- Budget and anomaly costs come from a local snapshot of Tokemetry's rate
+  cards (`GET /api/v2/pricing`), refreshed hourly and saved across restarts.
+  The hand-kept price table is removed. It knew only older Claude models, so
+  every current model was priced at $0 and budget ceilings never fired. A
+  model the snapshot does not price is now counted as unpriced, never booked
+  as $0. New `budget.useTokemetryPricing` (default true) and
+  `budget.pricingTtlMinutes`. The budget status reports snapshot health,
+  unpriced events, and the API-price equivalent of subscription traffic.
+  `/v1/estimate` prefers snapshot prices and reports `pricing_source`.
 - The `providers.<id>` config block is applied. `credential` (an env or file
   reference), `baseUrl` and `enabled` were validated and then ignored: every
   provider used its default endpoint and its own env var. A disabled provider

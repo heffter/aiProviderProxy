@@ -19,8 +19,14 @@ import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import {
   BudgetManager,
   estimateEventCost,
-  estimateCostFromTokens,
 } from '../../src/ops/budget/budget.js';
+import { fixedPricing, inOut, snapshotOf } from '../ops/pricing-fixture.js';
+
+// Executor sonnet at $3/$15, advisor opus at $5/$25 per 1M tokens.
+const PRICES = snapshotOf([
+  ...inOut('anthropic', 'claude-sonnet-4-5', 3, 15),
+  ...inOut('anthropic', 'claude-opus-4-6', 5, 25),
+]);
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
 
 // The example response from the advisor-tool documentation.
@@ -135,6 +141,7 @@ describe('advisor iterations', () => {
 
 describe('advisor pricing', () => {
   const event = {
+    provider: 'anthropic',
     nativeModel: 'claude-sonnet-4-5',
     inputTokens: 1_000_000,
     outputTokens: 0,
@@ -152,12 +159,14 @@ describe('advisor pricing', () => {
 
   it('prices each advisor iteration at the advisor model', () => {
     // $3 executor (sonnet input) + $5 advisor (opus input).
-    expect(estimateEventCost(event)).toBeCloseTo(
-      estimateCostFromTokens('claude-sonnet-4-5', 1_000_000, 0) +
-        estimateCostFromTokens('claude-opus-4-6', 1_000_000, 0),
-      6,
+    expect(estimateEventCost(event, PRICES)).toBeCloseTo(8, 6);
+  });
+
+  it('is unpriced when the advisor model has no price (Task 25)', () => {
+    const onlyExecutor = snapshotOf(
+      inOut('anthropic', 'claude-sonnet-4-5', 3, 15),
     );
-    expect(estimateEventCost(event)).toBeCloseTo(8, 6);
+    expect(estimateEventCost(event, onlyExecutor)).toBeUndefined();
   });
 
   it('charges the budget for the advisor share', () => {
@@ -169,7 +178,11 @@ describe('advisor pricing', () => {
         perRequestUsd: 100,
         onBreach: 'warn',
       } as never,
-      { database: new Database(':memory:'), now: () => 0 },
+      {
+        database: new Database(':memory:'),
+        now: () => 0,
+        pricing: fixedPricing(PRICES),
+      },
     );
     m.recordEvent(event);
     expect(m.getStatus().dailySpend).toBeCloseTo(8, 6);

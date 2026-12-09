@@ -147,6 +147,8 @@ import {
   type StreamCompletion,
 } from './stream-pipeline.js';
 import type { UsageProvenance } from '../lifecycle/usage-event.js';
+import type { PriceSource } from '../ops/pricing/store.js';
+import { ratesFor } from '../ops/pricing/snapshot.js';
 import {
   DEFAULT_CREDENTIAL_MODE,
   classifyClientCredential,
@@ -198,6 +200,8 @@ export interface GatewayDeps {
     disabledIds?(): ReadonlySet<string>;
   };
   transport?: Transport;
+  /** Local Tokemetry price snapshot (Task 25); used by /v1/estimate. */
+  pricing?: PriceSource;
   sinks?: EventSinkRegistry;
   outbox?: TokemetryOutbox;
   /** Tool authorization; defaults to one built from `config.tools`. */
@@ -2821,8 +2825,21 @@ export class Gateway {
         }),
       );
     }
+    const snapshot = this.deps.pricing?.current();
     const estimate = estimateChat(body as { model: string }, {
       overrides: this.deps.config.models.overrides,
+      // Task 25: Tokemetry's prices when the snapshot has the model; the
+      // advisory table otherwise.
+      price: (model, provider) => {
+        const rates = snapshot && ratesFor(snapshot, provider, model);
+        return rates?.input !== undefined && rates.output !== undefined
+          ? {
+              inputPerM: rates.input * 1_000_000,
+              outputPerM: rates.output * 1_000_000,
+              source: 'tokemetry' as const,
+            }
+          : undefined;
+      },
     });
     if (!estimate) {
       return chatErrorResponse(

@@ -3,6 +3,11 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { createGateway } from '../../src/gateway/server.js';
+import { buildProviderRegistry } from '../../src/gateway/providers.js';
+import { defaultConfig } from '../../src/config/index.js';
+import type { PriceSource } from '../../src/ops/pricing/store.js';
+import { fixedPricing, inOut, snapshotOf } from '../ops/pricing-fixture.js';
 import {
   listModels,
   estimateChat,
@@ -109,5 +114,46 @@ describe('EstimateRateLimiter', () => {
     expect(limiter.check('b').allowed).toBe(true); // different client
     t = 1000; // window elapsed
     expect(limiter.check('a').allowed).toBe(true);
+  });
+});
+
+describe('/v1/estimate pricing source (Task 25)', () => {
+  async function estimate(pricing?: PriceSource) {
+    const gateway = createGateway({
+      config: defaultConfig(),
+      registry: buildProviderRegistry({ env: {} as NodeJS.ProcessEnv }),
+      ...(pricing ? { pricing } : {}),
+    });
+    const res = await gateway.handle({
+      method: 'POST',
+      url: '/v1/estimate',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'gpt-4o',
+        messages: [{ role: 'user', content: 'hi' }],
+        max_tokens: 1_000_000,
+      }),
+    });
+    return JSON.parse(String(res.body)) as {
+      estimated_cost_usd: number;
+      pricing_source: string;
+    };
+  }
+
+  it('uses the Tokemetry snapshot price when it has the model', async () => {
+    // $10 per 1M output tokens from the snapshot; the advisory table also
+    // says 10, so input is priced at a distinct 7 to prove the source.
+    const est = await estimate(
+      fixedPricing(snapshotOf(inOut('openai', 'gpt-4o', 7, 10))),
+    );
+    expect(est.pricing_source).toBe('tokemetry');
+    expect(est.estimated_cost_usd).toBeCloseTo(10 + (5 * 7) / 1_000_000, 6);
+  });
+
+  it('falls back to the advisory table without a snapshot price', async () => {
+    expect((await estimate()).pricing_source).toBe('advisory');
+    expect((await estimate(fixedPricing(snapshotOf([])))).pricing_source).toBe(
+      'advisory',
+    );
   });
 });

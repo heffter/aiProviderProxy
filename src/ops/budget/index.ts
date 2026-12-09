@@ -4,10 +4,9 @@
 
 export {
   BudgetManager,
-  estimateCostFromTokens,
+  estimateEventCost,
   dailyWindow,
   hourlyWindow,
-  MODEL_PRICING,
   DEFAULT_BUDGET_CONFIG,
   type BudgetConfig,
   type BudgetDecision,

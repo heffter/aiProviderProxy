@@ -52,6 +52,10 @@ Prompts and responses are never included. Export is **off by default**.
   counters; they travel as `extra.gateway.sub_inferences` (one entry per
   model: `model`, `input_tokens`, `output_tokens`, `cache_read_tokens`,
   `cache_write_tokens`).
+- **Pricing snapshot (Task 25).** With budgets or anomaly alerts on, aipp reads
+  Tokemetry's current rate cards from `GET /api/v2/pricing` (scope
+  `query:read`) into a local, expiring snapshot used only for those estimates.
+  Tokemetry stays the pricing authority. See [docs/budget.md](../budget.md).
 - `aipp tokemetry status` shows exporter health (queue depth, exported count,
   dead-lettered count). `aipp tokemetry dlq` lists dead-lettered events; their
   stored error records are redacted.
