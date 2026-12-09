@@ -14,6 +14,7 @@ export {
   type BreachAction,
   type BreachType,
   type BudgetManagerOptions,
+  type BudgetAlertTarget,
 } from './budget.js';
 
 export { BudgetSink } from './sink.js';

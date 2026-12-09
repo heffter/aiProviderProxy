@@ -27,6 +27,7 @@ import { egressPolicyForConfig } from '../../src/runtime/composition.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import type { Transport, TransportRequest } from '../../src/providers/types.js';
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
+import { AlertManager } from '../../src/ops/alerts/manager.js';
 
 /** A minimal, valid canonical event the mapper can serialize. */
 function canonical(id: string): CanonicalUsageEvent {
@@ -129,6 +130,38 @@ describe('createGatewayRuntime composition', () => {
       expect(runtime.outbox).toBeDefined();
     } finally {
       await runtime.stop();
+    }
+  });
+
+  it('routes budget threshold alerts to the alert store with anomaly detection off (Task 51)', async () => {
+    const config = defaultConfig();
+    config.budget.enabled = true;
+    config.alerts.enabled = true;
+    const runtime = createGatewayRuntime(config, { home });
+    try {
+      expect(runtime.sinks.getStats('anomaly-alerts')).toBeUndefined();
+      // 45 of the default $50 daily budget: 90%, past the 50 and 80 marks.
+      runtime.sinks.emitLogicalRequestFinal({
+        provider: 'anthropic',
+        nativeModel: 'claude-sonnet-4-6',
+        inputTokens: 1,
+        outputTokens: 1,
+        costEstimateUsd: 45,
+      } as unknown as CanonicalUsageEvent);
+      await runtime.sinks.drain();
+    } finally {
+      await runtime.stop();
+    }
+    const store = new AlertManager(config.alerts, { dir: home });
+    try {
+      const fired = store
+        .getRecent()
+        .filter((a) => a.type === 'threshold')
+        .map((a) => a.data.threshold)
+        .sort();
+      expect(fired).toEqual([50, 80]);
+    } finally {
+      store.close();
     }
   });
 

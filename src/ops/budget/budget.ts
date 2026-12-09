@@ -188,6 +188,25 @@ export interface BudgetManagerOptions {
    * unpriced: counted, never recorded as $0 spend.
    */
   pricing?: PriceSource;
+  /**
+   * Where budget alerts go (Task 51): threshold crossings, once per threshold
+   * per day, and breaches. Absent when alerts are disabled.
+   */
+  alerts?: BudgetAlertTarget;
+}
+
+/**
+ * The alert calls the budget makes. AlertManager implements it; the
+ * interface keeps the ledger free of the alert store and webhook delivery.
+ */
+export interface BudgetAlertTarget {
+  fireThreshold(
+    threshold: number,
+    currentPercent: number,
+    currentSpend: number,
+    limit: number,
+  ): unknown;
+  fireBreach(breachType: string, currentSpend: number, limit: number): unknown;
 }
 
 /** `model` value of the offsetting rows written by {@link BudgetManager.reset}. */
@@ -242,6 +261,7 @@ export class BudgetManager {
   private recovered = { released: 0, uncertain: 0 };
   private readonly pricing: PriceSource | undefined;
   private readonly firedThresholds = new Set<string>();
+  private readonly alerts: BudgetAlertTarget | undefined;
 
   constructor(
     config: BudgetConfig = DEFAULT_BUDGET_CONFIG,
@@ -250,6 +270,7 @@ export class BudgetManager {
     this.config = config;
     this.now = options.now ?? Date.now;
     this.pricing = options.pricing;
+    this.alerts = options.alerts;
     this.db = options.database
       ? applySqlitePragmas(options.database)
       : openDb(dataFile('budget.db', options.dir));
@@ -338,14 +359,15 @@ export class BudgetManager {
       return breach(decided);
     }
 
-    const thresholdsCrossed: number[] = [];
-    for (const threshold of this.config.alertThresholds) {
-      const key = `${this.dailyKey}:${threshold}`;
-      if (this.dailyPercent() >= threshold && !this.firedThresholds.has(key)) {
-        thresholdsCrossed.push(threshold);
-      }
-    }
-    return { ...this.allowDecision(), thresholdsCrossed };
+    return { ...this.allowDecision(), thresholdsCrossed: this.newThresholds() };
+  }
+
+  /** Daily thresholds reached (spend plus liability) and not yet fired today. */
+  private newThresholds(): number[] {
+    const percent = this.dailyPercent();
+    return this.config.alertThresholds.filter(
+      (t) => percent >= t && !this.firedThresholds.has(`${this.dailyKey}:${t}`),
+    );
   }
 
   private allowDecision(): BudgetDecision {
@@ -396,6 +418,7 @@ export class BudgetManager {
       },
     );
     this.totalsCache = result.totals;
+    this.raiseAlerts(result.breach, hop.liabilityUsd ?? 0);
     return {
       admitted: result.admitted,
       breachType: result.breach,
@@ -449,6 +472,50 @@ export class BudgetManager {
       this.now(),
     );
     this.totalsCache = this.ledgerStore.totals(this.dailyKey, this.hourlyKey);
+    this.raiseAlerts('none');
+  }
+
+  /**
+   * Fire budget alerts after the windows changed (Task 51): the breach an
+   * admission reported, then each daily threshold crossed (booked spend plus
+   * open liability), once per threshold per day. Best-effort: an alert
+   * failure never affects admission or settlement.
+   */
+  private raiseAlerts(breach: BreachType, liabilityUsd = 0): void {
+    if (!this.alerts) {
+      return;
+    }
+    try {
+      if (breach === 'daily') {
+        this.alerts.fireBreach('daily', this.dailyCache, this.config.dailyUsd);
+      } else if (breach === 'hourly') {
+        this.alerts.fireBreach(
+          'hourly',
+          this.hourlyCache,
+          this.config.hourlyUsd,
+        );
+      } else if (breach === 'per-request') {
+        this.alerts.fireBreach(
+          'per-request',
+          liabilityUsd,
+          this.config.perRequestUsd,
+        );
+      }
+      // Independent of any breach: a full hourly window must not hide the
+      // daily thresholds (check() reports none while a ceiling is breached).
+      this.ensureWindows();
+      for (const threshold of this.newThresholds()) {
+        this.alerts.fireThreshold(
+          threshold,
+          this.dailyPercent(),
+          this.dailyCache,
+          this.config.dailyUsd,
+        );
+        this.markThresholdFired(threshold);
+      }
+    } catch {
+      // Alerts are advisory; the ledger is the source of truth.
+    }
   }
 
   /**
@@ -495,6 +562,7 @@ export class BudgetManager {
           this.dailyKey,
           this.hourlyKey,
         );
+        this.raiseAlerts('none');
         return;
       }
     }

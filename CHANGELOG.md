@@ -54,6 +54,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Budget alerts fire. `budget.alertThresholds` crossings (spend plus open
+  liability, once per threshold per day) and admission breaches were computed
+  but never sent to the alert manager. The alert manager is now built whenever
+  alerts and budgets are on, without needing anomaly detection.
 - Budget and anomaly costs come from a local snapshot of Tokemetry's rate
   cards (`GET /api/v2/pricing`), refreshed hourly and saved across restarts.
   The hand-kept price table is removed. It knew only older Claude models, so

@@ -273,18 +273,12 @@ export function createGatewayRuntime(
     pricing.refreshIfExpired();
   }
 
-  // --- Budget: manager + gate + spend sink (config-gated) --------------------
-  let budget: BudgetManager | undefined;
-  if (config.budget.enabled) {
-    budget = new BudgetManager(config.budget, { dir: home, now, pricing });
-    closables.push(budget);
-    sinks.register(new BudgetSink(budget));
-  }
-
-  // --- Anomaly detection + alerting (both flags required) --------------------
-  if (anomalyOn) {
-    const detector = new AnomalyDetector(config.anomaly, { now });
-    const alerts = new AlertManager(config.alerts, {
+  // --- Alerts: shared by budget thresholds/breaches and anomalies -----------
+  // Built whenever alerts are on and something can raise one (Task 51:
+  // budget alerts used to be computed and dropped).
+  let alerts: AlertManager | undefined;
+  if (config.alerts.enabled && (anomalyOn || config.budget.enabled)) {
+    alerts = new AlertManager(config.alerts, {
       dir: home,
       now,
       deliver: async (url, payload) => {
@@ -297,6 +291,24 @@ export function createGatewayRuntime(
       },
     });
     closables.push(alerts);
+  }
+
+  // --- Budget: manager + gate + spend sink (config-gated) --------------------
+  let budget: BudgetManager | undefined;
+  if (config.budget.enabled) {
+    budget = new BudgetManager(config.budget, {
+      dir: home,
+      now,
+      pricing,
+      ...(alerts ? { alerts } : {}),
+    });
+    closables.push(budget);
+    sinks.register(new BudgetSink(budget));
+  }
+
+  // --- Anomaly detection (needs alerts) -------------------------------------
+  if (anomalyOn && alerts) {
+    const detector = new AnomalyDetector(config.anomaly, { now });
     sinks.register(new AnomalyAlertSink(detector, alerts, pricing));
   }
 

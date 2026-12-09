@@ -130,6 +130,27 @@ writes an audit row (`ledger_adjustments`) with the reason and the operator.
 `--actual` books what the provider really charged. The command opens the
 ledger directly and is safe to run next to a running gateway.
 
+### Alerts (Task 51)
+
+With `budget.enabled` and `alerts.enabled` both on, the budget raises alerts.
+The anomaly detector does not need to be on. There are two kinds:
+
+- **Threshold.** One alert per entry in `budget.alertThresholds` (default
+  50, 80 and 95), the first time the day's booked spend plus open liability
+  reaches that percent of `dailyUsd`. Each fires once per day, including
+  while another ceiling is breached. Liability counts, so an alert can fire at
+  admission, before the call has cost anything. 95% and above is critical,
+  80% a warning, and the rest info.
+- **Breach.** When an admission hits a ceiling (`daily`, `hourly` or
+  `per-request`), whatever `onBreach` then does. Breach alerts are critical.
+  The alert manager's `cooldownMs` stops repeats, so one alert covers a burst
+  of refused requests.
+
+Alerts are stored locally (`aipp alerts recent`) and go to `alerts.webhookUrl`
+when one is set. An alert failure never affects admission or settlement.
+Which thresholds have fired is kept in memory, so after a restart the
+thresholds already crossed fire once more.
+
 ### Cost
 
 Each admission is one durable commit on the event loop. See
