@@ -232,9 +232,8 @@ export const budgetSchema = z
     dailyUsd: z.number().nonnegative().default(50),
     hourlyUsd: z.number().nonnegative().default(10),
     perRequestUsd: z.number().nonnegative().default(2),
-    onBreach: z
-      .enum(['block', 'warn', 'downgrade', 'alert'])
-      .default('downgrade'),
+    /** What a breach does; `block` by default (OD-6, Task 36). */
+    onBreach: z.enum(['block', 'warn', 'downgrade', 'alert']).default('block'),
     downgradeTo: z.string().default('claude-sonnet-4-6'),
     alertThresholds: z.array(z.number()).default([50, 80, 95]),
     /**
@@ -246,6 +245,18 @@ export const budgetSchema = z
     useTokemetryPricing: z.boolean().default(true),
     /** How long a fetched price snapshot is used before it is refreshed. */
     pricingTtlMinutes: z.number().int().positive().default(60),
+    /**
+     * Soft admission (Task 36): how a hop's worst-case cost is estimated
+     * before it is sent. See docs/budget.md.
+     */
+    admission: z
+      .object({
+        charsPerToken: z.number().positive().default(3),
+        defaultMaxOutputTokens: z.number().int().positive().default(4096),
+        imageTokens: z.number().int().nonnegative().default(1600),
+      })
+      .strict()
+      .default({}),
   })
   .passthrough();
 

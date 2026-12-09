@@ -1,0 +1,607 @@
+/**
+ * Durable spend ledger with soft admission (Task 36; PRD v2.3 sections 9.2,
+ * 9.4, 10.2).
+ *
+ * Every dispatched hop holds one reservation row, keyed by its attempt id
+ * (the idempotency key), in the budget database:
+ *
+ *   reserved -> dispatched -> reconciled | uncertain
+ *          \-> released (never sent)          uncertain -> released (manual)
+ *
+ * - Admission runs in a `BEGIN IMMEDIATE` transaction: it reads the window's
+ *   committed spend plus the open liability of other reservations and inserts
+ *   its own row atomically, so concurrent admissions, from this process or
+ *   another one on the same file, never both slip under the ceiling.
+ * - The dispatch intent (`dispatched`) is committed before the request is
+ *   sent, in the admission transaction itself when the hop is sent right
+ *   away (`dispatchNow`: one fsync per hop, not two). After a crash, a row
+ *   still `reserved` was never sent and is released; a `dispatched` row may
+ *   have been billed and becomes `uncertain`.
+ * - `uncertain` keeps its liability: unknown usage is never released as $0.
+ *   Only a manual release clears it, and that writes an audit row.
+ * - A busy database (another writer past `busy_timeout`) raises
+ *   {@link LedgerBusyError}, which callers turn into an overload response.
+ *
+ * Soft limit: a request is admitted while committed spend plus open
+ * liability is below the ceiling, so at most one admission crosses it. This
+ * is best-effort protection, not a spend guarantee: liability is an estimate.
+ *
+ * The interface is Promise-based so the store can move to a worker thread
+ * without caller changes (DF1). {@link LedgerStore.totals} is the one
+ * synchronous read, for status and downgrade decisions; a worker-backed store
+ * would serve it from the totals its last operation returned.
+ */
+
+import type Database from 'better-sqlite3';
+
+/** Lifecycle of a reservation. */
+export type ReservationState =
+  'reserved' | 'dispatched' | 'reconciled' | 'uncertain' | 'released';
+
+/** States whose liability still counts against the ceilings. */
+const OPEN_STATES: readonly ReservationState[] = [
+  'reserved',
+  'dispatched',
+  'uncertain',
+];
+const OPEN_SQL = OPEN_STATES.map((s) => `'${s}'`).join(', ');
+
+/** What a breach does (mirrors the budget config). */
+export type LedgerBreachAction = 'block' | 'downgrade' | 'alert' | 'warn';
+
+/** Which ceiling an admission breached. */
+export type LedgerBreach = 'none' | 'daily' | 'hourly' | 'per-request';
+
+/** Spend in a window: booked spend plus open liability. */
+export interface WindowTotals {
+  dailyCommitted: number;
+  dailyLiability: number;
+  hourlyCommitted: number;
+  hourlyLiability: number;
+}
+
+/** The ceilings and windows an admission is checked against. */
+export interface AdmissionPolicy {
+  dailyUsd: number;
+  hourlyUsd: number;
+  perRequestUsd: number;
+  onBreach: LedgerBreachAction;
+  dailyKey: string;
+  hourlyKey: string;
+}
+
+/** One hop asking to be admitted. */
+export interface AdmissionRequest {
+  /** The attempt id: the reservation's idempotency key. */
+  id: string;
+  logicalRequestId: string;
+  provider: string;
+  model: string;
+  /** Estimated worst-case cost; 0 when the model is unpriced. */
+  liabilityUsd: number;
+  now: number;
+  /**
+   * Commit the dispatch intent in the same transaction (one fsync instead of
+   * two) when the hop is sent right after admission. Such a row is
+   * `dispatched` from the start, so a crash leaves it uncertain.
+   */
+  dispatchNow?: boolean;
+}
+
+/** The admission outcome. */
+export interface AdmissionResult {
+  admitted: boolean;
+  breach: LedgerBreach;
+  action: 'allow' | LedgerBreachAction;
+  /** True when the id already had a reservation (a repeated call). */
+  duplicate: boolean;
+  totals: WindowTotals;
+}
+
+/** A reservation row. */
+export interface Reservation {
+  id: string;
+  logicalRequestId: string;
+  provider: string;
+  model: string;
+  state: ReservationState;
+  liabilityUsd: number;
+  actualUsd: number | null;
+  dailyWindow: string;
+  hourlyWindow: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** What reconciling a reservation did. */
+export type ReconcileOutcome = 'reconciled' | 'uncertain' | 'no-reservation';
+
+/** Thrown when the database stays locked past `busy_timeout`. */
+export class LedgerBusyError extends Error {
+  constructor(cause: unknown) {
+    super('spend ledger is busy (another writer holds the database)');
+    this.name = 'LedgerBusyError';
+    this.cause = cause;
+  }
+}
+
+/** The spend ledger contract. */
+export interface LedgerStore {
+  /** Admit a hop or refuse it (block); never blocks the event loop long. */
+  admit(
+    request: AdmissionRequest,
+    policy: AdmissionPolicy,
+  ): Promise<AdmissionResult>;
+  /** Commit the dispatch intent; call before sending upstream. */
+  markDispatched(id: string, now: number): Promise<void>;
+  /** Release a reservation that was never sent. */
+  release(id: string, now: number): Promise<void>;
+  /**
+   * Settle a reservation from its usage event. `actualUsd` undefined with
+   * `usageKnown` false keeps the liability (uncertain); undefined with known
+   * usage means unpriced and books nothing.
+   */
+  reconcile(
+    id: string,
+    settlement: { actualUsd: number | undefined; usageKnown: boolean },
+    now: number,
+  ): Promise<ReconcileOutcome>;
+  /** Book spend that had no reservation (e.g. admission was not wired). */
+  recordSpend(
+    amountUsd: number,
+    model: string,
+    windows: { dailyKey: string; hourlyKey: string },
+    now: number,
+  ): Promise<void>;
+  /** Audited manual release of an uncertain reservation. */
+  manualRelease(
+    id: string,
+    audit: { reason: string; actor: string; actualUsd?: number },
+    now: number,
+  ): Promise<Reservation>;
+  /** Startup recovery: reserved rows are released, dispatched ones uncertain. */
+  recoverInterrupted(
+    now: number,
+  ): Promise<{ released: number; uncertain: number }>;
+  /** Reservations still holding liability. */
+  listOpen(): Promise<Reservation[]>;
+  /** Spend and liability for the given windows (synchronous read). */
+  totals(dailyKey: string, hourlyKey: string): WindowTotals;
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS spend_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  amount REAL NOT NULL,
+  model TEXT NOT NULL,
+  daily_window TEXT NOT NULL,
+  hourly_window TEXT NOT NULL,
+  timestamp INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_spend_daily ON spend_log(daily_window);
+CREATE INDEX IF NOT EXISTS idx_spend_hourly ON spend_log(hourly_window);
+CREATE TABLE IF NOT EXISTS reservations (
+  id TEXT PRIMARY KEY,
+  logical_request_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN
+    ('reserved', 'dispatched', 'reconciled', 'uncertain', 'released')),
+  liability_usd REAL NOT NULL,
+  actual_usd REAL,
+  daily_window TEXT NOT NULL,
+  hourly_window TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_res_state ON reservations(state);
+CREATE INDEX IF NOT EXISTS idx_res_daily ON reservations(daily_window);
+CREATE INDEX IF NOT EXISTS idx_res_hourly ON reservations(hourly_window);
+CREATE TABLE IF NOT EXISTS ledger_adjustments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  reservation_id TEXT,
+  kind TEXT NOT NULL,
+  amount_usd REAL NOT NULL,
+  reason TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  timestamp INTEGER NOT NULL
+);`;
+
+interface ReservationRow {
+  id: string;
+  logical_request_id: string;
+  provider: string;
+  model: string;
+  state: ReservationState;
+  liability_usd: number;
+  actual_usd: number | null;
+  daily_window: string;
+  hourly_window: string;
+  created_at: number;
+  updated_at: number;
+}
+
+function toReservation(row: ReservationRow): Reservation {
+  return {
+    id: row.id,
+    logicalRequestId: row.logical_request_id,
+    provider: row.provider,
+    model: row.model,
+    state: row.state,
+    liabilityUsd: row.liability_usd,
+    actualUsd: row.actual_usd,
+    dailyWindow: row.daily_window,
+    hourlyWindow: row.hourly_window,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function isBusy(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return (
+    typeof code === 'string' &&
+    (code.startsWith('SQLITE_BUSY') || code.startsWith('SQLITE_LOCKED'))
+  );
+}
+
+/** Run a database operation, mapping lock contention to LedgerBusyError. */
+function guarded<T>(op: () => T): T {
+  try {
+    return op();
+  } catch (err) {
+    if (isBusy(err)) {
+      throw new LedgerBusyError(err);
+    }
+    throw err;
+  }
+}
+
+/** The ledger over better-sqlite3 (the budget database). */
+export class SqliteLedgerStore implements LedgerStore {
+  constructor(private readonly db: Database.Database) {
+    db.exec(SCHEMA);
+  }
+
+  totals(dailyKey: string, hourlyKey: string): WindowTotals {
+    return guarded(() => this.readTotals(dailyKey, hourlyKey));
+  }
+
+  private readTotals(dailyKey: string, hourlyKey: string): WindowTotals {
+    const committed = (column: string, key: string): number =>
+      (
+        this.db
+          .prepare(
+            `SELECT COALESCE(SUM(amount), 0) AS t FROM spend_log WHERE ${column} = ?`,
+          )
+          .get(key) as { t: number }
+      ).t;
+    const liability = (column: string, key: string): number =>
+      (
+        this.db
+          .prepare(
+            `SELECT COALESCE(SUM(liability_usd), 0) AS t FROM reservations
+             WHERE ${column} = ? AND state IN (${OPEN_SQL})`,
+          )
+          .get(key) as { t: number }
+      ).t;
+    return {
+      dailyCommitted: committed('daily_window', dailyKey),
+      dailyLiability: liability('daily_window', dailyKey),
+      hourlyCommitted: committed('hourly_window', hourlyKey),
+      hourlyLiability: liability('hourly_window', hourlyKey),
+    };
+  }
+
+  private get(id: string): ReservationRow | undefined {
+    return this.db
+      .prepare('SELECT * FROM reservations WHERE id = ?')
+      .get(id) as ReservationRow | undefined;
+  }
+
+  async admit(
+    request: AdmissionRequest,
+    policy: AdmissionPolicy,
+  ): Promise<AdmissionResult> {
+    return guarded(() =>
+      this.db
+        .transaction((): AdmissionResult => {
+          const existing = this.get(request.id);
+          if (existing) {
+            return {
+              admitted: existing.state !== 'released',
+              breach: 'none',
+              action: 'allow',
+              duplicate: true,
+              totals: this.readTotals(policy.dailyKey, policy.hourlyKey),
+            };
+          }
+          const before = this.readTotals(policy.dailyKey, policy.hourlyKey);
+          const breach = decideBreach(request.liabilityUsd, before, policy);
+          if (breach !== 'none' && policy.onBreach === 'block') {
+            return {
+              admitted: false,
+              breach,
+              action: 'block',
+              duplicate: false,
+              totals: before,
+            };
+          }
+          this.db
+            .prepare(
+              `INSERT INTO reservations (id, logical_request_id, provider, model,
+                 state, liability_usd, actual_usd, daily_window, hourly_window,
+                 created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+            )
+            .run(
+              request.id,
+              request.logicalRequestId,
+              request.provider,
+              request.model,
+              request.dispatchNow ? 'dispatched' : 'reserved',
+              Math.max(0, request.liabilityUsd),
+              policy.dailyKey,
+              policy.hourlyKey,
+              request.now,
+              request.now,
+            );
+          return {
+            admitted: true,
+            breach,
+            action: breach === 'none' ? 'allow' : policy.onBreach,
+            duplicate: false,
+            totals: this.readTotals(policy.dailyKey, policy.hourlyKey),
+          };
+        })
+        .immediate(),
+    );
+  }
+
+  private transition(
+    id: string,
+    from: readonly ReservationState[],
+    to: ReservationState,
+    now: number,
+  ): void {
+    guarded(() =>
+      this.db
+        .prepare(
+          `UPDATE reservations SET state = ?, updated_at = ?
+           WHERE id = ? AND state IN (${from.map(() => '?').join(', ')})`,
+        )
+        .run(to, now, id, ...from),
+    );
+  }
+
+  async markDispatched(id: string, now: number): Promise<void> {
+    this.transition(id, ['reserved'], 'dispatched', now);
+  }
+
+  /**
+   * Release a reservation that was never sent. A `dispatched` row is accepted
+   * too: with `dispatchNow` the intent is committed at admission, and only the
+   * caller knows the send did not happen.
+   */
+  async release(id: string, now: number): Promise<void> {
+    this.transition(id, ['reserved', 'dispatched'], 'released', now);
+  }
+
+  async reconcile(
+    id: string,
+    settlement: { actualUsd: number | undefined; usageKnown: boolean },
+    now: number,
+  ): Promise<ReconcileOutcome> {
+    return guarded(() =>
+      this.db
+        .transaction((): ReconcileOutcome => {
+          const row = this.get(id);
+          if (!row || row.state === 'reconciled' || row.state === 'released') {
+            return row ? 'reconciled' : 'no-reservation';
+          }
+          if (!settlement.usageKnown) {
+            // Unknown usage keeps its liability (never $0).
+            this.db
+              .prepare(
+                `UPDATE reservations SET state = 'uncertain', updated_at = ? WHERE id = ?`,
+              )
+              .run(now, id);
+            return 'uncertain';
+          }
+          const actual = settlement.actualUsd;
+          if (actual !== undefined && actual !== 0) {
+            this.insertSpend(
+              actual,
+              row.model,
+              row.daily_window,
+              row.hourly_window,
+              now,
+            );
+          }
+          this.db
+            .prepare(
+              `UPDATE reservations SET state = 'reconciled', actual_usd = ?, updated_at = ?
+               WHERE id = ?`,
+            )
+            .run(actual ?? null, now, id);
+          return 'reconciled';
+        })
+        .immediate(),
+    );
+  }
+
+  private insertSpend(
+    amount: number,
+    model: string,
+    dailyKey: string,
+    hourlyKey: string,
+    now: number,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO spend_log (amount, model, daily_window, hourly_window, timestamp)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(amount, model, dailyKey, hourlyKey, now);
+  }
+
+  async recordSpend(
+    amountUsd: number,
+    model: string,
+    windows: { dailyKey: string; hourlyKey: string },
+    now: number,
+  ): Promise<void> {
+    guarded(() =>
+      this.insertSpend(
+        amountUsd,
+        model,
+        windows.dailyKey,
+        windows.hourlyKey,
+        now,
+      ),
+    );
+  }
+
+  async manualRelease(
+    id: string,
+    audit: { reason: string; actor: string; actualUsd?: number },
+    now: number,
+  ): Promise<Reservation> {
+    return guarded(() =>
+      this.db
+        .transaction((): Reservation => {
+          const row = this.get(id);
+          if (!row) {
+            throw new Error(`no reservation ${id}`);
+          }
+          if (row.state !== 'uncertain') {
+            throw new Error(
+              `reservation ${id} is ${row.state}; only an uncertain reservation can be released`,
+            );
+          }
+          if (!audit.reason.trim()) {
+            throw new Error('a manual release needs a reason');
+          }
+          if (audit.actualUsd !== undefined && audit.actualUsd !== 0) {
+            this.insertSpend(
+              audit.actualUsd,
+              row.model,
+              row.daily_window,
+              row.hourly_window,
+              now,
+            );
+          }
+          this.db
+            .prepare(
+              `UPDATE reservations SET state = 'released', actual_usd = ?, updated_at = ?
+               WHERE id = ?`,
+            )
+            .run(audit.actualUsd ?? null, now, id);
+          this.db
+            .prepare(
+              `INSERT INTO ledger_adjustments
+                 (reservation_id, kind, amount_usd, reason, actor, timestamp)
+               VALUES (?, 'manual-release', ?, ?, ?, ?)`,
+            )
+            .run(
+              id,
+              (audit.actualUsd ?? 0) - row.liability_usd,
+              audit.reason,
+              audit.actor,
+              now,
+            );
+          return toReservation(this.get(id) as ReservationRow);
+        })
+        .immediate(),
+    );
+  }
+
+  async recoverInterrupted(
+    now: number,
+  ): Promise<{ released: number; uncertain: number }> {
+    return this.recoverInterruptedSync(now);
+  }
+
+  /** {@link recoverInterrupted} for the synchronous startup path. */
+  recoverInterruptedSync(now: number): { released: number; uncertain: number } {
+    return guarded(() =>
+      this.db
+        .transaction(() => {
+          const released = this.db
+            .prepare(
+              `UPDATE reservations SET state = 'released', updated_at = ? WHERE state = 'reserved'`,
+            )
+            .run(now).changes;
+          const uncertain = this.db
+            .prepare(
+              `UPDATE reservations SET state = 'uncertain', updated_at = ? WHERE state = 'dispatched'`,
+            )
+            .run(now).changes;
+          return { released, uncertain };
+        })
+        .immediate(),
+    );
+  }
+
+  async listOpen(): Promise<Reservation[]> {
+    return guarded(() =>
+      (
+        this.db
+          .prepare(
+            `SELECT * FROM reservations WHERE state IN (${OPEN_SQL}) ORDER BY created_at`,
+          )
+          .all() as ReservationRow[]
+      ).map(toReservation),
+    );
+  }
+
+  /** Audit rows (newest first), for the CLI and tests. */
+  adjustments(): Array<{
+    reservationId: string | null;
+    kind: string;
+    amountUsd: number;
+    reason: string;
+    actor: string;
+    timestamp: number;
+  }> {
+    return (
+      this.db
+        .prepare('SELECT * FROM ledger_adjustments ORDER BY id DESC')
+        .all() as Array<{
+        reservation_id: string | null;
+        kind: string;
+        amount_usd: number;
+        reason: string;
+        actor: string;
+        timestamp: number;
+      }>
+    ).map((r) => ({
+      reservationId: r.reservation_id,
+      kind: r.kind,
+      amountUsd: r.amount_usd,
+      reason: r.reason,
+      actor: r.actor,
+      timestamp: r.timestamp,
+    }));
+  }
+}
+
+/** Which ceiling (if any) admitting `liability` on top of `totals` breaches. */
+export function decideBreach(
+  liability: number,
+  totals: WindowTotals,
+  policy: Pick<AdmissionPolicy, 'dailyUsd' | 'hourlyUsd' | 'perRequestUsd'>,
+): LedgerBreach {
+  if (liability > policy.perRequestUsd) {
+    return 'per-request';
+  }
+  // Soft limit: admit while the window, open liability included, is still
+  // under the ceiling; at most one admission crosses it.
+  if (totals.hourlyCommitted + totals.hourlyLiability >= policy.hourlyUsd) {
+    return 'hourly';
+  }
+  if (totals.dailyCommitted + totals.dailyLiability >= policy.dailyUsd) {
+    return 'daily';
+  }
+  return 'none';
+}

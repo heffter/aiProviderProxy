@@ -16,7 +16,7 @@ every exported event itself.
     "dailyUsd": 50,
     "hourlyUsd": 10,
     "perRequestUsd": 2,
-    "onBreach": "downgrade",
+    "onBreach": "block",
     // Fetch prices from Tokemetry (default true), refreshed every hour.
     "useTokemetryPricing": true,
     "pricingTtlMinutes": 60,
@@ -72,6 +72,68 @@ Two other cases are kept out of spend:
 
 The budget status includes `pricing`: `knownModels`, `fetchedAt`, `expiresAt`,
 `stale` and the last refresh error.
+
+## Spend admission (Task 36)
+
+Budgets apply to all three surfaces (`/v1/messages`, `/v1/responses` and
+`/v1/chat/completions`), and to every hop of a request: retries, account
+rotations and fallbacks. Admission is **best-effort, not a spend guarantee**:
+it works from estimated liability.
+
+How it works:
+
+1. Immediately before a hop is sent, aipp estimates its worst-case cost.
+   - Input: the request text at `budget.admission.charsPerToken` (default 3,
+     deliberately high), plus `imageTokens` (default 1600) per image or
+     document.
+   - Output: the request's own maximum (`max_tokens`, `max_output_tokens` or
+     `max_completion_tokens`), else `defaultMaxOutputTokens` (default 4096).
+   - The estimate is priced from the Tokemetry snapshot. An unpriced model is
+     admitted with no liability and counted as unpriced.
+2. In one `BEGIN IMMEDIATE` transaction, aipp reads today's and this hour's
+   booked spend plus the liability of open reservations. If nothing is
+   breached, it inserts the hop's reservation with its dispatch intent.
+   - A request whose own estimate exceeds `perRequestUsd` is a per-request
+     breach.
+   - A window is breached once booked spend plus open liability reaches its
+     ceiling. At most one admission crosses a ceiling, even with concurrent
+     requests.
+3. On a breach, `onBreach` decides what happens. The default is now `block`
+   (OD-6): HTTP 429 with code `budget_exceeded`, and nothing is sent.
+4. When the hop's usage event arrives, the reservation is settled:
+   - known usage books the actual cost and drops the liability;
+   - unknown usage (for example a failed or cut-off attempt with no usage
+     report) becomes `uncertain` and **keeps** its liability. It is never
+     released as $0.
+
+Further rules:
+
+- If the database stays locked past `storage.sqlite.busyTimeoutMs`, the
+  request gets an overload response and is not sent. That is 529
+  `overloaded_error` on Messages, and 503 with code `ledger_busy` on Responses
+  and Chat.
+- After a crash or kill, reservations still waiting to be sent are released.
+  Those that may have been sent become `uncertain`. The status reports both as
+  `recoveredAtStart`.
+- Subscription traffic is not admitted, because it is not API spend.
+- Spend events are never dropped. The budget sink's queue has no limit.
+
+### Releasing uncertain liability
+
+```bash
+aipp budget status
+aipp budget release <attempt-id> --reason "provider dashboard shows $0.02" --actual 0.02
+```
+
+`release` works only on an `uncertain` reservation. It needs a reason, and it
+writes an audit row (`ledger_adjustments`) with the reason and the operator.
+`--actual` books what the provider really charged. The command opens the
+ledger directly and is safe to run next to a running gateway.
+
+### Cost
+
+Each admission is one durable commit on the event loop. See
+[performance-baseline.md](architecture/performance-baseline.md#spend-admission-task-36).
 
 ## Pre-flight estimates
 

@@ -2,15 +2,15 @@
  * Unified budget enforcement (epic AIPP-11, subtask 11.2; FR-IDENT-006).
  *
  * Collapses the two overlapping legacy trackers (a caps manager and a daily
- * hard-cap tracker) into ONE spend ledger so spend is counted exactly once. A
- * SQLite-backed spend log records every attempt's cost; an in-memory per-window
- * cache serves a fast pre-request check. Daily/hourly/per-request ceilings each
- * have the same configurable breach action (block/warn/downgrade/alert).
+ * hard-cap tracker) into ONE spend ledger so spend is counted exactly once.
+ * Since Task 36 the ledger (ledger.ts) holds a durable reservation per
+ * dispatched hop: a hop is admitted against booked spend plus open liability,
+ * and settled from its usage event. Daily/hourly/per-request ceilings share
+ * one breach action (block, the default, or warn/downgrade/alert).
  *
  * Cost is derived from token counts against the local Tokemetry price snapshot
- * (Task 25); an unpriced event is counted, never booked as $0. The request path
- * never blocks on the database (writes are synchronous but tiny, and any DB
- * failure degrades to memory-only).
+ * (Task 25); an unpriced event is counted, never booked as $0. Admission is
+ * best-effort: liability is an estimate, so this is not a spend guarantee.
  */
 
 import type Database from 'better-sqlite3';
@@ -19,6 +19,17 @@ import { dataFile } from '../trackers/paths.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
 import { priceUsage, type PriceSnapshot } from '../pricing/snapshot.js';
 import type { PricingStats, PriceSource } from '../pricing/store.js';
+import {
+  DEFAULT_LIABILITY_SETTINGS,
+  estimateLiability,
+  type LiabilitySettings,
+} from './liability.js';
+import {
+  decideBreach,
+  SqliteLedgerStore,
+  type Reservation,
+  type WindowTotals,
+} from './ledger.js';
 
 /**
  * Estimated cost of a usage event with known token counts, from the local
@@ -97,6 +108,8 @@ export interface BudgetConfig {
   onBreach: BreachAction;
   downgradeTo: string;
   alertThresholds: number[];
+  /** How admission estimates a hop's worst-case cost (Task 36). */
+  admission?: LiabilitySettings;
 }
 
 /** The default budget configuration (disabled). */
@@ -105,7 +118,8 @@ export const DEFAULT_BUDGET_CONFIG: BudgetConfig = {
   dailyUsd: 50,
   hourlyUsd: 10,
   perRequestUsd: 2,
-  onBreach: 'downgrade',
+  // OD-6 (Task 36): a breach blocks unless configured otherwise.
+  onBreach: 'block',
   downgradeTo: 'claude-sonnet-4-6',
   alertThresholds: [50, 80, 95],
 };
@@ -128,10 +142,17 @@ export interface BudgetDecision {
 /** A snapshot of current budget state. */
 export interface BudgetStatus {
   enabled: boolean;
+  /** Admission is soft and liability estimated: not a spend guarantee. */
+  enforcement: 'best-effort';
+  /** Booked spend today. */
   dailySpend: number;
+  /** Reserved liability of open (in-flight or uncertain) requests today. */
+  dailyLiability: number;
   dailyLimit: number;
+  /** Booked spend plus open liability, as a percent of the daily ceiling. */
   dailyPercent: number;
   hourlySpend: number;
+  hourlyLiability: number;
   hourlyLimit: number;
   hourlyPercent: number;
   breached: boolean;
@@ -152,6 +173,8 @@ export interface BudgetStatus {
   unpricedEvents: number;
   /** Price snapshot health (Task 25); absent when no price source is wired. */
   pricing?: PricingStats;
+  /** Reservations left open by a previous run, settled at startup (Task 36). */
+  recoveredAtStart: { released: number; uncertain: number };
 }
 
 export interface BudgetManagerOptions {
@@ -170,37 +193,53 @@ export interface BudgetManagerOptions {
 /** `model` value of the offsetting rows written by {@link BudgetManager.reset}. */
 export const RESET_ADJUSTMENT_MODEL = 'adjustment:reset';
 
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS spend_log (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  amount REAL NOT NULL,
-  model TEXT NOT NULL,
-  daily_window TEXT NOT NULL,
-  hourly_window TEXT NOT NULL,
-  timestamp INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_spend_daily ON spend_log(daily_window);
-CREATE INDEX IF NOT EXISTS idx_spend_hourly ON spend_log(hourly_window);`;
+/** A hop asking for admission (Task 36). */
+export interface HopAdmission {
+  /** The attempt id; the reservation's idempotency key. */
+  attemptId: string;
+  logicalRequestId: string;
+  provider: string;
+  model: string;
+  /** Estimated worst-case cost, or undefined when the model is unpriced. */
+  liabilityUsd: number | undefined;
+  /** Commit the dispatch intent with the admission (sent right after). */
+  dispatchNow?: boolean;
+}
+
+/** The admission decision for one hop. */
+export interface HopAdmissionResult {
+  admitted: boolean;
+  breachType: BreachType;
+  action: 'allow' | BreachAction;
+  /** False when budgets are off: nothing was reserved. */
+  reserved: boolean;
+}
 
 /**
- * The single budget ledger: records spend and answers pre-request checks. Not a
- * sink itself (see BudgetSink), so it can also be consulted synchronously on the
- * request path and by control endpoints.
+ * The single budget ledger: admits hops, settles their reservations from
+ * usage events, and answers status and downgrade checks. Not a sink itself
+ * (see BudgetSink), so the request path and control endpoints can use it.
  */
 export class BudgetManager {
   private config: BudgetConfig;
   private readonly db: Database.Database;
+  private readonly ledgerStore: SqliteLedgerStore;
   private readonly now: () => number;
 
   private dailyKey = '';
   private hourlyKey = '';
-  private dailyCache = 0;
-  private hourlyCache = 0;
+  private totalsCache: WindowTotals = {
+    dailyCommitted: 0,
+    dailyLiability: 0,
+    hourlyCommitted: 0,
+    hourlyLiability: 0,
+  };
   /** Events with unknown usage since start (Task 32); not persisted. */
   private uncertainEvents = 0;
   private subscriptionEvents = 0;
   private subscriptionEquivalentUsd = 0;
   private unpricedEvents = 0;
+  private recovered = { released: 0, uncertain: 0 };
   private readonly pricing: PriceSource | undefined;
   private readonly firedThresholds = new Set<string>();
 
@@ -214,7 +253,10 @@ export class BudgetManager {
     this.db = options.database
       ? applySqlitePragmas(options.database)
       : openDb(dataFile('budget.db', options.dir));
-    this.db.exec(SCHEMA);
+    this.ledgerStore = new SqliteLedgerStore(this.db);
+    // Reservations left open by a crash (Task 36): never sent -> released,
+    // possibly billed -> uncertain. Done before the first admission.
+    this.recovered = this.ledgerStore.recoverInterruptedSync(this.now());
     this.refreshWindows();
   }
 
@@ -227,45 +269,46 @@ export class BudgetManager {
     return { ...this.config };
   }
 
-  /** Recompute the in-memory window caches from the ledger for the current time. */
+  /** The ledger (CLI release and status, tests). */
+  get ledger(): SqliteLedgerStore {
+    return this.ledgerStore;
+  }
+
+  /** Re-read spend and liability for the current windows. */
   private refreshWindows(): void {
     const nowMs = this.now();
     this.dailyKey = dailyWindow(nowMs);
     this.hourlyKey = hourlyWindow(nowMs);
-    this.dailyCache = this.sumFor('daily_window', this.dailyKey);
-    this.hourlyCache = this.sumFor('hourly_window', this.hourlyKey);
+    this.totalsCache = this.ledgerStore.totals(this.dailyKey, this.hourlyKey);
   }
 
-  /** Roll the caches forward when the wall clock crosses a window boundary. */
+  /** Roll the windows forward when the wall clock crosses a boundary. */
   private ensureWindows(): void {
     const nowMs = this.now();
     if (dailyWindow(nowMs) !== this.dailyKey) {
-      this.dailyKey = dailyWindow(nowMs);
-      this.dailyCache = this.sumFor('daily_window', this.dailyKey);
       this.firedThresholds.clear();
     }
-    if (hourlyWindow(nowMs) !== this.hourlyKey) {
-      this.hourlyKey = hourlyWindow(nowMs);
-      this.hourlyCache = this.sumFor('hourly_window', this.hourlyKey);
+    if (
+      dailyWindow(nowMs) !== this.dailyKey ||
+      hourlyWindow(nowMs) !== this.hourlyKey
+    ) {
+      this.refreshWindows();
     }
   }
 
-  private sumFor(
-    column: 'daily_window' | 'hourly_window',
-    key: string,
-  ): number {
-    const row = this.db
-      .prepare(
-        `SELECT COALESCE(SUM(amount), 0) AS total FROM spend_log WHERE ${column} = ?`,
-      )
-      .get(key) as { total: number };
-    return row.total;
+  /** Booked spend plus open liability in the daily window. */
+  private get dailyCache(): number {
+    return this.totalsCache.dailyCommitted + this.totalsCache.dailyLiability;
+  }
+
+  private get hourlyCache(): number {
+    return this.totalsCache.hourlyCommitted + this.totalsCache.hourlyLiability;
   }
 
   /**
-   * Fast pre-request check against the in-memory caches. When disabled, always
-   * allows. A `block` breach denies the request; other actions allow it and let
-   * the caller downgrade/warn/alert.
+   * Fast check against the cached windows (open liability included), used for
+   * downgrade and alert thresholds. Admission itself is {@link admit}. When
+   * disabled, always allows.
    */
   check(estimatedCost?: number): BudgetDecision {
     if (!this.config.enabled) {
@@ -286,17 +329,13 @@ export class BudgetManager {
       thresholdsCrossed: [],
     });
 
-    if (
-      estimatedCost !== undefined &&
-      estimatedCost > this.config.perRequestUsd
-    ) {
-      return breach('per-request');
-    }
-    if (this.hourlyCache >= this.config.hourlyUsd) {
-      return breach('hourly');
-    }
-    if (this.dailyCache >= this.config.dailyUsd) {
-      return breach('daily');
+    const decided = decideBreach(estimatedCost ?? 0, this.totalsCache, {
+      dailyUsd: this.config.dailyUsd,
+      hourlyUsd: this.config.hourlyUsd,
+      perRequestUsd: this.config.perRequestUsd,
+    });
+    if (decided !== 'none') {
+      return breach(decided);
     }
 
     const thresholdsCrossed: number[] = [];
@@ -322,56 +361,160 @@ export class BudgetManager {
     };
   }
 
-  /** Record spend for a completed request (updates cache + ledger, once). */
+  /**
+   * Soft admission for one hop (Task 36): reserve its estimated liability in
+   * the ledger, or refuse it when a ceiling is reached and the action is
+   * `block`. Throws LedgerBusyError when the database stays locked.
+   */
+  async admit(hop: HopAdmission): Promise<HopAdmissionResult> {
+    if (!this.config.enabled) {
+      return {
+        admitted: true,
+        breachType: 'none',
+        action: 'allow',
+        reserved: false,
+      };
+    }
+    this.ensureWindows();
+    const result = await this.ledgerStore.admit(
+      {
+        id: hop.attemptId,
+        logicalRequestId: hop.logicalRequestId,
+        provider: hop.provider,
+        model: hop.model,
+        liabilityUsd: hop.liabilityUsd ?? 0,
+        now: this.now(),
+        dispatchNow: hop.dispatchNow,
+      },
+      {
+        dailyUsd: this.config.dailyUsd,
+        hourlyUsd: this.config.hourlyUsd,
+        perRequestUsd: this.config.perRequestUsd,
+        onBreach: this.config.onBreach,
+        dailyKey: this.dailyKey,
+        hourlyKey: this.hourlyKey,
+      },
+    );
+    this.totalsCache = result.totals;
+    return {
+      admitted: result.admitted,
+      breachType: result.breach,
+      action: result.action,
+      reserved: result.admitted,
+    };
+  }
+
+  /**
+   * A hop's worst-case cost from the price snapshot and its body, or
+   * undefined when the model is unpriced (admitted with no liability).
+   */
+  estimateLiability(
+    provider: string,
+    model: string,
+    body: unknown,
+  ): number | undefined {
+    this.pricing?.refreshIfExpired();
+    return estimateLiability(
+      this.pricing?.current(),
+      { provider, model, body },
+      this.config.admission ?? DEFAULT_LIABILITY_SETTINGS,
+    );
+  }
+
+  /** Commit the dispatch intent before sending (Task 36). */
+  async markDispatched(attemptId: string): Promise<void> {
+    if (this.config.enabled) {
+      await this.ledgerStore.markDispatched(attemptId, this.now());
+    }
+  }
+
+  /** Release a reservation whose hop was never sent. */
+  async release(attemptId: string): Promise<void> {
+    if (this.config.enabled) {
+      await this.ledgerStore.release(attemptId, this.now());
+      this.totalsCache = this.ledgerStore.totals(this.dailyKey, this.hourlyKey);
+    }
+  }
+
+  /** Book spend that had no reservation (updates cache + ledger, once). */
   recordSpend(amount: number, model: string): void {
     if (!this.config.enabled || amount <= 0) {
       return;
     }
     this.ensureWindows();
-    this.dailyCache += amount;
-    this.hourlyCache += amount;
-    this.db
-      .prepare(
-        `INSERT INTO spend_log (amount, model, daily_window, hourly_window, timestamp)
-         VALUES (?, ?, ?, ?, ?)`,
-      )
-      .run(amount, model, this.dailyKey, this.hourlyKey, this.now());
+    void this.ledgerStore.recordSpend(
+      amount,
+      model,
+      { dailyKey: this.dailyKey, hourlyKey: this.hourlyKey },
+      this.now(),
+    );
+    this.totalsCache = this.ledgerStore.totals(this.dailyKey, this.hourlyKey);
   }
 
   /**
-   * Record spend derived from a lifecycle event: the provider-reported cost when
+   * Settle spend from a lifecycle event: the provider-reported cost when
    * present, else an estimate from token counts. Exactly one call per attempt.
+   * A hop admitted by {@link admit} settles its reservation; any other event
+   * books its spend directly.
    */
-  recordEvent(event: CanonicalUsageEvent): void {
+  async recordEvent(event: CanonicalUsageEvent): Promise<void> {
     this.pricing?.refreshIfExpired();
     // Subscription traffic (Task 33, D-012) is billed to the owner's plan, not
     // to an API key: counting it would trip API ceilings for free usage. Its
-    // API-price equivalent is kept apart (Task 25: api_billed vs
-    // subscription_equivalent).
+    // API-price equivalent is kept apart (Task 25).
     if (event.routing?.credentialClass === 'subscription') {
       this.subscriptionEvents += 1;
       this.subscriptionEquivalentUsd +=
         estimateEventCost(event, this.pricing?.current()) ?? 0;
       return;
     }
-    // Unknown usage (Task 32) is never priced as $0 or guessed: it is counted
-    // so the gap is visible. Holding a reservation for it is task 36.
-    if (
+    const usageKnown = !(
       event.costEstimateUsd === undefined &&
       (event.inputTokens === null || event.outputTokens === null)
-    ) {
+    );
+    const cost = usageKnown
+      ? estimateEventCost(event, this.pricing?.current())
+      : undefined;
+    if (!usageKnown) {
+      // Unknown usage (Task 32) is never priced as $0 or guessed; an admitted
+      // hop keeps its reserved liability (Task 36).
       this.uncertainEvents += 1;
-      return;
-    }
-    const cost = estimateEventCost(event, this.pricing?.current());
-    if (cost === undefined) {
+    } else if (cost === undefined) {
       // Unpriced (Task 25): visible as a count, never booked as $0.
       this.unpricedEvents += 1;
-      return;
     }
-    if (cost > 0) {
+    if (this.config.enabled && event.attemptId) {
+      const outcome = await this.ledgerStore.reconcile(
+        event.attemptId,
+        { actualUsd: cost, usageKnown },
+        this.now(),
+      );
+      if (outcome !== 'no-reservation') {
+        this.ensureWindows();
+        this.totalsCache = this.ledgerStore.totals(
+          this.dailyKey,
+          this.hourlyKey,
+        );
+        return;
+      }
+    }
+    if (cost !== undefined && cost > 0) {
       this.recordSpend(cost, event.nativeModel);
     }
+  }
+
+  /** Audited manual release of an uncertain reservation (Task 36). */
+  async releaseUncertain(
+    attemptId: string,
+    audit: { reason: string; actor: string; actualUsd?: number },
+  ): Promise<Reservation> {
+    const released = await this.ledgerStore.manualRelease(
+      attemptId,
+      audit,
+      this.now(),
+    );
+    this.refreshWindows();
+    return released;
   }
 
   /** Mark a daily threshold as fired so it is not reported again this window. */
@@ -379,7 +522,7 @@ export class BudgetManager {
     this.firedThresholds.add(`${this.dailyKey}:${threshold}`);
   }
 
-  /** Current daily spend as a percent of the daily ceiling (0 when uncapped). */
+  /** Daily spend plus open liability as a percent of the ceiling (0 when uncapped). */
   dailyPercent(): number {
     return this.config.dailyUsd > 0
       ? (this.dailyCache / this.config.dailyUsd) * 100
@@ -396,10 +539,13 @@ export class BudgetManager {
     }
     return {
       enabled: this.config.enabled,
-      dailySpend: this.dailyCache,
+      enforcement: 'best-effort',
+      dailySpend: this.totalsCache.dailyCommitted,
+      dailyLiability: this.totalsCache.dailyLiability,
       dailyLimit: this.config.dailyUsd,
       dailyPercent: this.dailyPercent(),
-      hourlySpend: this.hourlyCache,
+      hourlySpend: this.totalsCache.hourlyCommitted,
+      hourlyLiability: this.totalsCache.hourlyLiability,
       hourlyLimit: this.config.hourlyUsd,
       hourlyPercent:
         this.config.hourlyUsd > 0
@@ -411,18 +557,21 @@ export class BudgetManager {
       subscriptionEvents: this.subscriptionEvents,
       subscriptionEquivalentUsd: this.subscriptionEquivalentUsd,
       unpricedEvents: this.unpricedEvents,
+      recoveredAtStart: { ...this.recovered },
       ...(this.pricing ? { pricing: this.pricing.stats() } : {}),
     };
   }
 
   /**
-   * Clear today's spend (control-endpoint reset). Spend history is never
-   * deleted (PRD v2.3 s9.4: administrative adjustments are separate ledger
-   * events): for each hourly window of today an offsetting row
+   * Clear today's booked spend (control-endpoint reset). Spend history is
+   * never deleted (PRD v2.3 s9.4: administrative adjustments are separate
+   * ledger events): for each hourly window of today an offsetting row
    * (`model = RESET_ADJUSTMENT_MODEL`, negative amount) brings that hour, and
-   * therefore the day, back to zero.
+   * therefore the day, back to zero. Open liability is untouched: those
+   * requests are still in flight or uncertain.
    */
   reset(): void {
+    this.ensureWindows();
     const totals = this.db
       .prepare(
         `SELECT hourly_window, SUM(amount) AS total FROM spend_log

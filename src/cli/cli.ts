@@ -50,6 +50,10 @@ import {
   type ReplayRecord,
 } from '../routing/index.js';
 import { existsSync, readFileSync } from 'node:fs';
+import { userInfo } from 'node:os';
+import { SqliteLedgerStore } from '../ops/budget/ledger.js';
+import { dailyWindow, hourlyWindow } from '../ops/budget/index.js';
+import { openDb } from '../ops/sqlite.js';
 
 /** Commands available on the new CLI surface. */
 export const COMMANDS = [
@@ -60,6 +64,7 @@ export const COMMANDS = [
   'policy',
   'alerts',
   'cache',
+  'budget',
   'mesh',
   'service',
   'migrate-from-relayplane',
@@ -183,6 +188,7 @@ function helpText(): string {
     '  policy replay             Simulate a policy over the routing log',
     '  alerts recent|counts      Show recent alerts or counts by type',
     '  cache stats|clear         Show cache stats or clear the cache',
+    '  budget status|release     Show spend and open reservations, or release one',
     '  mesh status|on|off        Toggle the local mesh learning store',
     '  service template          Print a run-at-boot service definition',
     '  migrate-from-relayplane   Import an existing ~/.relayplane install',
@@ -440,6 +446,101 @@ function cmdCache(args: string[], io: CliIO, file: string): number {
   }
 }
 
+const BUDGET_USAGE =
+  'usage: aipp budget status | aipp budget release <attempt-id> --reason <text> [--actual <usd>]';
+
+/** The OS user for the audit row; never fails the command. */
+function cliActor(): string {
+  try {
+    return `cli:${userInfo().username}`;
+  } catch {
+    return 'cli';
+  }
+}
+
+/** A USD amount for display. */
+function usd(amount: number, digits = 4): string {
+  return `$${amount.toFixed(digits)}`;
+}
+
+/**
+ * `aipp budget status|release` (Task 36). Opens the local spend ledger
+ * directly and runs no startup recovery, so it is safe next to a running
+ * gateway. Release clears an uncertain reservation's liability and writes an
+ * audit row; it is the only way uncertain liability goes away.
+ */
+async function cmdBudget(args: string[], io: CliIO): Promise<number> {
+  const sub = args[0];
+  if (sub !== 'status' && sub !== 'release') {
+    io.err(BUDGET_USAGE);
+    return 2;
+  }
+  let reason: string | undefined;
+  let actual: number | undefined;
+  const id = sub === 'release' ? args[1] : undefined;
+  for (let i = sub === 'release' ? 2 : 1; i < args.length; i++) {
+    if (args[i] === '--reason') {
+      reason = args[++i];
+    } else if (args[i] === '--actual') {
+      actual = Number(args[++i]);
+    } else {
+      io.err(BUDGET_USAGE);
+      return 2;
+    }
+  }
+  if (
+    sub === 'release' &&
+    (!id || !reason || (actual !== undefined && !(actual >= 0)))
+  ) {
+    io.err(BUDGET_USAGE);
+    return 2;
+  }
+  try {
+    const db = openDb(dataFile('budget.db'));
+    try {
+      const ledger = new SqliteLedgerStore(db);
+      if (sub === 'release') {
+        const released = await ledger.manualRelease(
+          id as string,
+          {
+            reason: reason as string,
+            actor: cliActor(),
+            ...(actual !== undefined ? { actualUsd: actual } : {}),
+          },
+          Date.now(),
+        );
+        io.out(
+          `released ${released.id}: liability ${usd(released.liabilityUsd, 6)} cleared` +
+            (actual !== undefined ? `, ${usd(actual, 6)} booked` : ''),
+        );
+        return 0;
+      }
+      const now = Date.now();
+      const t = ledger.totals(dailyWindow(now), hourlyWindow(now));
+      const open = await ledger.listOpen();
+      io.out('Spend admission is best-effort, not a spend guarantee.');
+      io.out(
+        `today: booked ${usd(t.dailyCommitted)}  open liability ${usd(t.dailyLiability)}`,
+      );
+      io.out(
+        `this hour: booked ${usd(t.hourlyCommitted)}  open liability ${usd(t.hourlyLiability)}`,
+      );
+      io.out(`open reservations: ${open.length}`);
+      for (const r of open) {
+        io.out(
+          `  ${r.id}  ${r.state}  ${usd(r.liabilityUsd, 6)}  ${r.provider}/${r.model}  ${new Date(r.createdAt).toISOString()}`,
+        );
+      }
+      return 0;
+    } finally {
+      db.close();
+    }
+  } catch (err) {
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  }
+}
+
 /**
  * `aipp mesh status|on|off` -- toggle the LOCAL mesh learning store. The legacy
  * sync/contribute commands are gone with the remote-sync deletion; this command
@@ -560,6 +661,8 @@ export async function runCli(
       return cmdAlerts(args, io, file);
     case 'cache':
       return cmdCache(args, io, file);
+    case 'budget':
+      return cmdBudget(args, io);
     case 'mesh':
       return cmdMesh(args, io, file);
     case 'service':

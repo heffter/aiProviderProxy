@@ -14,14 +14,16 @@ import type { BudgetManager } from './budget.js';
 
 export class BudgetSink implements UsageEventSink {
   readonly name = 'budget';
+  /** Spend writes are never dropped (Task 36): a dropped event leaks liability. */
+  readonly lossless = true;
 
   constructor(private readonly manager: BudgetManager) {}
 
-  onAttemptFinal(event: CanonicalUsageEvent): void {
-    this.manager.recordEvent(event);
+  onAttemptFinal(event: CanonicalUsageEvent): Promise<void> {
+    return this.manager.recordEvent(event);
   }
 
-  onLogicalRequestFinal(event: CanonicalUsageEvent): void {
-    this.manager.recordEvent(event);
+  onLogicalRequestFinal(event: CanonicalUsageEvent): Promise<void> {
+    return this.manager.recordEvent(event);
   }
 }

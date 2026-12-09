@@ -107,6 +107,7 @@ import {
 } from '../providers/zai/index.js';
 import { ToolAuthorizer, decideToolEnforcement } from '../tools/index.js';
 import type { BudgetManager } from '../ops/budget/index.js';
+import { LedgerBusyError } from '../ops/budget/ledger.js';
 import {
   computeCacheKey,
   credentialFingerprint,
@@ -674,6 +675,13 @@ function buildResponsesEcho(request: {
   };
 }
 
+/** Why a hop was not admitted (Task 36). */
+interface HopRefusal {
+  kind: 'blocked' | 'busy' | 'cancelled';
+  outcome: 'budget_exceeded' | 'internal_error' | 'client_cancelled';
+  message: string;
+}
+
 /** One planned upstream attempt: a resolved provider/model plus its linkage. */
 interface RoutingHop {
   provider: string;
@@ -790,6 +798,67 @@ export class Gateway {
       account: accountLabel ?? 'default',
       credential,
     });
+  }
+
+  /**
+   * Soft spend admission for one hop (Task 36): reserve its estimated
+   * liability and commit the dispatch intent, immediately before sending.
+   * Returns undefined when the hop may be sent, else why not. A client that
+   * left while the ledger was consulted is not sent to: its reservation is
+   * released. Subscription hops are not API spend and are not admitted.
+   */
+  private async admitHop(
+    attempt: { attemptId: string },
+    logicalRequestId: string,
+    hop: { provider: string; model: string; body: unknown },
+    credentialClass: CredentialClass,
+    signal: AbortSignal | undefined,
+  ): Promise<HopRefusal | undefined> {
+    const budget = this.deps.budget;
+    if (!budget || credentialClass === 'subscription') {
+      return undefined;
+    }
+    try {
+      const result = await budget.admit({
+        attemptId: attempt.attemptId,
+        logicalRequestId,
+        provider: hop.provider,
+        model: hop.model,
+        liabilityUsd: budget.estimateLiability(
+          hop.provider,
+          hop.model,
+          hop.body,
+        ),
+        // Sent right after: the intent commits with the admission (one fsync).
+        dispatchNow: true,
+      });
+      if (!result.admitted) {
+        return {
+          kind: 'blocked',
+          outcome: 'budget_exceeded',
+          message: `Budget exceeded (${result.breachType} limit); request blocked.`,
+        };
+      }
+      if (signal?.aborted) {
+        // Admitted, but nothing will be sent: no liability is left behind.
+        await budget.release(attempt.attemptId);
+        return {
+          kind: 'cancelled',
+          outcome: 'client_cancelled',
+          message: 'Client disconnected before dispatch.',
+        };
+      }
+      return undefined;
+    } catch (err) {
+      if (err instanceof LedgerBusyError) {
+        return {
+          kind: 'busy',
+          outcome: 'internal_error',
+          message: 'Spend ledger busy; retry shortly.',
+        };
+      }
+      throw err;
+    }
   }
 
   /** The client-facing text for a refused hop (Task 34). */
@@ -1613,36 +1682,7 @@ export class Gateway {
       }
     }
 
-    // Budget gate: a breaching pre-request check with a `block` action rejects
-    // before any dispatch (budget_exceeded outcome). Other breach actions
-    // (warn/downgrade/alert) allow the request through; downgrade is handled by
-    // the budgetPercent seam above.
-    if (this.deps.budget) {
-      const budget = this.deps.budget.check();
-      if (!budget.allowed) {
-        const attempt = ctx.startAttempt({
-          provider: primaryHop.provider,
-          upstreamProtocol:
-            primaryHop.provider === 'anthropic' ? 'anthropic' : 'openai_chat',
-          routedModel: primaryHop.model,
-          nativeModel: primaryHop.model,
-          routing: this.hopRouting(route, primaryHop),
-        });
-        attempt.complete('policy_rejected');
-        ctx.complete('policy_rejected');
-        this.emit(ctx, attempt, {
-          notDispatched: true,
-          success: false,
-          outcome: 'budget_exceeded',
-        });
-        return errorResponse(
-          anthropicError(
-            'rate_limit_error',
-            `Budget exceeded (${budget.breachType} limit); request blocked.`,
-          ),
-        );
-      }
-    }
+    // Budget admission runs per hop, right before dispatch (Task 36).
 
     // Tool authorization runs once (pack policy is provider-agnostic) against a
     // primary attempt so a full denial is recorded and returned before dispatch.
@@ -1876,6 +1916,41 @@ export class Gateway {
             transforms: [protocolTransform('anthropic', upstreamProtocol)],
           };
       transforms = outbound.transforms;
+
+      // Task 36: soft admission, then the dispatch intent, right before send.
+      // Without a budget nothing is awaited, so dispatch timing is unchanged.
+      const refusal = this.deps.budget
+        ? await this.admitHop(
+            attempt,
+            ctx.logicalRequestId,
+            {
+              provider: hop.provider,
+              model: hop.model,
+              body: providerRequest.body,
+            },
+            hopAuth.credentialClass,
+            request.signal,
+          )
+        : undefined;
+      if (refusal) {
+        const terminal =
+          refusal.kind === 'cancelled' ? 'client_cancelled' : 'policy_rejected';
+        attempt.complete(terminal);
+        ctx.complete(terminal);
+        this.emit(ctx, attempt, {
+          notDispatched: true,
+          success: false,
+          outcome: refusal.outcome,
+        });
+        return errorResponse(
+          anthropicError(
+            refusal.kind === 'blocked'
+              ? 'rate_limit_error'
+              : 'overloaded_error',
+            refusal.message,
+          ),
+        );
+      }
 
       let transportResponse;
       try {
@@ -2449,6 +2524,47 @@ export class Gateway {
           transforms: [protocolTransform('openai_responses', 'openai_chat')],
         };
 
+    // Task 36: soft admission, then the dispatch intent, right before send.
+    // Without a budget nothing is awaited, so dispatch timing is unchanged.
+    const refusal = this.deps.budget
+      ? await this.admitHop(
+          attempt,
+          ctx.logicalRequestId,
+          {
+            provider: resolved.provider,
+            model: resolved.model,
+            body: providerRequest.body,
+          },
+          hopAuth.credentialClass,
+          request.signal,
+        )
+      : undefined;
+    if (refusal) {
+      const terminal =
+        refusal.kind === 'cancelled' ? 'client_cancelled' : 'policy_rejected';
+      attempt.complete(terminal);
+      ctx.complete(terminal);
+      this.emit(ctx, attempt, {
+        notDispatched: true,
+        success: false,
+        outcome: refusal.outcome,
+      });
+      return refusal.kind === 'blocked'
+        ? responsesErrorResponse(
+            429,
+            responsesError('rate_limit_error', refusal.message, {
+              code: 'budget_exceeded',
+            }),
+          )
+        : responsesErrorResponse(
+            503,
+            responsesError('server_error', refusal.message, {
+              code:
+                refusal.kind === 'busy' ? 'ledger_busy' : 'client_cancelled',
+            }),
+          );
+    }
+
     let transportResponse;
     try {
       transportResponse = await this.transport(
@@ -2825,6 +2941,47 @@ export class Gateway {
               ),
             ],
           };
+
+    // Task 36: soft admission, then the dispatch intent, right before send.
+    // Without a budget nothing is awaited, so dispatch timing is unchanged.
+    const refusal = this.deps.budget
+      ? await this.admitHop(
+          attempt,
+          ctx.logicalRequestId,
+          {
+            provider: resolved.provider,
+            model: resolved.model,
+            body: providerRequest.body,
+          },
+          hopAuth.credentialClass,
+          request.signal,
+        )
+      : undefined;
+    if (refusal) {
+      const terminal =
+        refusal.kind === 'cancelled' ? 'client_cancelled' : 'policy_rejected';
+      attempt.complete(terminal);
+      ctx.complete(terminal);
+      this.emit(ctx, attempt, {
+        notDispatched: true,
+        success: false,
+        outcome: refusal.outcome,
+      });
+      return refusal.kind === 'blocked'
+        ? chatErrorResponse(
+            429,
+            chatError('rate_limit_error', refusal.message, {
+              code: 'budget_exceeded',
+            }),
+          )
+        : chatErrorResponse(
+            503,
+            chatError('server_error', refusal.message, {
+              code:
+                refusal.kind === 'busy' ? 'ledger_busy' : 'client_cancelled',
+            }),
+          );
+    }
 
     let transportResponse;
     try {

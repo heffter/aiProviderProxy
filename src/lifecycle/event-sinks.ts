@@ -6,7 +6,8 @@
  * logical-request-final). Emission is non-blocking: events are enqueued per sink
  * and drained by an async worker, so a slow or throwing sink can never block or
  * fail the request path. Each sink has a bounded queue; when full, the oldest
- * event is dropped with a rate-limited local warning (non-durable semantics --
+ * event is dropped with a rate-limited local warning, except for a `lossless`
+ * sink (spend writes, Task 36), whose queue is never trimmed (non-durable semantics --
  * the durable Tokemetry outbox in AIPP-5 uses a synchronous-commit path
  * instead). Per-sink ordering is FIFO, so events for one logical request arrive
  * in order.
@@ -19,6 +20,11 @@ export interface UsageEventSink {
   name: string;
   /** Marks a sink whose dropped events represent real data loss (warned louder). */
   durable?: boolean;
+  /**
+   * Never drop this sink's events (Task 36: spend writes). Its queue is
+   * unbounded; a backlog past the queue limit is warned about instead.
+   */
+  lossless?: boolean;
   onSnapshot?(event: CanonicalUsageEvent): void | Promise<void>;
   onAttemptFinal?(event: CanonicalUsageEvent): void | Promise<void>;
   onLogicalRequestFinal?(event: CanonicalUsageEvent): void | Promise<void>;
@@ -136,7 +142,16 @@ export class EventSinkRegistry {
   }
 
   private enqueue(state: SinkState, job: () => void | Promise<void>): void {
-    if (state.queue.length >= this.queueLimit) {
+    if (state.sink.lossless) {
+      if (
+        state.queue.length > 0 &&
+        state.queue.length % this.queueLimit === 0
+      ) {
+        this.warn(
+          `sink "${state.sink.name}" backlog at ${state.queue.length} events (lossless: nothing dropped)`,
+        );
+      }
+    } else if (state.queue.length >= this.queueLimit) {
       state.queue.shift();
       state.dropped += 1;
       const level = state.sink.durable ? 'DATA LOSS' : 'dropped';

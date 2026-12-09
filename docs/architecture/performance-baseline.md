@@ -3,10 +3,12 @@
 Epic AIPP-13, subtask 13.1 (NFR-PERF-001..006). Numbers from the benchmark at
 `test/perf/benchmark.test.ts`, which measures the gateway's own overhead and the
 telemetry hot paths against a near-zero mock transport (so provider latency is
-excluded). The benchmark is not part of the coverage gate; run it explicitly:
+excluded). The benchmark is not part of the coverage gate; run it explicitly
+with the default config (the gates config does not include `test/perf`, so
+the command previously documented here found no test files):
 
 ```bash
-npx vitest run test/perf/benchmark.test.ts --config vitest.gates.config.ts
+npx vitest run test/perf/benchmark.test.ts --silent=false --reporter=verbose
 ```
 
 ## Results
@@ -54,3 +56,39 @@ Representative single run:
 
 Re-run this benchmark and update the table if the request path or the outbox
 schema changes materially.
+
+## Spend admission (Task 36)
+
+`test/perf/admission.test.ts` measures the per-hop cost of soft admission on a
+file database (WAL). Each admission is one `BEGIN IMMEDIATE` transaction that
+also commits the dispatch intent. better-sqlite3 runs it on the event loop, so
+the event-loop lag below is the real cost to other requests.
+
+```bash
+npx vitest run test/perf/admission.test.ts --silent=false --reporter=verbose
+AIPP_PERF_SYNC=normal npx vitest run test/perf/admission.test.ts --silent=false --reporter=verbose
+```
+
+Measured 2026-12-09 on the Windows development machine (Intel i7-1355U, Node
+22.21, NVMe). 500 sequential admissions after 50 warm-up admissions, then 20
+rounds of 32 parallel admissions.
+
+| `storage.sqlite.synchronous` | Admission p50 | p95          | p99        | Loop lag p99, 32 parallel | Admissions/sec |
+| ---------------------------- | ------------- | ------------ | ---------- | ------------------------- | -------------- |
+| `full` (default, durable)    | 3.5-3.7 ms    | 3.8-4.2 ms   | 4.8-7.7 ms | 132-202 ms                | ~250           |
+| `normal` (opt-in)            | 0.30 ms       | 0.48-0.55 ms | 3.2-3.3 ms | ~28 ms                    | ~1,650         |
+
+- The cost is the fsync. With intent and admission committed separately (the
+  first implementation) it was p95 10.0 ms and 307 ms lag. Merging them
+  halved it.
+- Reconciling the usage event is one more commit per hop. It runs in the
+  budget sink, after the response, so it does not delay the request, but it
+  does occupy the event loop.
+- **DF1 trigger.** At the durable default, a burst of 32 simultaneous hops
+  stalls the event loop for up to ~200 ms. A personal gateway rarely sees that
+  burst, but parallel subagents can come close. If it shows up in practice,
+  move the ledger to a worker thread (the `LedgerStore` interface is already
+  Promise-based for this) or opt into `normal`.
+- **Not measured yet:** the Jetson. These numbers come from the development
+  machine. The Jetson run needs the device and is left to the owner (see the
+  overnight notes).

@@ -21,6 +21,14 @@ Work that landed after the `v2.1.0` tag.
   provider.
 - The fixture recorder has a raw-byte mode that stores digests of inbound
   and outbound bodies to prove preservation.
+- Spend admission on every surface and every hop. Each dispatched hop holds a
+  durable reservation of its estimated cost, admitted in one `BEGIN
+  IMMEDIATE` transaction and settled from its usage event. Unknown usage
+  keeps its liability until it is released with
+  `aipp budget release <id> --reason ...`, which writes an audit row. Crash
+  recovery marks interrupted reservations uncertain. A locked ledger returns
+  an overload response. Spend events are never dropped. See `docs/budget.md`
+  (best-effort, not a spend guarantee).
 
 ### Fixed
 
@@ -157,6 +165,9 @@ Work that landed after the `v2.1.0` tag.
 
 ### Changed
 
+- `budget.onBreach` defaults to `block` (was `downgrade`, OD-6). Budgets were
+  only enforced on `/v1/messages` and the per-request ceiling never fired.
+  Responses and Chat Completions traffic is now budgeted too.
 - An upstream error on a native route is relayed with the provider's own
   status and body. For example, an Anthropic 500 is no longer turned into a
   gateway 529 `overloaded_error`. Translated routes keep the gateway

@@ -1,0 +1,130 @@
+/**
+ * `aipp budget status|release` (Task 36). Works on the local ledger file and
+ * runs no startup recovery, so it is safe next to a running gateway.
+ */
+
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runCli, type CliIO } from '../../src/cli/cli.js';
+import { SqliteLedgerStore } from '../../src/ops/budget/ledger.js';
+import { dailyWindow, hourlyWindow } from '../../src/ops/budget/index.js';
+import { openDb } from '../../src/ops/sqlite.js';
+
+function capture(): { io: CliIO; out: string[]; err: string[] } {
+  const out: string[] = [];
+  const err: string[] = [];
+  return { io: { out: (l) => out.push(l), err: (l) => err.push(l) }, out, err };
+}
+
+describe('aipp budget', () => {
+  let dir: string;
+  let savedHome: string | undefined;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'aipp-budgetcli-'));
+    savedHome = process.env.AIPP_HOME;
+    process.env.AIPP_HOME = dir;
+  });
+  afterEach(() => {
+    if (savedHome === undefined) delete process.env.AIPP_HOME;
+    else process.env.AIPP_HOME = savedHome;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** An uncertain reservation in this hour's window, as a crash leaves it. */
+  async function seedUncertain(id: string, liabilityUsd: number) {
+    const db = openDb(join(dir, 'budget.db'));
+    const ledger = new SqliteLedgerStore(db);
+    const now = Date.now();
+    await ledger.admit(
+      {
+        id,
+        logicalRequestId: 'l',
+        provider: 'anthropic',
+        model: 'claude-haiku-4-5',
+        liabilityUsd,
+        now,
+      },
+      {
+        dailyUsd: 100,
+        hourlyUsd: 100,
+        perRequestUsd: 10,
+        onBreach: 'block',
+        dailyKey: dailyWindow(now),
+        hourlyKey: hourlyWindow(now),
+      },
+    );
+    await ledger.markDispatched(id, now);
+    await ledger.reconcile(
+      id,
+      { actualUsd: undefined, usageKnown: false },
+      now,
+    );
+    db.close();
+  }
+
+  it('labels status best-effort and lists open reservations', async () => {
+    await seedUncertain('att-1', 0.25);
+    const { io, out } = capture();
+    expect(await runCli(['budget', 'status'], { io })).toBe(0);
+    const text = out.join('\n');
+    expect(text).toContain('best-effort, not a spend guarantee');
+    expect(text).toContain('open liability $0.2500');
+    expect(text).toMatch(
+      /att-1\s+uncertain\s+\$0\.250000\s+anthropic\/claude-haiku-4-5/,
+    );
+  });
+
+  it('releases an uncertain reservation with an audited reason', async () => {
+    await seedUncertain('att-2', 0.25);
+    const { io, out } = capture();
+    const code = await runCli(
+      [
+        'budget',
+        'release',
+        'att-2',
+        '--reason',
+        'billed $0.01',
+        '--actual',
+        '0.01',
+      ],
+      { io },
+    );
+    expect(code).toBe(0);
+    expect(out.join('\n')).toContain('released att-2');
+
+    const db = openDb(join(dir, 'budget.db'));
+    const ledger = new SqliteLedgerStore(db);
+    expect(await ledger.listOpen()).toHaveLength(0);
+    const audit = ledger.adjustments()[0];
+    expect(audit).toMatchObject({
+      reservationId: 'att-2',
+      reason: 'billed $0.01',
+    });
+    expect(audit.actor).toMatch(/^cli/);
+    db.close();
+  });
+
+  it('refuses a release without a reason or with a bad amount', async () => {
+    for (const args of [
+      ['budget', 'release', 'att-3'],
+      ['budget', 'release', 'att-3', '--reason', 'x', '--actual', '-1'],
+      ['budget', 'bogus'],
+    ]) {
+      const { io, err } = capture();
+      expect(await runCli(args, { io })).toBe(2);
+      expect(err.join('\n')).toContain('usage: aipp budget');
+    }
+  });
+
+  it('reports an error for an unknown reservation', async () => {
+    const { io, err } = capture();
+    const code = await runCli(['budget', 'release', 'nope', '--reason', 'x'], {
+      io,
+    });
+    expect(code).toBe(1);
+    expect(err.join('\n')).toContain('no reservation nope');
+  });
+});
