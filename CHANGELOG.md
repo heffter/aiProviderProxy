@@ -23,12 +23,25 @@ Work that landed after the `v2.1.0` tag.
   and outbound bodies to prove preservation.
 - Spend admission on every surface and every hop. Each dispatched hop holds a
   durable reservation of its estimated cost, admitted in one `BEGIN
-  IMMEDIATE` transaction and settled from its usage event. Unknown usage
+IMMEDIATE` transaction and settled from its usage event. Unknown usage
   keeps its liability until it is released with
   `aipp budget release <id> --reason ...`, which writes an audit row. Crash
   recovery marks interrupted reservations uncertain. A locked ledger returns
   an overload response. Spend events are never dropped. See `docs/budget.md`
   (best-effort, not a spend guarantee).
+- Session binding. In `complexity`, `auto` and `cascade` modes a session
+  (`x-aipp-session-id` or `x-claude-code-session-id`) keeps the model its
+  first turn was routed to. Every session sticks to the account that served
+  it. Hard policies still win. `routing.session.breakOnCompaction` defaults
+  to `false`. See `docs/sessions.md`.
+- Continuation-state guard. Signed thinking and encrypted reasoning are never
+  dropped or replayed on another provider or account. Such hops are refused
+  (the default), or the state is dropped and declared in `x-aipp-transform`
+  (`routing.continuation.onBoundState: transform`). A dropped `cache_control`
+  is always declared.
+- `/v1/responses` and `/v1/chat/completions` use the retry, rotation and
+  fallback hop loop of `/v1/messages`, with a distinct attempt id and budget
+  admission per hop.
 
 ### Fixed
 
@@ -165,6 +178,10 @@ Work that landed after the `v2.1.0` tag.
 
 ### Changed
 
+- A cross-provider fallback no longer silently drops signed thinking. A
+  conversation carrying it stays on Anthropic and returns the provider's error
+  instead of falling back. Set `routing.continuation.onBoundState` to
+  `transform` for the old behaviour, now declared.
 - `budget.onBreach` defaults to `block` (was `downgrade`, OD-6). Budgets were
   only enforced on `/v1/messages` and the per-request ceiling never fired.
   Responses and Chat Completions traffic is now budgeted too.

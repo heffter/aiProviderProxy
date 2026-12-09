@@ -102,6 +102,11 @@ combinations may be used at all; see [docs/eligibility.md](docs/eligibility.md).
 Budgets and cost alerts price requests from a local snapshot of Tokemetry's
 rate cards; see [docs/budget.md](docs/budget.md).
 
+In the model-switching routing modes a session keeps its first model, and
+provider-bound conversation state (signed thinking, encrypted reasoning) is
+never replayed on another provider or account; see
+[docs/sessions.md](docs/sessions.md).
+
 Each `providers.<id>` entry accepts:
 
 - `credential`: where the API key comes from, as `{ "type": "env", "name":

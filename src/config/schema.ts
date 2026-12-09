@@ -202,6 +202,31 @@ export const routingSchema = z
      * the configured key, the client's own key on its native primary route and
      * an Anthropic subscription; entries here override them.
      */
+    /**
+     * Session binding (Task 38). In complexity/auto/cascade modes a session
+     * keeps the model its first turn was routed to. Sessions are identified
+     * by `x-aipp-session-id` or `x-claude-code-session-id`.
+     */
+    session: z
+      .object({
+        ttlMinutes: z.number().positive().default(120),
+        maxSessions: z.number().int().positive().default(2000),
+        /** Re-route a pinned session after a context compaction. */
+        breakOnCompaction: z.boolean().default(false),
+      })
+      .strict()
+      .default({}),
+    /**
+     * Provider-bound conversation state (Task 38): signed thinking and
+     * encrypted reasoning are refused on a hop that would drop or replay
+     * them elsewhere (`reject`), or dropped with a declared transform.
+     */
+    continuation: z
+      .object({
+        onBoundState: z.enum(['reject', 'transform']).default('reject'),
+      })
+      .strict()
+      .default({}),
     eligibility: z
       .array(
         z

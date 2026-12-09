@@ -60,6 +60,24 @@ import {
   type RoutingPolicy,
 } from '../routing/index.js';
 import {
+  checkContinuation,
+  continuationMessage,
+  detectBoundState,
+  stripBoundState,
+  type BoundStateKind,
+  type ContinuationDecision,
+  type ContinuationOrigin,
+  type ContinuationPolicy,
+  type ContinuationSurface,
+} from '../routing/continuation.js';
+import {
+  PINNING_MODES,
+  SessionBindingStore,
+  policyVersion,
+  sessionKey,
+  type SessionBinding,
+} from '../routing/session.js';
+import {
   anthropicError,
   anthropicToOpenAIRequest,
   encodeAnthropicStream,
@@ -695,6 +713,32 @@ interface RoutingHop {
   retryCount?: number;
 }
 
+/** One request's session context (Task 38). */
+interface RequestSession {
+  /** The binding key; absent when the client sent no session id. */
+  key?: string;
+  binding?: SessionBinding;
+  /** Where the session's last turn was served: the bound state's origin. */
+  origin?: ContinuationOrigin;
+  surface: ContinuationSurface;
+  messageCount: number;
+  /** Whether this request may take or follow a pin. */
+  canPin: boolean;
+  /** Whether a pin routed this request. */
+  pinned: boolean;
+  /** The model routing chose, which a first turn pins. */
+  planned: { provider: string; model: string };
+  routeReason: string;
+}
+
+/** One request's provider-bound state (Task 38). */
+interface ContinuationGuard {
+  surface: ContinuationSurface;
+  kinds: BoundStateKind[];
+  origin?: ContinuationOrigin;
+  policy: ContinuationPolicy;
+}
+
 function categoryToTerminalState(category: ErrorCategory): TerminalState {
   switch (category) {
     case 'provider_timeout':
@@ -719,6 +763,9 @@ export class Gateway {
   private readonly cooldown: CooldownManager;
   private readonly routingPolicy: RoutingPolicy | null;
   private readonly estimateLimiter: EstimateRateLimiter;
+  /** Session pins and last-served hops (Task 38). */
+  private readonly sessions: SessionBindingStore;
+  private cachedPolicyVersion?: string;
   /** The gateway access token, resolved once from inline or a credentialRef. */
   private readonly accessToken: string | undefined;
   private server?: Server;
@@ -750,7 +797,225 @@ export class Gateway {
           ? loadPolicyFile()
           : null;
     this.estimateLimiter = new EstimateRateLimiter({ now: deps.now });
+    const sessionCfg = deps.config.routing.session;
+    this.sessions = new SessionBindingStore({
+      ttlMs: (sessionCfg?.ttlMinutes ?? 120) * 60_000,
+      maxEntries: sessionCfg?.maxSessions ?? 2000,
+      now: deps.now,
+    });
     this.accessToken = resolveSecret(deps.config.server.accessToken);
+  }
+
+  /** The session id a client sent, if any (Task 38). */
+  private static sessionIdOf(
+    headers: Record<string, string>,
+  ): string | undefined {
+    return (
+      header(headers, 'x-aipp-session-id') ??
+      header(headers, 'x-claude-code-session-id')
+    );
+  }
+
+  /** Routing configuration a session pin is valid under. */
+  private policyVersion(): string {
+    this.cachedPolicyVersion ??= policyVersion(
+      this.deps.config.routing,
+      this.deps.config.models.overrides,
+      this.routingPolicy,
+    );
+    return this.cachedPolicyVersion;
+  }
+
+  /**
+   * Look up the request's session binding (Task 38) and, in a pinning mode,
+   * route the request to the session's pinned model. Hard policies win: a
+   * matched routing-policy rule is never overridden by a pin, a pin to a
+   * disabled provider is ignored, and eligibility is still checked per hop.
+   * A pin taken under other routing configuration, or (with
+   * breakOnCompaction) before a compaction, is discarded.
+   */
+  private applySession(
+    route: RoutingDecision,
+    headers: Record<string, string>,
+    surface: ContinuationSurface,
+    requestedModel: string,
+    messageCount: number,
+    pinnable: boolean,
+  ): RequestSession {
+    const sessionId = Gateway.sessionIdOf(headers);
+    const canPin =
+      pinnable &&
+      PINNING_MODES.has(this.deps.config.routing.mode) &&
+      !route.policy.startsWith('policy:');
+    const base: RequestSession = {
+      surface,
+      messageCount,
+      canPin,
+      planned: { provider: route.primary.provider, model: route.primary.model },
+      routeReason: route.reason,
+      pinned: false,
+    };
+    if (!sessionId) {
+      return base;
+    }
+    const key = sessionKey(sessionId, surface, requestedModel);
+    let binding = this.sessions.get(key);
+    const breakOnCompaction =
+      this.deps.config.routing.session?.breakOnCompaction ?? false;
+    if (
+      binding &&
+      (binding.policyVersion !== this.policyVersion() ||
+        (breakOnCompaction && messageCount < binding.messageCount))
+    ) {
+      this.sessions.delete(key);
+      binding = undefined;
+    }
+    const session: RequestSession = {
+      ...base,
+      key,
+      binding,
+      origin: binding?.lastServed,
+    };
+    const pin = binding?.pin;
+    const disabled = this.deps.registry.disabledIds?.();
+    if (pin && canPin && !disabled?.has(pin.provider)) {
+      session.pinned = true;
+      if (
+        route.primary.provider !== pin.provider ||
+        route.primary.model !== pin.model
+      ) {
+        route.fallbacks = route.fallbacks.filter(
+          (f) => f.provider !== pin.provider || f.model !== pin.model,
+        );
+        route.primary = {
+          ...route.primary,
+          provider: pin.provider,
+          model: pin.model,
+          routedModel: pin.model,
+        };
+      }
+      route.reason = `session pinned to ${pin.provider}/${pin.model} (${pin.reason})`;
+    }
+    return session;
+  }
+
+  /**
+   * Remember where a session's turn was served (Task 38). The first served
+   * turn in a pinning mode also takes the pin: the model routing chose for
+   * it, not a reliability fallback that happened to serve it.
+   */
+  private recordServed(session: RequestSession, hop: RoutingHop): void {
+    if (!session.key) {
+      return;
+    }
+    const now = this.sessions.timestamp();
+    const existing = session.binding;
+    const pin =
+      existing?.pin ??
+      (session.canPin
+        ? { ...session.planned, reason: session.routeReason }
+        : undefined);
+    this.sessions.set(session.key, {
+      ...(pin ? { pin } : {}),
+      lastServed: {
+        provider: hop.provider,
+        ...(hop.accountLabel ? { account: hop.accountLabel } : {}),
+      },
+      surface: session.surface,
+      policyVersion: this.policyVersion(),
+      messageCount: session.messageCount,
+      createdAt: existing?.createdAt ?? now,
+      lastUsedAt: now,
+    });
+  }
+
+  /** The request's provider-bound state and how the guard treats it. */
+  private continuationFor(
+    surface: ContinuationSurface,
+    body: unknown,
+    origin: ContinuationOrigin | undefined,
+  ): ContinuationGuard {
+    return {
+      surface,
+      kinds: detectBoundState(surface, body),
+      origin,
+      policy: this.deps.config.routing.continuation?.onBoundState ?? 'reject',
+    };
+  }
+
+  /** The guard's verdict for one hop (Task 38). */
+  private continuationCheck(
+    guard: ContinuationGuard,
+    hop: RoutingHop,
+    native: boolean,
+  ): ContinuationDecision {
+    if (guard.kinds.length === 0) {
+      return { action: 'allow', transforms: [], strip: [] };
+    }
+    return checkContinuation(
+      guard.kinds,
+      { provider: hop.provider, account: hop.accountLabel, native },
+      guard.origin,
+      guard.policy,
+    );
+  }
+
+  /** Whether `provider`'s adapter speaks `protocol` natively. */
+  private speaks(provider: string, protocol: string): boolean {
+    try {
+      return (
+        this.deps.registry.get(provider).upstreamProtocols as readonly string[]
+      ).includes(protocol);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Drop the hops that cannot carry the request's bound state before any is
+   * dispatched, so a failure can never fall back onto one (Task 38). A
+   * removed primary hands over to the next admissible hop as a fallback.
+   */
+  private admissibleQueue(
+    guard: ContinuationGuard,
+    hops: RoutingHop[],
+    native: (provider: string) => boolean,
+    exclusions: string[],
+  ): RoutingHop[] {
+    const kept: RoutingHop[] = [];
+    for (const hop of hops) {
+      const decision = this.continuationCheck(guard, hop, native(hop.provider));
+      if (decision.action === 'reject') {
+        exclusions.push(decision.reason);
+      } else {
+        kept.push(hop);
+      }
+    }
+    if (kept.length > 0 && kept[0] !== hops[0]) {
+      kept[0] = {
+        ...kept[0],
+        fallbackFrom: kept[0].fallbackFrom ?? hops[0].model,
+        fallbackTrigger: kept[0].fallbackTrigger ?? 'eligibility',
+      };
+    }
+    return kept;
+  }
+
+  /**
+   * Keep a session on the account that served its last turn, so its bound
+   * state stays valid and the provider's prompt cache stays warm.
+   */
+  private stickyAccount(
+    hop: RoutingHop,
+    origin: ContinuationOrigin | undefined,
+  ): void {
+    if (
+      origin?.account &&
+      origin.provider === hop.provider &&
+      this.accountsFor(hop.provider).includes(origin.account)
+    ) {
+      hop.accountLabel = origin.account;
+    }
   }
 
   /**
@@ -1408,6 +1673,7 @@ export class Gateway {
     queue: RoutingHop[],
     hop: RoutingHop,
     accountCursor: Map<string, number>,
+    admissible?: (hop: RoutingHop) => boolean,
   ): Promise<boolean> {
     const retryCount = hop.retryCount ?? 0;
     const policy = this.retryPolicy();
@@ -1433,6 +1699,7 @@ export class Gateway {
       queue,
       hop,
       accountCursor,
+      admissible,
     );
   }
 
@@ -1465,21 +1732,31 @@ export class Gateway {
     queue: RoutingHop[],
     hop: RoutingHop,
     accountCursor: Map<string, number>,
+    admissible: (hop: RoutingHop) => boolean = () => true,
   ): boolean {
     const accounts = this.accountsFor(hop.provider);
-    const used = accountCursor.get(hop.provider) ?? 0;
-    if (used + 1 >= accounts.length) {
-      return false;
+    // Rotation starts after the hop's own account, which a session may have
+    // made sticky (Task 38), and wraps until every account was tried once.
+    let index = Math.max(0, accounts.indexOf(hop.accountLabel ?? ''));
+    let used = accountCursor.get(hop.provider) ?? 0;
+    while (used + 1 < accounts.length) {
+      used += 1;
+      index = (index + 1) % accounts.length;
+      accountCursor.set(hop.provider, used);
+      const next: RoutingHop = {
+        provider: hop.provider,
+        model: hop.model,
+        accountLabel: accounts[index],
+        fallbackFrom: hop.model,
+        fallbackTrigger: 'rotation',
+      };
+      // An account that cannot carry the bound state is never rotated onto.
+      if (admissible(next)) {
+        queue.unshift(next);
+        return true;
+      }
     }
-    accountCursor.set(hop.provider, used + 1);
-    queue.unshift({
-      provider: hop.provider,
-      model: hop.model,
-      accountLabel: accounts[used + 1],
-      fallbackFrom: hop.model,
-      fallbackTrigger: 'rotation',
-    });
-    return true;
+    return false;
   }
 
   /**
@@ -1492,6 +1769,7 @@ export class Gateway {
     queue: RoutingHop[],
     hop: RoutingHop,
     accountCursor: Map<string, number>,
+    admissible?: (hop: RoutingHop) => boolean,
   ): boolean {
     // Client and validation faults are deterministic: never retry them.
     if (
@@ -1508,7 +1786,7 @@ export class Gateway {
     // Account rotation: on an auth failure, switch to the next account of the
     // SAME provider/model before considering a cross-provider fallback.
     if (category === 'provider_auth_error') {
-      return this.queueNextAccount(queue, hop, accountCursor);
+      return this.queueNextAccount(queue, hop, accountCursor, admissible);
     }
     // Reliability fallback: on a transient upstream failure, advance to the next
     // queued candidate and stamp the linkage onto it.
@@ -1574,6 +1852,17 @@ export class Gateway {
         ),
       );
     }
+    // Task 38: a pinned session keeps its model; its last served hop is the
+    // origin of any provider-bound state the request carries.
+    const rawMessages = (parsed.request.raw as { messages?: unknown }).messages;
+    const session = this.applySession(
+      route,
+      request.headers,
+      'anthropic_messages',
+      parsed.request.model,
+      Array.isArray(rawMessages) ? rawMessages.length : 0,
+      !pinned,
+    );
     const resolved = route.primary;
 
     const ctx = new RequestContext(
@@ -1626,10 +1915,61 @@ export class Gateway {
     if (primaryAccounts.length > 0) {
       primaryHop.accountLabel = primaryAccounts[0];
     }
-    const queue: RoutingHop[] = [
-      primaryHop,
-      ...route.fallbacks.map((f) => ({ provider: f.provider, model: f.model })),
-    ];
+    this.stickyAccount(primaryHop, session.origin);
+    // Hops skipped by eligibility (Task 34) or the continuation guard
+    // (Task 38), carried on every later attempt.
+    const exclusions: string[] = [];
+    const guard = this.continuationFor(
+      'anthropic_messages',
+      parsed.request.raw,
+      session.origin,
+    );
+    const admissible = (h: RoutingHop): boolean => {
+      const d = this.continuationCheck(guard, h, h.provider === 'anthropic');
+      if (d.action === 'reject') {
+        exclusions.push(d.reason);
+      }
+      return d.action === 'allow';
+    };
+    // Hops that cannot carry the request's bound state never enter the queue,
+    // so no failure can fall back onto one.
+    const queue = this.admissibleQueue(
+      guard,
+      [
+        primaryHop,
+        ...route.fallbacks.map((f) => ({
+          provider: f.provider,
+          model: f.model,
+        })),
+      ],
+      (provider) => provider === 'anthropic',
+      exclusions,
+    );
+    if (queue.length === 0) {
+      const attempt = ctx.startAttempt({
+        provider: primaryHop.provider,
+        upstreamProtocol: 'unknown',
+        routedModel: primaryHop.model,
+        nativeModel: primaryHop.model,
+        routing: {
+          ...this.hopRouting(route, primaryHop),
+          eligibilityExclusions: [...exclusions],
+        },
+      });
+      attempt.complete('policy_rejected');
+      ctx.complete('policy_rejected');
+      this.emit(ctx, attempt, {
+        notDispatched: true,
+        success: false,
+        outcome: 'policy_rejected',
+      });
+      return errorResponse(
+        anthropicError(
+          'invalid_request_error',
+          continuationMessage(exclusions),
+        ),
+      );
+    }
 
     // Response cache: on a deterministic request, replay an exact-match hit
     // without dispatching upstream. A hit consumed no provider tokens, so its
@@ -1731,8 +2071,6 @@ export class Gateway {
     // emits the logical-request event.
     const accountCursor = new Map<string, number>();
     let firstHop = true;
-    // Hops skipped by eligibility (Task 34), carried on every later attempt.
-    const exclusions: string[] = [];
     // What the dispatched hop changed in the request (Task 35).
     let transforms: string[] = [];
     while (queue.length > 0) {
@@ -1766,7 +2104,7 @@ export class Gateway {
         // A skipped account moves on to the provider's next account first,
         // as an auth failure would.
         if (hop.accountLabel !== undefined) {
-          this.queueNextAccount(queue, hop, accountCursor);
+          this.queueNextAccount(queue, hop, accountCursor, admissible);
         }
         if (queue.length > 0) {
           queue[0] = {
@@ -1858,6 +2196,11 @@ export class Gateway {
 
       const verbatim = hop.provider === 'anthropic';
       const upstreamProtocol = verbatim ? 'anthropic' : 'openai_chat';
+      // Task 38: what this hop must drop of the bound state, and declare.
+      const continuation = this.continuationCheck(guard, hop, verbatim);
+      const strip = continuation.action === 'allow' ? continuation.strip : [];
+      const declared =
+        continuation.action === 'allow' ? continuation.transforms : [];
       const attempt = ctx.startAttempt({
         provider: hop.provider,
         upstreamProtocol,
@@ -1870,7 +2213,11 @@ export class Gateway {
         ? {
             model: hop.model,
             stream: parsed.request.stream,
-            body: { ...parsed.request.raw, model: hop.model },
+            body: stripBoundState(
+              'anthropic_messages',
+              { ...parsed.request.raw, model: hop.model },
+              strip,
+            ),
             headers: hopAuth.headers,
             upstreamProtocol: 'anthropic',
           }
@@ -1909,13 +2256,14 @@ export class Gateway {
         ? nativeBody(request.body, serialized.body ?? '', {
             model: hop.fallbackTrigger ?? 'alias',
             ...(toolsDeniedHeader ? { tools: 'policy' } : {}),
+            ...(strip.length > 0 ? { messages: 'continuation' } : {}),
           })
         : {
             body: serialized.body ?? '',
             preserved: false,
             transforms: [protocolTransform('anthropic', upstreamProtocol)],
           };
-      transforms = outbound.transforms;
+      transforms = [...outbound.transforms, ...declared];
 
       // Task 36: soft admission, then the dispatch intent, right before send.
       // Without a budget nothing is awaited, so dispatch timing is unchanged.
@@ -1978,6 +2326,7 @@ export class Gateway {
             queue,
             hop,
             accountCursor,
+            admissible,
           ))
         ) {
           this.emitAttempt(ctx, attempt, { success: false, outcome: category });
@@ -2018,6 +2367,7 @@ export class Gateway {
             queue,
             hop,
             accountCursor,
+            admissible,
           ))
         ) {
           this.emitAttempt(ctx, attempt, {
@@ -2051,6 +2401,7 @@ export class Gateway {
 
       // Success: this hop wins the request.
       attempt.complete('success', transportResponse.status);
+      this.recordServed(session, hop);
       ctx.complete('success');
       this.cooldown.recordSuccess(hop.provider);
       // A streamed response has no body here; its content is reconstructed from
@@ -2351,8 +2702,17 @@ export class Gateway {
         ),
       );
     }
-    const resolved = route.primary;
-    const routing = { policy: route.policy, reason: route.reason };
+    // Task 38: a pinned session keeps its model; its last served hop is the
+    // origin of any provider-bound state the request carries.
+    const inputItems = (parsed.request.raw as { input?: unknown }).input;
+    const session = this.applySession(
+      route,
+      request.headers,
+      'openai_responses',
+      parsed.request.model,
+      Array.isArray(inputItems) ? inputItems.length : 1,
+      true,
+    );
 
     const sessionId = header(request.headers, 'x-claude-code-session-id');
     const ctx = new RequestContext(
@@ -2364,74 +2724,7 @@ export class Gateway {
       },
       { clock: this.deps.clock, genId: this.deps.genId },
     );
-
-    let adapter: ProviderAdapter;
-    try {
-      adapter = this.deps.registry.get(resolved.provider);
-    } catch (err) {
-      if (err instanceof ProviderRegistryError) {
-        const attempt = ctx.startAttempt({
-          provider: resolved.provider,
-          upstreamProtocol: 'unknown',
-          routedModel: resolved.model,
-          nativeModel: resolved.model,
-          routing,
-        });
-        attempt.complete('internal_error');
-        ctx.complete('internal_error');
-        this.emit(ctx, attempt, {
-          notDispatched: true,
-          success: false,
-          outcome: 'capability_unsupported',
-        });
-        return responsesErrorResponse(
-          404,
-          responsesError('not_found_error', err.message),
-        );
-      }
-      throw err;
-    }
-
-    // A provider that speaks the Responses protocol natively is forwarded
-    // verbatim; otherwise translate to Chat Completions.
-    const native = adapter.upstreamProtocols.includes('openai_responses');
-    // Task 33: a single hop, native only when the upstream speaks Responses.
-    const hopAuth = this.hopHeaders(
-      request.headers,
-      classifyClientCredential(request.headers),
-      { provider: resolved.provider, native, primary: true },
-    );
-    const attempt = ctx.startAttempt({
-      provider: resolved.provider,
-      upstreamProtocol: native ? 'openai_responses' : 'openai_chat',
-      routedModel: resolved.model,
-      nativeModel: resolved.model,
-      routing: { ...routing, credentialClass: hopAuth.credentialClass },
-    });
-
-    // Eligibility (Task 34): a single hop, refused before dispatch.
-    const eligibility = this.hopEligibility(
-      resolved.provider,
-      undefined,
-      hopAuth.credentialClass,
-    );
-    if (!isDispatchable(eligibility)) {
-      attempt.complete('policy_rejected');
-      ctx.complete('policy_rejected');
-      this.emit(ctx, attempt, {
-        notDispatched: true,
-        success: false,
-        outcome: 'policy_rejected',
-      });
-      return responsesErrorResponse(
-        403,
-        responsesError(
-          'permission_error',
-          Gateway.eligibilityMessage([eligibility.reason]),
-          { code: 'route_not_eligible' },
-        ),
-      );
-    }
+    const credentialKind = classifyClientCredential(request.headers);
 
     // Tool-router authorization on the requested function tools (FR-TOOLS-008).
     let toolsDeniedHeader: string | undefined;
@@ -2444,6 +2737,13 @@ export class Gateway {
         requestedTools,
       );
       if (decision.action === 'reject') {
+        const attempt = ctx.startAttempt({
+          provider: route.primary.provider,
+          upstreamProtocol: 'unknown',
+          routedModel: route.primary.model,
+          nativeModel: route.primary.model,
+          routing: { policy: route.policy, reason: route.reason },
+        });
         attempt.complete('policy_rejected');
         ctx.complete('policy_rejected');
         this.emit(ctx, attempt, {
@@ -2470,260 +2770,547 @@ export class Gateway {
       }
     }
 
-    // Hosted tools: pass through only to a direct OpenAI upstream that runs them
-    // and only when configured as allowed; otherwise a capability error.
-    const hosted = decideHostedTools(parsed.request.hostedTools, {
-      upstreamProvider: resolved.provider,
-      allowedHostedTools:
-        this.deps.config.protocols.openaiResponses.allowedHostedTools,
-    });
-    if (hosted.action === 'reject') {
-      attempt.complete('validation_error');
-      ctx.complete('validation_error');
-      this.emit(ctx, attempt, {
-        notDispatched: true,
-        success: false,
-        outcome: 'capability_unsupported',
-      });
-      return responsesErrorResponse(hosted.status, hosted.error);
+    // Ordered hop queue (Task 38): the primary, then the fallbacks, minus
+    // the hops that cannot carry the request's bound state or its hosted
+    // tools, so no failure can fall back onto one.
+    const primaryHop: RoutingHop = {
+      provider: route.primary.provider,
+      model: route.primary.model,
+    };
+    const primaryAccounts = this.accountsFor(primaryHop.provider);
+    if (primaryAccounts.length > 0) {
+      primaryHop.accountLabel = primaryAccounts[0];
     }
-
-    const providerRequest: CanonicalProviderRequest = native
-      ? {
-          model: resolved.model,
-          stream: parsed.request.stream,
-          body: { ...parsed.request.raw, model: resolved.model },
-          headers: hopAuth.headers,
-          upstreamProtocol: 'openai_responses',
-        }
-      : {
-          model: resolved.model,
-          stream: parsed.request.stream,
-          body: withStreamUsage(
-            responsesToChatBody(parsed.request, resolved.model, {
-              provider: resolved.provider,
-              reasoningCapable: adapter.capabilities.reasoning,
-              toolsCapable: adapter.capabilities.tools,
-            }) as unknown as Record<string, unknown>,
-            parsed.request.stream,
-          ),
-          headers: hopAuth.headers,
-          upstreamProtocol: 'openai_chat',
-        };
-
-    // Task 35: byte-preserving when the native body is unchanged.
-    const serialized = adapter.serializeRequest(providerRequest);
-    const outbound: NativeBody = native
-      ? nativeBody(request.body, serialized.body ?? '', {
-          model: 'alias',
-          ...(toolsDeniedHeader ? { tools: 'policy' } : {}),
-        })
-      : {
-          body: serialized.body ?? '',
-          preserved: false,
-          transforms: [protocolTransform('openai_responses', 'openai_chat')],
-        };
-
-    // Task 36: soft admission, then the dispatch intent, right before send.
-    // Without a budget nothing is awaited, so dispatch timing is unchanged.
-    const refusal = this.deps.budget
-      ? await this.admitHop(
-          attempt,
-          ctx.logicalRequestId,
-          {
-            provider: resolved.provider,
-            model: resolved.model,
-            body: providerRequest.body,
-          },
-          hopAuth.credentialClass,
-          request.signal,
-        )
-      : undefined;
-    if (refusal) {
-      const terminal =
-        refusal.kind === 'cancelled' ? 'client_cancelled' : 'policy_rejected';
-      attempt.complete(terminal);
-      ctx.complete(terminal);
-      this.emit(ctx, attempt, {
-        notDispatched: true,
-        success: false,
-        outcome: refusal.outcome,
-      });
-      return refusal.kind === 'blocked'
-        ? responsesErrorResponse(
-            429,
-            responsesError('rate_limit_error', refusal.message, {
-              code: 'budget_exceeded',
-            }),
-          )
-        : responsesErrorResponse(
-            503,
-            responsesError('server_error', refusal.message, {
-              code:
-                refusal.kind === 'busy' ? 'ledger_busy' : 'client_cancelled',
-            }),
-          );
-    }
-
-    let transportResponse;
-    try {
-      transportResponse = await this.transport(
-        { ...serialized, body: outbound.body },
-        // Both upstream protocols stream: a native one passes through, a chat
-        // one is translated chunk by chunk (subtask 17.4).
-        { signal: request.signal, stream: parsed.request.stream },
-      );
-    } catch (cause) {
-      const category: ErrorCategory = request.signal?.aborted
-        ? 'client_cancelled'
-        : adapter.classifyError({ cause });
-      attempt.complete(categoryToTerminalState(category));
-      ctx.complete(categoryToTerminalState(category));
-      this.emit(ctx, attempt, { success: false, outcome: category });
-      const mapped = categoryToResponsesError(category);
-      return responsesErrorResponse(
-        mapped.status,
-        responsesError(mapped.type, 'Upstream request failed'),
-      );
-    }
-
-    const parsedResponse = adapter.parseResponse(transportResponse);
-
-    if (transportResponse.status < 200 || transportResponse.status >= 300) {
-      const category = adapter.classifyError({
-        status: transportResponse.status,
-        body: parsedResponse.body,
-      });
-      attempt.complete(
-        categoryToTerminalState(category),
-        transportResponse.status,
-      );
-      ctx.complete(categoryToTerminalState(category));
-      this.emit(ctx, attempt, {
-        success: false,
-        outcome: category,
-        httpStatus: transportResponse.status,
-        providerRequestId: parsedResponse.providerRequestId,
-        usage: parsedResponse.usage,
-      });
-      // Task 35: a native route relays the provider's own error.
-      if (native) {
-        return relayUpstreamError(transportResponse, outbound.transforms);
+    this.stickyAccount(primaryHop, session.origin);
+    const exclusions: string[] = [];
+    const guard = this.continuationFor(
+      'openai_responses',
+      parsed.request.raw,
+      session.origin,
+    );
+    const nativeFor = (provider: string): boolean =>
+      this.speaks(provider, 'openai_responses');
+    const admissible = (h: RoutingHop): boolean => {
+      const d = this.continuationCheck(guard, h, nativeFor(h.provider));
+      if (d.action === 'reject') {
+        exclusions.push(d.reason);
       }
-      const mapped = categoryToResponsesError(category);
+      return d.action === 'allow';
+    };
+    const queue = this.admissibleQueue(
+      guard,
+      [
+        primaryHop,
+        ...route.fallbacks.map((f) => ({
+          provider: f.provider,
+          model: f.model,
+        })),
+      ],
+      nativeFor,
+      exclusions,
+    ).filter((h, i) => {
+      if (i === 0) {
+        return true;
+      }
+      const hostedDecision = decideHostedTools(parsed.request.hostedTools, {
+        upstreamProvider: h.provider,
+        allowedHostedTools:
+          this.deps.config.protocols.openaiResponses.allowedHostedTools,
+      });
+      if (hostedDecision.action === 'reject') {
+        exclusions.push(`hosted tools not available on ${h.provider}`);
+        return false;
+      }
+      return true;
+    });
+    if (queue.length === 0) {
+      const attempt = ctx.startAttempt({
+        provider: primaryHop.provider,
+        upstreamProtocol: 'unknown',
+        routedModel: primaryHop.model,
+        nativeModel: primaryHop.model,
+        routing: {
+          ...this.hopRouting(route, primaryHop),
+          eligibilityExclusions: [...exclusions],
+        },
+      });
+      attempt.complete('policy_rejected');
+      ctx.complete('policy_rejected');
+      this.emit(ctx, attempt, {
+        notDispatched: true,
+        success: false,
+        outcome: 'policy_rejected',
+      });
       return responsesErrorResponse(
-        mapped.status,
+        400,
         responsesError(
-          mapped.type,
-          `Upstream error ${transportResponse.status}`,
+          'invalid_request_error',
+          continuationMessage(exclusions),
+          { code: 'continuation_state_bound' },
         ),
       );
     }
 
-    attempt.complete('success', transportResponse.status);
-    ctx.complete('success');
-    // A streamed response has no body here; its content is reconstructed from
-    // the deltas and recorded when the stream ends (Task 21).
-    const captureResponse = (response: unknown): void => {
-      this.captureContent(ctx.logicalRequestId, providerRequest.body, response);
-    };
-    if (!transportResponse.stream) {
-      captureResponse(parsedResponse.body);
-    }
-    const emitSuccess = (
-      usage: ProviderUsage | undefined,
-      failure?: StreamFailure,
-    ): void => {
-      this.emit(ctx, attempt, {
-        success: !failure,
-        outcome: failure ? failure.outcome : 'success',
-        provenance: failure?.provenance,
-        httpStatus: transportResponse.status,
-        providerRequestId: parsedResponse.providerRequestId,
-        providerResponseId: parsedResponse.providerResponseId,
-        stopReason: parsedResponse.stopReason,
-        usage,
+    // Attempt loop, as on /v1/messages: every hop is a distinct attempt with
+    // its own eligibility check, continuation check and budget admission.
+    const accountCursor = new Map<string, number>();
+    let firstHop = true;
+    while (queue.length > 0) {
+      const resolved = queue.shift() as RoutingHop;
+      // A Responses upstream receives the client's body as sent.
+      const native = nativeFor(resolved.provider);
+      // Only the original hop may carry the client's credential (Task 33).
+      const hopAuth = this.hopHeaders(request.headers, credentialKind, {
+        provider: resolved.provider,
+        native,
+        primary: firstHop && !resolved.fallbackFrom,
       });
-    };
+      firstHop = false;
+      const routing = {
+        ...this.hopRouting(route, resolved),
+        credentialClass: hopAuth.credentialClass,
+        ...(exclusions.length > 0
+          ? { eligibilityExclusions: [...exclusions] }
+          : {}),
+      };
 
-    const outHeaders: Record<string, string> = {
-      ...(native ? relayedHeaders(transportResponse.headers) : {}),
-      'content-type': 'application/json',
-    };
-    if (parsedResponse.providerRequestId) {
-      outHeaders['request-id'] = parsedResponse.providerRequestId;
-    }
-    if (toolsDeniedHeader) {
-      outHeaders['x-aipp-tools-denied'] = toolsDeniedHeader;
-    }
-    applyTransformHeader(outHeaders, outbound.transforms);
+      // Eligibility (Task 34): a hard filter before every dispatch.
+      const eligibility = this.hopEligibility(
+        resolved.provider,
+        resolved.accountLabel,
+        hopAuth.credentialClass,
+      );
+      if (!isDispatchable(eligibility)) {
+        exclusions.push(eligibility.reason);
+        if (resolved.accountLabel !== undefined) {
+          this.queueNextAccount(queue, resolved, accountCursor, admissible);
+        }
+        if (queue.length > 0) {
+          queue[0] = {
+            ...queue[0],
+            fallbackFrom: queue[0].fallbackFrom ?? resolved.model,
+            fallbackTrigger: queue[0].fallbackTrigger ?? 'eligibility',
+          };
+          continue;
+        }
+        const attempt = ctx.startAttempt({
+          provider: resolved.provider,
+          upstreamProtocol: 'unknown',
+          routedModel: resolved.model,
+          nativeModel: resolved.model,
+          routing: { ...routing, eligibilityExclusions: [...exclusions] },
+        });
+        attempt.complete('policy_rejected');
+        ctx.complete('policy_rejected');
+        this.emit(ctx, attempt, {
+          notDispatched: true,
+          success: false,
+          outcome: 'policy_rejected',
+        });
+        return responsesErrorResponse(
+          403,
+          responsesError(
+            'permission_error',
+            Gateway.eligibilityMessage(exclusions),
+            { code: 'route_not_eligible' },
+          ),
+        );
+      }
 
-    // Native upstream: forward the Responses body verbatim (object or SSE). A
-    // streamed body is piped through chunk by chunk (Task 17).
-    if (native) {
+      // Cooldown: skip a cooling provider without an upstream call.
+      if (!this.cooldown.isAvailable(resolved.provider)) {
+        if (queue.length > 0) {
+          queue[0] = {
+            ...queue[0],
+            fallbackFrom: resolved.model,
+            fallbackTrigger: 'reliability',
+          };
+          continue;
+        }
+        const attempt = ctx.startAttempt({
+          provider: resolved.provider,
+          upstreamProtocol: 'unknown',
+          routedModel: resolved.model,
+          nativeModel: resolved.model,
+          routing,
+        });
+        attempt.complete('upstream_error');
+        ctx.complete('upstream_error');
+        this.emit(ctx, attempt, {
+          notDispatched: true,
+          success: false,
+          outcome: 'provider_overloaded',
+        });
+        const mapped = categoryToResponsesError('provider_overloaded');
+        return responsesErrorResponse(
+          mapped.status,
+          responsesError(
+            mapped.type,
+            `Provider ${resolved.provider} is cooling down after repeated failures`,
+          ),
+        );
+      }
+
+      let adapter: ProviderAdapter;
+      try {
+        adapter = this.deps.registry.get(resolved.provider);
+      } catch (err) {
+        if (err instanceof ProviderRegistryError) {
+          const attempt = ctx.startAttempt({
+            provider: resolved.provider,
+            upstreamProtocol: 'unknown',
+            routedModel: resolved.model,
+            nativeModel: resolved.model,
+            routing,
+          });
+          attempt.complete('internal_error');
+          ctx.complete('internal_error');
+          this.emit(ctx, attempt, {
+            notDispatched: true,
+            success: false,
+            outcome: 'capability_unsupported',
+          });
+          return responsesErrorResponse(
+            404,
+            responsesError('not_found_error', err.message),
+          );
+        }
+        throw err;
+      }
+
+      // Task 38: what this hop must drop of the bound state, and declare.
+      const continuation = this.continuationCheck(guard, resolved, native);
+      const strip = continuation.action === 'allow' ? continuation.strip : [];
+      const declared =
+        continuation.action === 'allow' ? continuation.transforms : [];
+      const attempt = ctx.startAttempt({
+        provider: resolved.provider,
+        upstreamProtocol: native ? 'openai_responses' : 'openai_chat',
+        routedModel: resolved.model,
+        nativeModel: resolved.model,
+        routing,
+      });
+
+      // Hosted tools: pass through only to a direct OpenAI upstream that runs them
+      // and only when configured as allowed; otherwise a capability error.
+      const hosted = decideHostedTools(parsed.request.hostedTools, {
+        upstreamProvider: resolved.provider,
+        allowedHostedTools:
+          this.deps.config.protocols.openaiResponses.allowedHostedTools,
+      });
+      if (hosted.action === 'reject') {
+        attempt.complete('validation_error');
+        ctx.complete('validation_error');
+        this.emit(ctx, attempt, {
+          notDispatched: true,
+          success: false,
+          outcome: 'capability_unsupported',
+        });
+        return responsesErrorResponse(hosted.status, hosted.error);
+      }
+
+      const providerRequest: CanonicalProviderRequest = native
+        ? {
+            model: resolved.model,
+            stream: parsed.request.stream,
+            body: stripBoundState(
+              'openai_responses',
+              { ...parsed.request.raw, model: resolved.model },
+              strip,
+            ),
+            headers: hopAuth.headers,
+            upstreamProtocol: 'openai_responses',
+          }
+        : {
+            model: resolved.model,
+            stream: parsed.request.stream,
+            body: withStreamUsage(
+              responsesToChatBody(parsed.request, resolved.model, {
+                provider: resolved.provider,
+                reasoningCapable: adapter.capabilities.reasoning,
+                toolsCapable: adapter.capabilities.tools,
+              }) as unknown as Record<string, unknown>,
+              parsed.request.stream,
+            ),
+            headers: hopAuth.headers,
+            upstreamProtocol: 'openai_chat',
+          };
+
+      // Task 35: byte-preserving when the native body is unchanged.
+      const serialized = adapter.serializeRequest(providerRequest);
+      const outbound: NativeBody = native
+        ? nativeBody(request.body, serialized.body ?? '', {
+            model: resolved.fallbackTrigger ?? 'alias',
+            ...(toolsDeniedHeader ? { tools: 'policy' } : {}),
+            ...(strip.length > 0 ? { input: 'continuation' } : {}),
+          })
+        : {
+            body: serialized.body ?? '',
+            preserved: false,
+            transforms: [protocolTransform('openai_responses', 'openai_chat')],
+          };
+
+      outbound.transforms.push(...declared);
+
+      // Task 36: soft admission, then the dispatch intent, right before send.
+      // Without a budget nothing is awaited, so dispatch timing is unchanged.
+      const refusal = this.deps.budget
+        ? await this.admitHop(
+            attempt,
+            ctx.logicalRequestId,
+            {
+              provider: resolved.provider,
+              model: resolved.model,
+              body: providerRequest.body,
+            },
+            hopAuth.credentialClass,
+            request.signal,
+          )
+        : undefined;
+      if (refusal) {
+        const terminal =
+          refusal.kind === 'cancelled' ? 'client_cancelled' : 'policy_rejected';
+        attempt.complete(terminal);
+        ctx.complete(terminal);
+        this.emit(ctx, attempt, {
+          notDispatched: true,
+          success: false,
+          outcome: refusal.outcome,
+        });
+        return refusal.kind === 'blocked'
+          ? responsesErrorResponse(
+              429,
+              responsesError('rate_limit_error', refusal.message, {
+                code: 'budget_exceeded',
+              }),
+            )
+          : responsesErrorResponse(
+              503,
+              responsesError('server_error', refusal.message, {
+                code:
+                  refusal.kind === 'busy' ? 'ledger_busy' : 'client_cancelled',
+              }),
+            );
+      }
+
+      let transportResponse;
+      try {
+        transportResponse = await this.transport(
+          { ...serialized, body: outbound.body },
+          // Both upstream protocols stream: a native one passes through, a chat
+          // one is translated chunk by chunk (subtask 17.4).
+          { signal: request.signal, stream: parsed.request.stream },
+        );
+      } catch (cause) {
+        const category: ErrorCategory = request.signal?.aborted
+          ? 'client_cancelled'
+          : adapter.classifyError({ cause });
+        attempt.complete(categoryToTerminalState(category));
+        this.recordProviderFailure(resolved.provider, category, undefined);
+        if (
+          await this.advanceAfterFailure(
+            category,
+            undefined,
+            adapter,
+            queue,
+            resolved,
+            accountCursor,
+            admissible,
+          )
+        ) {
+          this.emitAttempt(ctx, attempt, { success: false, outcome: category });
+          continue;
+        }
+        ctx.complete(categoryToTerminalState(category));
+        this.emit(ctx, attempt, { success: false, outcome: category });
+        const mapped = categoryToResponsesError(category);
+        return responsesErrorResponse(
+          mapped.status,
+          responsesError(mapped.type, 'Upstream request failed'),
+        );
+      }
+
+      const parsedResponse = adapter.parseResponse(transportResponse);
+
+      if (transportResponse.status < 200 || transportResponse.status >= 300) {
+        const category = adapter.classifyError({
+          status: transportResponse.status,
+          body: parsedResponse.body,
+        });
+        attempt.complete(
+          categoryToTerminalState(category),
+          transportResponse.status,
+        );
+        this.recordProviderFailure(
+          resolved.provider,
+          category,
+          transportResponse.status,
+        );
+        if (
+          await this.advanceAfterFailure(
+            category,
+            transportResponse.status,
+            adapter,
+            queue,
+            resolved,
+            accountCursor,
+            admissible,
+          )
+        ) {
+          this.emitAttempt(ctx, attempt, {
+            success: false,
+            outcome: category,
+            httpStatus: transportResponse.status,
+            providerRequestId: parsedResponse.providerRequestId,
+            usage: parsedResponse.usage,
+          });
+          continue;
+        }
+        ctx.complete(categoryToTerminalState(category));
+        this.emit(ctx, attempt, {
+          success: false,
+          outcome: category,
+          httpStatus: transportResponse.status,
+          providerRequestId: parsedResponse.providerRequestId,
+          usage: parsedResponse.usage,
+        });
+        // Task 35: a native route relays the provider's own error.
+        if (native) {
+          return relayUpstreamError(transportResponse, outbound.transforms);
+        }
+        const mapped = categoryToResponsesError(category);
+        return responsesErrorResponse(
+          mapped.status,
+          responsesError(
+            mapped.type,
+            `Upstream error ${transportResponse.status}`,
+          ),
+        );
+      }
+
+      attempt.complete('success', transportResponse.status);
+      ctx.complete('success');
+      this.cooldown.recordSuccess(resolved.provider);
+      this.recordServed(session, resolved);
+      // A streamed response has no body here; its content is reconstructed from
+      // the deltas and recorded when the stream ends (Task 21).
+      const captureResponse = (response: unknown): void => {
+        this.captureContent(
+          ctx.logicalRequestId,
+          providerRequest.body,
+          response,
+        );
+      };
+      if (!transportResponse.stream) {
+        captureResponse(parsedResponse.body);
+      }
+      const emitSuccess = (
+        usage: ProviderUsage | undefined,
+        failure?: StreamFailure,
+      ): void => {
+        this.emit(ctx, attempt, {
+          success: !failure,
+          outcome: failure ? failure.outcome : 'success',
+          provenance: failure?.provenance,
+          httpStatus: transportResponse.status,
+          providerRequestId: parsedResponse.providerRequestId,
+          providerResponseId: parsedResponse.providerResponseId,
+          stopReason: parsedResponse.stopReason,
+          usage,
+        });
+      };
+
+      const outHeaders: Record<string, string> = {
+        ...(native ? relayedHeaders(transportResponse.headers) : {}),
+        'content-type': 'application/json',
+      };
+      if (parsedResponse.providerRequestId) {
+        outHeaders['request-id'] = parsedResponse.providerRequestId;
+      }
+      if (toolsDeniedHeader) {
+        outHeaders['x-aipp-tools-denied'] = toolsDeniedHeader;
+      }
+      applyTransformHeader(outHeaders, outbound.transforms);
+
+      // Native upstream: forward the Responses body verbatim (object or SSE). A
+      // streamed body is piped through chunk by chunk (Task 17).
+      if (native) {
+        if (transportResponse.stream) {
+          applySseHeaders(outHeaders);
+          return {
+            status: 200,
+            headers: outHeaders,
+            body: '',
+            stream: observeVerbatimStream(transportResponse.stream, {
+              adapter,
+              protocol: 'openai_responses',
+              onComplete: this.emitOnStreamEnd(emitSuccess, captureResponse),
+            }),
+          };
+        }
+        emitSuccess(parsedResponse.usage);
+        if (parsed.request.stream) {
+          applySseHeaders(outHeaders);
+        }
+        return {
+          status: 200,
+          headers: outHeaders,
+          body: transportResponse.body,
+        };
+      }
+
+      const echo = buildResponsesEcho(parsed.request);
+
+      // Chat upstream, streaming: decode the upstream chunks and re-encode them as
+      // Responses events as they arrive (subtask 17.4). Nothing is reconstructed,
+      // so output text reaches the client at the upstream's own pace.
       if (transportResponse.stream) {
         applySseHeaders(outHeaders);
         return {
           status: 200,
           headers: outHeaders,
           body: '',
-          stream: observeVerbatimStream(transportResponse.stream, {
-            adapter,
-            protocol: 'openai_responses',
-            onComplete: this.emitOnStreamEnd(emitSuccess, captureResponse),
-          }),
+          stream: chatToResponsesStream(
+            transportResponse.stream,
+            {
+              adapter,
+              model: resolved.model,
+              onComplete: this.emitOnStreamEnd(emitSuccess, captureResponse),
+            },
+            { genId: this.deps.genId, now: this.deps.now, echo },
+          ),
         };
       }
+
       emitSuccess(parsedResponse.usage);
+
+      // Chat upstream: reconstruct a canonical result, then render the object or
+      // synthesize the streaming transcript from it.
+      const result = chatResponseToCanonical(
+        parsedResponse.body,
+        resolved.model,
+      );
       if (parsed.request.stream) {
         applySseHeaders(outHeaders);
+        const sse = encodeResponsesStream(streamEventsForResult(result), {
+          genId: this.deps.genId,
+          now: this.deps.now,
+          echo,
+        });
+        return { status: 200, headers: outHeaders, body: sse };
       }
-      return { status: 200, headers: outHeaders, body: transportResponse.body };
-    }
-
-    const echo = buildResponsesEcho(parsed.request);
-
-    // Chat upstream, streaming: decode the upstream chunks and re-encode them as
-    // Responses events as they arrive (subtask 17.4). Nothing is reconstructed,
-    // so output text reaches the client at the upstream's own pace.
-    if (transportResponse.stream) {
-      applySseHeaders(outHeaders);
-      return {
-        status: 200,
-        headers: outHeaders,
-        body: '',
-        stream: chatToResponsesStream(
-          transportResponse.stream,
-          {
-            adapter,
-            model: resolved.model,
-            onComplete: this.emitOnStreamEnd(emitSuccess, captureResponse),
-          },
-          { genId: this.deps.genId, now: this.deps.now, echo },
-        ),
-      };
-    }
-
-    emitSuccess(parsedResponse.usage);
-
-    // Chat upstream: reconstruct a canonical result, then render the object or
-    // synthesize the streaming transcript from it.
-    const result = chatResponseToCanonical(parsedResponse.body, resolved.model);
-    if (parsed.request.stream) {
-      applySseHeaders(outHeaders);
-      const sse = encodeResponsesStream(streamEventsForResult(result), {
+      const obj = buildResponsesObject(result, {
         genId: this.deps.genId,
         now: this.deps.now,
         echo,
       });
-      return { status: 200, headers: outHeaders, body: sse };
+      return { status: 200, headers: outHeaders, body: JSON.stringify(obj) };
     }
-    const obj = buildResponsesObject(result, {
-      genId: this.deps.genId,
-      now: this.deps.now,
-      echo,
-    });
-    return { status: 200, headers: outHeaders, body: JSON.stringify(obj) };
+    // Unreachable: every exhausted-queue path above returns.
+    return responsesErrorResponse(
+      503,
+      responsesError('server_error', 'No route could serve the request'),
+    );
   }
 
   /**
@@ -2759,8 +3346,18 @@ export class Gateway {
         ),
       );
     }
-    const resolved = route.primary;
-    const routing = { policy: route.policy, reason: route.reason };
+    // Task 38: a pinned session keeps its model. Chat Completions carries no
+    // provider-bound state, so only the pin and the sticky account apply.
+    const session = this.applySession(
+      route,
+      request.headers,
+      'openai_chat',
+      parsed.request.model,
+      Array.isArray(parsed.request.raw.messages)
+        ? parsed.request.raw.messages.length
+        : 0,
+      true,
+    );
 
     const sessionId = header(request.headers, 'x-claude-code-session-id');
     const ctx = new RequestContext(
@@ -2772,86 +3369,7 @@ export class Gateway {
       },
       { clock: this.deps.clock, genId: this.deps.genId },
     );
-
-    let adapter: ProviderAdapter;
-    try {
-      adapter = this.deps.registry.get(resolved.provider);
-    } catch (err) {
-      if (err instanceof ProviderRegistryError) {
-        const attempt = ctx.startAttempt({
-          provider: resolved.provider,
-          upstreamProtocol: 'unknown',
-          routedModel: resolved.model,
-          nativeModel: resolved.model,
-          routing,
-        });
-        attempt.complete('internal_error');
-        ctx.complete('internal_error');
-        this.emit(ctx, attempt, {
-          notDispatched: true,
-          success: false,
-          outcome: 'capability_unsupported',
-        });
-        return chatErrorResponse(
-          404,
-          chatError('not_found_error', err.message),
-        );
-      }
-      throw err;
-    }
-
-    // Routing mode by upstream protocol: a native chat upstream (OpenAI +
-    // OpenAI-compatible) is forwarded verbatim; an Anthropic upstream is
-    // translated in the protocol layer; every other adapter (Gemini, Ollama)
-    // translates internally and presents a chat.completion via parseResponse.
-    const upstreamProtocol = adapter.upstreamProtocols[0];
-    const chatMode: 'verbatim' | 'anthropic' | 'translating' =
-      adapter.upstreamProtocols.includes('openai_chat')
-        ? 'verbatim'
-        : adapter.upstreamProtocols.includes('anthropic')
-          ? 'anthropic'
-          : 'translating';
-    // Task 33: a single hop, native only when forwarded verbatim.
-    const hopAuth = this.hopHeaders(
-      request.headers,
-      classifyClientCredential(request.headers),
-      {
-        provider: resolved.provider,
-        native: chatMode === 'verbatim',
-        primary: true,
-      },
-    );
-    const attempt = ctx.startAttempt({
-      provider: resolved.provider,
-      upstreamProtocol,
-      routedModel: resolved.model,
-      nativeModel: resolved.model,
-      routing: { ...routing, credentialClass: hopAuth.credentialClass },
-    });
-
-    // Eligibility (Task 34): a single hop, refused before dispatch.
-    const eligibility = this.hopEligibility(
-      resolved.provider,
-      undefined,
-      hopAuth.credentialClass,
-    );
-    if (!isDispatchable(eligibility)) {
-      attempt.complete('policy_rejected');
-      ctx.complete('policy_rejected');
-      this.emit(ctx, attempt, {
-        notDispatched: true,
-        success: false,
-        outcome: 'policy_rejected',
-      });
-      return chatErrorResponse(
-        403,
-        chatError(
-          'permission_error',
-          Gateway.eligibilityMessage([eligibility.reason]),
-          { code: 'route_not_eligible' },
-        ),
-      );
-    }
+    const credentialKind = classifyClientCredential(request.headers);
 
     // Tool-router authorization on the requested function tools (FR-TOOLS-008).
     let toolsDeniedHeader: string | undefined;
@@ -2864,6 +3382,13 @@ export class Gateway {
         requestedTools,
       );
       if (decision.action === 'reject') {
+        const attempt = ctx.startAttempt({
+          provider: route.primary.provider,
+          upstreamProtocol: 'unknown',
+          routedModel: route.primary.model,
+          nativeModel: route.primary.model,
+          routing: { policy: route.policy, reason: route.reason },
+        });
         attempt.complete('policy_rejected');
         ctx.complete('policy_rejected');
         this.emit(ctx, attempt, {
@@ -2887,294 +3412,509 @@ export class Gateway {
       }
     }
 
-    // A verbatim upstream streams through unchanged. An Anthropic upstream is
-    // translated chunk by chunk (subtask 17.4), so it streams too. Gemini and
-    // Ollama have no incremental translator yet and stay non-streaming: their
-    // transcript is reconstructed from the completed chat.completion.
-    const streamAnthropic = chatMode === 'anthropic' && parsed.request.stream;
-    const providerRequest: CanonicalProviderRequest =
-      chatMode === 'verbatim'
-        ? {
-            model: resolved.model,
-            stream: parsed.request.stream,
-            body: { ...parsed.request.raw, model: resolved.model },
-            headers: hopAuth.headers,
-            upstreamProtocol: 'openai_chat',
-          }
-        : chatMode === 'anthropic'
+    // Ordered hop queue: the primary, then the fallbacks.
+    const primaryHop: RoutingHop = {
+      provider: route.primary.provider,
+      model: route.primary.model,
+    };
+    const primaryAccounts = this.accountsFor(primaryHop.provider);
+    if (primaryAccounts.length > 0) {
+      primaryHop.accountLabel = primaryAccounts[0];
+    }
+    this.stickyAccount(primaryHop, session.origin);
+    const queue: RoutingHop[] = [
+      primaryHop,
+      ...route.fallbacks.map((f) => ({ provider: f.provider, model: f.model })),
+    ];
+    const exclusions: string[] = [];
+
+    // Attempt loop, as on /v1/messages (Task 38): every hop is a distinct
+    // attempt with its own eligibility check and budget admission.
+    const accountCursor = new Map<string, number>();
+    let firstHop = true;
+    while (queue.length > 0) {
+      const resolved = queue.shift() as RoutingHop;
+      // Only the original hop may carry the client's credential (Task 33),
+      // and only when forwarded verbatim.
+      const hopAuth = this.hopHeaders(request.headers, credentialKind, {
+        provider: resolved.provider,
+        native: this.speaks(resolved.provider, 'openai_chat'),
+        primary: firstHop && !resolved.fallbackFrom,
+      });
+      firstHop = false;
+      const routing = {
+        ...this.hopRouting(route, resolved),
+        credentialClass: hopAuth.credentialClass,
+        ...(exclusions.length > 0
+          ? { eligibilityExclusions: [...exclusions] }
+          : {}),
+      };
+
+      // Eligibility (Task 34): a hard filter before every dispatch.
+      const eligibility = this.hopEligibility(
+        resolved.provider,
+        resolved.accountLabel,
+        hopAuth.credentialClass,
+      );
+      if (!isDispatchable(eligibility)) {
+        exclusions.push(eligibility.reason);
+        if (resolved.accountLabel !== undefined) {
+          this.queueNextAccount(queue, resolved, accountCursor);
+        }
+        if (queue.length > 0) {
+          queue[0] = {
+            ...queue[0],
+            fallbackFrom: queue[0].fallbackFrom ?? resolved.model,
+            fallbackTrigger: queue[0].fallbackTrigger ?? 'eligibility',
+          };
+          continue;
+        }
+        const attempt = ctx.startAttempt({
+          provider: resolved.provider,
+          upstreamProtocol: 'unknown',
+          routedModel: resolved.model,
+          nativeModel: resolved.model,
+          routing: { ...routing, eligibilityExclusions: [...exclusions] },
+        });
+        attempt.complete('policy_rejected');
+        ctx.complete('policy_rejected');
+        this.emit(ctx, attempt, {
+          notDispatched: true,
+          success: false,
+          outcome: 'policy_rejected',
+        });
+        return chatErrorResponse(
+          403,
+          chatError(
+            'permission_error',
+            Gateway.eligibilityMessage(exclusions),
+            { code: 'route_not_eligible' },
+          ),
+        );
+      }
+
+      // Cooldown: skip a cooling provider without an upstream call.
+      if (!this.cooldown.isAvailable(resolved.provider)) {
+        if (queue.length > 0) {
+          queue[0] = {
+            ...queue[0],
+            fallbackFrom: resolved.model,
+            fallbackTrigger: 'reliability',
+          };
+          continue;
+        }
+        const attempt = ctx.startAttempt({
+          provider: resolved.provider,
+          upstreamProtocol: 'unknown',
+          routedModel: resolved.model,
+          nativeModel: resolved.model,
+          routing,
+        });
+        attempt.complete('upstream_error');
+        ctx.complete('upstream_error');
+        this.emit(ctx, attempt, {
+          notDispatched: true,
+          success: false,
+          outcome: 'provider_overloaded',
+        });
+        const mapped = categoryToChatError('provider_overloaded');
+        return chatErrorResponse(
+          mapped.status,
+          chatError(
+            mapped.type,
+            `Provider ${resolved.provider} is cooling down after repeated failures`,
+          ),
+        );
+      }
+
+      let adapter: ProviderAdapter;
+      try {
+        adapter = this.deps.registry.get(resolved.provider);
+      } catch (err) {
+        if (err instanceof ProviderRegistryError) {
+          const attempt = ctx.startAttempt({
+            provider: resolved.provider,
+            upstreamProtocol: 'unknown',
+            routedModel: resolved.model,
+            nativeModel: resolved.model,
+            routing,
+          });
+          attempt.complete('internal_error');
+          ctx.complete('internal_error');
+          this.emit(ctx, attempt, {
+            notDispatched: true,
+            success: false,
+            outcome: 'capability_unsupported',
+          });
+          return chatErrorResponse(
+            404,
+            chatError('not_found_error', err.message),
+          );
+        }
+        throw err;
+      }
+
+      // Routing mode by upstream protocol: a native chat upstream (OpenAI +
+      // OpenAI-compatible) is forwarded verbatim; an Anthropic upstream is
+      // translated in the protocol layer; every other adapter (Gemini, Ollama)
+      // translates internally and presents a chat.completion via parseResponse.
+      const upstreamProtocol = adapter.upstreamProtocols[0];
+      const chatMode: 'verbatim' | 'anthropic' | 'translating' =
+        adapter.upstreamProtocols.includes('openai_chat')
+          ? 'verbatim'
+          : adapter.upstreamProtocols.includes('anthropic')
+            ? 'anthropic'
+            : 'translating';
+      const attempt = ctx.startAttempt({
+        provider: resolved.provider,
+        upstreamProtocol,
+        routedModel: resolved.model,
+        nativeModel: resolved.model,
+        routing,
+      });
+
+      // A verbatim upstream streams through unchanged. An Anthropic upstream is
+      // translated chunk by chunk (subtask 17.4), so it streams too. Gemini and
+      // Ollama have no incremental translator yet and stay non-streaming: their
+      // transcript is reconstructed from the completed chat.completion.
+      const streamAnthropic = chatMode === 'anthropic' && parsed.request.stream;
+      const providerRequest: CanonicalProviderRequest =
+        chatMode === 'verbatim'
           ? {
               model: resolved.model,
-              stream: streamAnthropic,
-              body: {
-                ...(chatToAnthropicRequest(
-                  parsed.request,
-                  resolved.model,
-                ) as unknown as Record<string, unknown>),
-                stream: streamAnthropic,
-              },
-              headers: hopAuth.headers,
-              upstreamProtocol: 'anthropic',
-            }
-          : {
-              model: resolved.model,
-              stream: false,
+              stream: parsed.request.stream,
               body: { ...parsed.request.raw, model: resolved.model },
               headers: hopAuth.headers,
-              upstreamProtocol,
+              upstreamProtocol: 'openai_chat',
+            }
+          : chatMode === 'anthropic'
+            ? {
+                model: resolved.model,
+                stream: streamAnthropic,
+                body: {
+                  ...(chatToAnthropicRequest(
+                    parsed.request,
+                    resolved.model,
+                  ) as unknown as Record<string, unknown>),
+                  stream: streamAnthropic,
+                },
+                headers: hopAuth.headers,
+                upstreamProtocol: 'anthropic',
+              }
+            : {
+                model: resolved.model,
+                stream: false,
+                body: { ...parsed.request.raw, model: resolved.model },
+                headers: hopAuth.headers,
+                upstreamProtocol,
+              };
+
+      // Task 35: byte-preserving when the verbatim body is unchanged.
+      const serialized = adapter.serializeRequest(providerRequest);
+      const outbound: NativeBody =
+        chatMode === 'verbatim'
+          ? nativeBody(request.body, serialized.body ?? '', {
+              model: resolved.fallbackTrigger ?? 'alias',
+              ...(toolsDeniedHeader ? { tools: 'policy' } : {}),
+            })
+          : {
+              body: serialized.body ?? '',
+              preserved: false,
+              transforms: [
+                protocolTransform(
+                  'openai_chat',
+                  chatMode === 'anthropic' ? 'anthropic' : adapter.id,
+                ),
+              ],
             };
 
-    // Task 35: byte-preserving when the verbatim body is unchanged.
-    const serialized = adapter.serializeRequest(providerRequest);
-    const outbound: NativeBody =
-      chatMode === 'verbatim'
-        ? nativeBody(request.body, serialized.body ?? '', {
-            model: 'alias',
-            ...(toolsDeniedHeader ? { tools: 'policy' } : {}),
-          })
-        : {
-            body: serialized.body ?? '',
-            preserved: false,
-            transforms: [
-              protocolTransform(
-                'openai_chat',
-                chatMode === 'anthropic' ? 'anthropic' : adapter.id,
-              ),
-            ],
-          };
-
-    // Task 36: soft admission, then the dispatch intent, right before send.
-    // Without a budget nothing is awaited, so dispatch timing is unchanged.
-    const refusal = this.deps.budget
-      ? await this.admitHop(
-          attempt,
-          ctx.logicalRequestId,
-          {
-            provider: resolved.provider,
-            model: resolved.model,
-            body: providerRequest.body,
-          },
-          hopAuth.credentialClass,
-          request.signal,
-        )
-      : undefined;
-    if (refusal) {
-      const terminal =
-        refusal.kind === 'cancelled' ? 'client_cancelled' : 'policy_rejected';
-      attempt.complete(terminal);
-      ctx.complete(terminal);
-      this.emit(ctx, attempt, {
-        notDispatched: true,
-        success: false,
-        outcome: refusal.outcome,
-      });
-      return refusal.kind === 'blocked'
-        ? chatErrorResponse(
-            429,
-            chatError('rate_limit_error', refusal.message, {
-              code: 'budget_exceeded',
-            }),
+      // Task 36: soft admission, then the dispatch intent, right before send.
+      // Without a budget nothing is awaited, so dispatch timing is unchanged.
+      const refusal = this.deps.budget
+        ? await this.admitHop(
+            attempt,
+            ctx.logicalRequestId,
+            {
+              provider: resolved.provider,
+              model: resolved.model,
+              body: providerRequest.body,
+            },
+            hopAuth.credentialClass,
+            request.signal,
           )
-        : chatErrorResponse(
-            503,
-            chatError('server_error', refusal.message, {
-              code:
-                refusal.kind === 'busy' ? 'ledger_busy' : 'client_cancelled',
-            }),
-          );
-    }
-
-    let transportResponse;
-    try {
-      transportResponse = await this.transport(
-        { ...serialized, body: outbound.body },
-        // Verbatim streams through; an Anthropic upstream is translated chunk by
-        // chunk. Everything else is reconstructed from a completed body.
-        {
-          signal: request.signal,
-          stream:
-            (chatMode === 'verbatim' && parsed.request.stream) ||
-            streamAnthropic,
-        },
-      );
-    } catch (cause) {
-      const category: ErrorCategory = request.signal?.aborted
-        ? 'client_cancelled'
-        : adapter.classifyError({ cause });
-      attempt.complete(categoryToTerminalState(category));
-      ctx.complete(categoryToTerminalState(category));
-      this.emit(ctx, attempt, { success: false, outcome: category });
-      const mapped = categoryToChatError(category);
-      return chatErrorResponse(
-        mapped.status,
-        chatError(mapped.type, 'Upstream request failed'),
-      );
-    }
-
-    const parsedResponse = adapter.parseResponse(transportResponse);
-
-    if (transportResponse.status < 200 || transportResponse.status >= 300) {
-      const category = adapter.classifyError({
-        status: transportResponse.status,
-        body: parsedResponse.body,
-      });
-      attempt.complete(
-        categoryToTerminalState(category),
-        transportResponse.status,
-      );
-      ctx.complete(categoryToTerminalState(category));
-      this.emit(ctx, attempt, {
-        success: false,
-        outcome: category,
-        httpStatus: transportResponse.status,
-        providerRequestId: parsedResponse.providerRequestId,
-        usage: parsedResponse.usage,
-      });
-      // Task 35: a verbatim route relays the provider's own error.
-      if (chatMode === 'verbatim') {
-        return relayUpstreamError(transportResponse, outbound.transforms);
+        : undefined;
+      if (refusal) {
+        const terminal =
+          refusal.kind === 'cancelled' ? 'client_cancelled' : 'policy_rejected';
+        attempt.complete(terminal);
+        ctx.complete(terminal);
+        this.emit(ctx, attempt, {
+          notDispatched: true,
+          success: false,
+          outcome: refusal.outcome,
+        });
+        return refusal.kind === 'blocked'
+          ? chatErrorResponse(
+              429,
+              chatError('rate_limit_error', refusal.message, {
+                code: 'budget_exceeded',
+              }),
+            )
+          : chatErrorResponse(
+              503,
+              chatError('server_error', refusal.message, {
+                code:
+                  refusal.kind === 'busy' ? 'ledger_busy' : 'client_cancelled',
+              }),
+            );
       }
-      const mapped = categoryToChatError(category);
-      return chatErrorResponse(
-        mapped.status,
-        chatError(mapped.type, `Upstream error ${transportResponse.status}`),
-      );
-    }
 
-    attempt.complete('success', transportResponse.status);
-    ctx.complete('success');
-    // A streamed response has no body here; its content is reconstructed from
-    // the deltas and recorded when the stream ends (Task 21).
-    const captureResponse = (response: unknown): void => {
-      this.captureContent(ctx.logicalRequestId, providerRequest.body, response);
-    };
-    if (!transportResponse.stream) {
-      captureResponse(parsedResponse.body);
-    }
-    const emitSuccess = (
-      usage: ProviderUsage | undefined,
-      failure?: StreamFailure,
-    ): void => {
-      this.emit(ctx, attempt, {
-        success: !failure,
-        outcome: failure ? failure.outcome : 'success',
-        provenance: failure?.provenance,
-        httpStatus: transportResponse.status,
-        providerRequestId: parsedResponse.providerRequestId,
-        providerResponseId: parsedResponse.providerResponseId,
-        stopReason: parsedResponse.stopReason,
-        usage,
-      });
-    };
+      let transportResponse;
+      try {
+        transportResponse = await this.transport(
+          { ...serialized, body: outbound.body },
+          // Verbatim streams through; an Anthropic upstream is translated chunk by
+          // chunk. Everything else is reconstructed from a completed body.
+          {
+            signal: request.signal,
+            stream:
+              (chatMode === 'verbatim' && parsed.request.stream) ||
+              streamAnthropic,
+          },
+        );
+      } catch (cause) {
+        const category: ErrorCategory = request.signal?.aborted
+          ? 'client_cancelled'
+          : adapter.classifyError({ cause });
+        attempt.complete(categoryToTerminalState(category));
+        this.recordProviderFailure(resolved.provider, category, undefined);
+        if (
+          await this.advanceAfterFailure(
+            category,
+            undefined,
+            adapter,
+            queue,
+            resolved,
+            accountCursor,
+          )
+        ) {
+          this.emitAttempt(ctx, attempt, { success: false, outcome: category });
+          continue;
+        }
+        ctx.complete(categoryToTerminalState(category));
+        this.emit(ctx, attempt, { success: false, outcome: category });
+        const mapped = categoryToChatError(category);
+        return chatErrorResponse(
+          mapped.status,
+          chatError(mapped.type, 'Upstream request failed'),
+        );
+      }
 
-    const outHeaders: Record<string, string> = {
-      ...(chatMode === 'verbatim'
-        ? relayedHeaders(transportResponse.headers)
-        : {}),
-      'content-type': 'application/json',
-    };
-    if (parsedResponse.providerRequestId) {
-      outHeaders['request-id'] = parsedResponse.providerRequestId;
-    }
-    if (toolsDeniedHeader) {
-      outHeaders['x-aipp-tools-denied'] = toolsDeniedHeader;
-    }
-    applyTransformHeader(outHeaders, outbound.transforms);
-    if (deprecations.length > 0) {
-      outHeaders['x-aipp-deprecation'] = deprecations.join('; ');
-    }
+      const parsedResponse = adapter.parseResponse(transportResponse);
 
-    // Verbatim upstream: forward the chat body unchanged (object or SSE). A
-    // streamed body is piped through chunk by chunk (Task 17).
-    if (chatMode === 'verbatim') {
+      if (transportResponse.status < 200 || transportResponse.status >= 300) {
+        const category = adapter.classifyError({
+          status: transportResponse.status,
+          body: parsedResponse.body,
+        });
+        attempt.complete(
+          categoryToTerminalState(category),
+          transportResponse.status,
+        );
+        this.recordProviderFailure(
+          resolved.provider,
+          category,
+          transportResponse.status,
+        );
+        if (
+          await this.advanceAfterFailure(
+            category,
+            transportResponse.status,
+            adapter,
+            queue,
+            resolved,
+            accountCursor,
+          )
+        ) {
+          this.emitAttempt(ctx, attempt, {
+            success: false,
+            outcome: category,
+            httpStatus: transportResponse.status,
+            providerRequestId: parsedResponse.providerRequestId,
+            usage: parsedResponse.usage,
+          });
+          continue;
+        }
+        ctx.complete(categoryToTerminalState(category));
+        this.emit(ctx, attempt, {
+          success: false,
+          outcome: category,
+          httpStatus: transportResponse.status,
+          providerRequestId: parsedResponse.providerRequestId,
+          usage: parsedResponse.usage,
+        });
+        // Task 35: a verbatim route relays the provider's own error.
+        if (chatMode === 'verbatim') {
+          return relayUpstreamError(transportResponse, outbound.transforms);
+        }
+        const mapped = categoryToChatError(category);
+        return chatErrorResponse(
+          mapped.status,
+          chatError(mapped.type, `Upstream error ${transportResponse.status}`),
+        );
+      }
+
+      attempt.complete('success', transportResponse.status);
+      ctx.complete('success');
+      this.cooldown.recordSuccess(resolved.provider);
+      this.recordServed(session, resolved);
+      // A streamed response has no body here; its content is reconstructed from
+      // the deltas and recorded when the stream ends (Task 21).
+      const captureResponse = (response: unknown): void => {
+        this.captureContent(
+          ctx.logicalRequestId,
+          providerRequest.body,
+          response,
+        );
+      };
+      if (!transportResponse.stream) {
+        captureResponse(parsedResponse.body);
+      }
+      const emitSuccess = (
+        usage: ProviderUsage | undefined,
+        failure?: StreamFailure,
+      ): void => {
+        this.emit(ctx, attempt, {
+          success: !failure,
+          outcome: failure ? failure.outcome : 'success',
+          provenance: failure?.provenance,
+          httpStatus: transportResponse.status,
+          providerRequestId: parsedResponse.providerRequestId,
+          providerResponseId: parsedResponse.providerResponseId,
+          stopReason: parsedResponse.stopReason,
+          usage,
+        });
+      };
+
+      const outHeaders: Record<string, string> = {
+        ...(chatMode === 'verbatim'
+          ? relayedHeaders(transportResponse.headers)
+          : {}),
+        'content-type': 'application/json',
+      };
+      if (parsedResponse.providerRequestId) {
+        outHeaders['request-id'] = parsedResponse.providerRequestId;
+      }
+      if (toolsDeniedHeader) {
+        outHeaders['x-aipp-tools-denied'] = toolsDeniedHeader;
+      }
+      applyTransformHeader(outHeaders, outbound.transforms);
+      if (deprecations.length > 0) {
+        outHeaders['x-aipp-deprecation'] = deprecations.join('; ');
+      }
+
+      // Verbatim upstream: forward the chat body unchanged (object or SSE). A
+      // streamed body is piped through chunk by chunk (Task 17).
+      if (chatMode === 'verbatim') {
+        if (transportResponse.stream) {
+          applySseHeaders(outHeaders);
+          return {
+            status: 200,
+            headers: outHeaders,
+            body: '',
+            stream: observeVerbatimStream(transportResponse.stream, {
+              adapter,
+              protocol: 'openai_chat',
+              onComplete: this.emitOnStreamEnd(emitSuccess, captureResponse),
+            }),
+          };
+        }
+        emitSuccess(parsedResponse.usage);
+        if (parsed.request.stream) {
+          applySseHeaders(outHeaders);
+        }
+        return {
+          status: 200,
+          headers: outHeaders,
+          body: transportResponse.body,
+        };
+      }
+
+      // Incremental translation: an Anthropic upstream stream is decoded and
+      // re-encoded as chat chunks as its deltas arrive (subtask 17.4), so the
+      // client sees tokens instead of one transcript at completion.
       if (transportResponse.stream) {
         applySseHeaders(outHeaders);
         return {
           status: 200,
           headers: outHeaders,
           body: '',
-          stream: observeVerbatimStream(transportResponse.stream, {
-            adapter,
-            protocol: 'openai_chat',
-            onComplete: this.emitOnStreamEnd(emitSuccess, captureResponse),
-          }),
+          stream: anthropicToChatStream(
+            transportResponse.stream,
+            {
+              adapter,
+              model: resolved.model,
+              onComplete: this.emitOnStreamEnd(emitSuccess, captureResponse),
+            },
+            { genId: this.deps.genId, now: this.deps.now },
+          ),
         };
       }
-      emitSuccess(parsedResponse.usage);
-      if (parsed.request.stream) {
-        applySseHeaders(outHeaders);
-      }
-      return { status: 200, headers: outHeaders, body: transportResponse.body };
-    }
 
-    // Incremental translation: an Anthropic upstream stream is decoded and
-    // re-encoded as chat chunks as its deltas arrive (subtask 17.4), so the
-    // client sees tokens instead of one transcript at completion.
-    if (transportResponse.stream) {
-      applySseHeaders(outHeaders);
+      emitSuccess(parsedResponse.usage);
+
+      // Reconstruct a canonical chat result. The Anthropic path additionally
+      // surfaces cache tokens (fix 1) and diagnoses dropped thinking blocks
+      // (fix 2); Gemini/Ollama adapters already return a chat.completion.
+      let result;
+      if (chatMode === 'anthropic') {
+        const translated = anthropicResponseToChat(
+          parsedResponse.body,
+          resolved.model,
+        );
+        result = translated.result;
+        if (translated.diagnostics.length > 0) {
+          outHeaders['x-aipp-thinking-diagnostics'] = translated.diagnostics
+            .map((d) => `${d.kind}=${d.count}`)
+            .join(', ');
+        }
+      } else {
+        // Stamp the routed model onto the adapter-produced chat.completion.
+        if (parsedResponse.body && typeof parsedResponse.body === 'object') {
+          (parsedResponse.body as { model?: string }).model = resolved.model;
+        }
+        result = chatCompletionToCanonical(parsedResponse.body);
+        result.model = resolved.model;
+      }
+
+      if (parsed.request.stream) {
+        outHeaders['content-type'] = 'text/event-stream';
+        const sse = encodeChatStream(streamEventsForChatResult(result), {
+          genId: this.deps.genId,
+          now: this.deps.now,
+        });
+        return { status: 200, headers: outHeaders, body: sse };
+      }
+      // Gemini/Ollama already produced a spec chat.completion; forward it. The
+      // Anthropic path renders one from the canonical result.
+      if (chatMode === 'anthropic') {
+        const obj = buildChatCompletion(result, {
+          genId: this.deps.genId,
+          now: this.deps.now,
+        });
+        return { status: 200, headers: outHeaders, body: JSON.stringify(obj) };
+      }
       return {
         status: 200,
         headers: outHeaders,
-        body: '',
-        stream: anthropicToChatStream(
-          transportResponse.stream,
-          {
-            adapter,
-            model: resolved.model,
-            onComplete: this.emitOnStreamEnd(emitSuccess, captureResponse),
-          },
-          { genId: this.deps.genId, now: this.deps.now },
-        ),
+        body: JSON.stringify(parsedResponse.body),
       };
     }
-
-    emitSuccess(parsedResponse.usage);
-
-    // Reconstruct a canonical chat result. The Anthropic path additionally
-    // surfaces cache tokens (fix 1) and diagnoses dropped thinking blocks
-    // (fix 2); Gemini/Ollama adapters already return a chat.completion.
-    let result;
-    if (chatMode === 'anthropic') {
-      const translated = anthropicResponseToChat(
-        parsedResponse.body,
-        resolved.model,
-      );
-      result = translated.result;
-      if (translated.diagnostics.length > 0) {
-        outHeaders['x-aipp-thinking-diagnostics'] = translated.diagnostics
-          .map((d) => `${d.kind}=${d.count}`)
-          .join(', ');
-      }
-    } else {
-      // Stamp the routed model onto the adapter-produced chat.completion.
-      if (parsedResponse.body && typeof parsedResponse.body === 'object') {
-        (parsedResponse.body as { model?: string }).model = resolved.model;
-      }
-      result = chatCompletionToCanonical(parsedResponse.body);
-      result.model = resolved.model;
-    }
-
-    if (parsed.request.stream) {
-      outHeaders['content-type'] = 'text/event-stream';
-      const sse = encodeChatStream(streamEventsForChatResult(result), {
-        genId: this.deps.genId,
-        now: this.deps.now,
-      });
-      return { status: 200, headers: outHeaders, body: sse };
-    }
-    // Gemini/Ollama already produced a spec chat.completion; forward it. The
-    // Anthropic path renders one from the canonical result.
-    if (chatMode === 'anthropic') {
-      const obj = buildChatCompletion(result, {
-        genId: this.deps.genId,
-        now: this.deps.now,
-      });
-      return { status: 200, headers: outHeaders, body: JSON.stringify(obj) };
-    }
-    return {
-      status: 200,
-      headers: outHeaders,
-      body: JSON.stringify(parsedResponse.body),
-    };
+    // Unreachable: every exhausted-queue path above returns.
+    return chatErrorResponse(
+      503,
+      chatError('server_error', 'No route could serve the request'),
+    );
   }
 
   /**
