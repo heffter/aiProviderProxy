@@ -71,6 +71,12 @@ export interface CanonicalUsageEvent {
   cacheWriteShortTokens: number | null;
   cacheWriteLongTokens: number | null;
   reasoningTokens?: number;
+  /**
+   * Server-side sub-inferences billed on another model (Anthropic advisor
+   * iterations, Task 32.4). Not included in the counters above, which are the
+   * executor's.
+   */
+  subInferences?: SubInferenceUsage[];
 
   success: boolean;
   outcome: string;
@@ -108,7 +114,21 @@ export interface UsageTokens {
   cacheWriteShortTokens?: number;
   cacheWriteLongTokens?: number;
   reasoningTokens?: number;
+  subInferences?: SubInferenceUsage[];
   extra?: Record<string, number>;
+}
+
+/**
+ * Tokens one server-side sub-inference billed on its own model, summed per
+ * model (Task 32.4; errata E-02). Anthropic reports these as
+ * `usage.iterations[]` entries of type `advisor_message`.
+ */
+export interface SubInferenceUsage {
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
 }
 
 /** Inputs to {@link buildUsageEvent}. */
@@ -216,6 +236,12 @@ export function buildUsageEvent(input: UsageEventInput): CanonicalUsageEvent {
   assertNonNegative('cacheWriteShortTokens', tokens.cacheWriteShortTokens);
   assertNonNegative('cacheWriteLongTokens', tokens.cacheWriteLongTokens);
   assertNonNegative('reasoningTokens', tokens.reasoningTokens);
+  for (const sub of tokens.subInferences ?? []) {
+    assertNonNegative('subInferences.inputTokens', sub.inputTokens);
+    assertNonNegative('subInferences.outputTokens', sub.outputTokens);
+    assertNonNegative('subInferences.cacheReadTokens', sub.cacheReadTokens);
+    assertNonNegative('subInferences.cacheWriteTokens', sub.cacheWriteTokens);
+  }
   for (const [name, value] of Object.entries(tokens.extra ?? {})) {
     assertNonNegative(`extra usage "${name}"`, value);
   }
@@ -277,6 +303,9 @@ export function buildUsageEvent(input: UsageEventInput): CanonicalUsageEvent {
     cacheWriteShortTokens: unknown ? null : (tokens.cacheWriteShortTokens ?? 0),
     cacheWriteLongTokens: unknown ? null : (tokens.cacheWriteLongTokens ?? 0),
     reasoningTokens: tokens.reasoningTokens,
+    ...(tokens.subInferences && tokens.subInferences.length > 0
+      ? { subInferences: tokens.subInferences.map((s) => ({ ...s })) }
+      : {}),
 
     success: input.success,
     outcome: input.outcome,

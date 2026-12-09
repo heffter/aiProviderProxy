@@ -23,6 +23,7 @@ import type {
 } from '../types.js';
 import { buildAnthropicHeaders, type AnthropicAuthContext } from './auth.js';
 import type { TokenPool } from './token-pool.js';
+import type { SubInferenceUsage } from '../../lifecycle/usage-event.js';
 
 const DEFAULT_BASE_URL = 'https://api.anthropic.com/v1';
 
@@ -87,6 +88,50 @@ interface AnthropicUsageShape {
     ephemeral_5m_input_tokens?: number;
     ephemeral_1h_input_tokens?: number;
   };
+  iterations?: unknown;
+}
+
+/** A non-negative count off an iteration entry, 0 when absent or malformed. */
+function count(entry: Record<string, unknown>, key: string): number {
+  const v = entry[key];
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
+}
+
+/**
+ * Advisor iterations, summed per model (Task 32.4; errata E-02). Only
+ * `advisor_message` entries are taken: the `message` entries are the executor's
+ * and already make up the top-level counts, so adding them would double count.
+ * Returns undefined when there are none.
+ */
+function extractSubInferences(
+  iterations: unknown,
+): SubInferenceUsage[] | undefined {
+  if (!Array.isArray(iterations)) {
+    return undefined;
+  }
+  const byModel = new Map<string, SubInferenceUsage>();
+  for (const raw of iterations) {
+    if (typeof raw !== 'object' || raw === null) {
+      continue;
+    }
+    const entry = raw as Record<string, unknown>;
+    if (entry.type !== 'advisor_message' || typeof entry.model !== 'string') {
+      continue;
+    }
+    const sum = byModel.get(entry.model) ?? {
+      model: entry.model,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    };
+    sum.inputTokens += count(entry, 'input_tokens');
+    sum.outputTokens += count(entry, 'output_tokens');
+    sum.cacheReadTokens += count(entry, 'cache_read_input_tokens');
+    sum.cacheWriteTokens += count(entry, 'cache_creation_input_tokens');
+    byModel.set(entry.model, sum);
+  }
+  return byModel.size > 0 ? [...byModel.values()] : undefined;
 }
 
 /** Extract usage with the 5m/1h cache-write split plus the aggregate. */
@@ -106,6 +151,7 @@ export function extractAnthropicUsage(
   // When only the aggregate is present, attribute it to the short (5m) bucket.
   const shortResolved =
     short ?? (long === undefined ? aggregate : undefined) ?? 0;
+  const subInferences = extractSubInferences(usage.iterations);
   const extra: Record<string, number> = {};
   if (aggregate !== undefined) {
     extra.cache_creation_input_tokens = aggregate;
@@ -116,6 +162,7 @@ export function extractAnthropicUsage(
     cacheReadTokens: usage.cache_read_input_tokens ?? 0,
     cacheWriteShortTokens: shortResolved,
     cacheWriteLongTokens: long ?? 0,
+    ...(subInferences ? { subInferences } : {}),
     ...(Object.keys(extra).length > 0 ? { extra } : {}),
   };
 }

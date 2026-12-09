@@ -123,6 +123,38 @@ describe('mapToIngest', () => {
     expect(ingest.extra.gateway.usage_uncertain).toBe(false);
   });
 
+  it('exports advisor sub-inferences under the gateway namespace (Task 32.4)', () => {
+    const wire = mapToIngest(
+      canonical({
+        inputTokens: 100,
+        outputTokens: 20,
+        subInferences: [
+          {
+            model: 'claude-opus-4-6',
+            inputTokens: 823,
+            outputTokens: 1612,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+          },
+        ],
+      }),
+    );
+    // The top-level counters stay the executor's; Tokemetry has no per-model
+    // split inside one event, so the advisor share travels as diagnostics.
+    expect(wire.input_tokens).toBe(100);
+    expect(wire.output_tokens).toBe(20);
+    expect(wire.extra.gateway.sub_inferences).toEqual([
+      {
+        model: 'claude-opus-4-6',
+        input_tokens: 823,
+        output_tokens: 1612,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+      },
+    ]);
+    expect(ingest.extra.gateway).not.toHaveProperty('sub_inferences');
+  });
+
   it('never sends cost_usd; puts the estimate under the gateway namespace', () => {
     expect(ingest).not.toHaveProperty('cost_usd');
     expect(ingest).not.toHaveProperty('observed_cost');

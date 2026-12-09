@@ -8,6 +8,8 @@
  * testable without real network access (FR-PROV-007).
  */
 
+import type { SubInferenceUsage } from '../lifecycle/usage-event.js';
+
 /** Canonical error categories (PRD section 13); retry logic keys on these only. */
 export const ERROR_CATEGORIES = [
   'client_validation_error',
@@ -120,6 +122,8 @@ export interface ProviderUsage {
   cacheWriteShortTokens?: number;
   cacheWriteLongTokens?: number;
   reasoningTokens?: number;
+  /** Advisor iterations, billed on their own model (Task 32.4). */
+  subInferences?: SubInferenceUsage[];
   extra?: Record<string, number>;
 }
 

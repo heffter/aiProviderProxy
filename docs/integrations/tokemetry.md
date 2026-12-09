@@ -46,6 +46,12 @@ Prompts and responses are never included. Export is **off by default**.
   `extra.gateway.usage_uncertain`. A transcript-collector record for the same
   request id still wins under keep-max dedup. Whether Tokemetry should model
   unknown usage natively is its decision (PRD OQ-003).
+- **Advisor sub-inferences (Task 32.4).** With Anthropic's beta advisor tool,
+  the top-level counters are the executor's tokens only. Advisor iterations
+  are billed at the advisor model's rate, so they are not folded into the
+  counters; they travel as `extra.gateway.sub_inferences` (one entry per
+  model: `model`, `input_tokens`, `output_tokens`, `cache_read_tokens`,
+  `cache_write_tokens`).
 - `aipp tokemetry status` shows exporter health (queue depth, exported count,
   dead-lettered count). `aipp tokemetry dlq` lists dead-lettered events; their
   stored error records are redacted.

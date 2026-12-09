@@ -6,6 +6,11 @@ Work that landed after the `v2.1.0` tag.
 
 ### Fixed
 
+- Anthropic advisor-tool iterations (`usage.iterations[]`, beta
+  `advisor-tool-2026-03-01`) are counted. The top-level usage is the executor's
+  only, so each `advisor_message` iteration is now kept per model, priced at
+  that model's rate by the budget and anomaly detection, and exported as
+  `extra.gateway.sub_inferences`. Executor iterations are not added again.
 - A streamed request the client abandoned is recorded as `client_cancelled`,
   not as a success. Its output is estimated from the relayed text (provenance
   `abort-estimated`) when the provider had reported input tokens, and is left

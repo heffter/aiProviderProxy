@@ -184,6 +184,19 @@ export function mapToIngest(
         cost_estimate_usd: event.costEstimateUsd,
         usage_provenance: event.provenance,
         usage_uncertain: event.provenance === 'uncertain',
+        // Advisor iterations (Task 32.4): the wire counters are the executor's;
+        // the v2 event has no per-model split, so these travel as diagnostics.
+        ...(event.subInferences
+          ? {
+              sub_inferences: event.subInferences.map((s) => ({
+                model: s.model,
+                input_tokens: s.inputTokens,
+                output_tokens: s.outputTokens,
+                cache_read_tokens: s.cacheReadTokens,
+                cache_write_tokens: s.cacheWriteTokens,
+              })),
+            }
+          : {}),
       },
     },
   };

@@ -49,6 +49,40 @@ export function estimateCostFromTokens(
   );
 }
 
+/**
+ * Estimated cost of a usage event with known token counts: the executor's
+ * tokens at the event model's price plus each advisor sub-inference at its
+ * own model's price (Task 32.4; errata E-02). A provider-reported cost wins.
+ * Cache tokens are not priced here (the pricing table has no cache rates).
+ */
+export function estimateEventCost(
+  event: Pick<
+    CanonicalUsageEvent,
+    | 'nativeModel'
+    | 'inputTokens'
+    | 'outputTokens'
+    | 'costEstimateUsd'
+    | 'subInferences'
+  >,
+): number {
+  if (event.costEstimateUsd !== undefined) {
+    return event.costEstimateUsd;
+  }
+  let cost = estimateCostFromTokens(
+    event.nativeModel,
+    event.inputTokens ?? 0,
+    event.outputTokens ?? 0,
+  );
+  for (const sub of event.subInferences ?? []) {
+    cost += estimateCostFromTokens(
+      sub.model,
+      sub.inputTokens,
+      sub.outputTokens,
+    );
+  }
+  return cost;
+}
+
 /** The UTC day window key (YYYY-MM-DD) for a timestamp. */
 export function dailyWindow(now: number): string {
   return new Date(now).toISOString().slice(0, 10);
@@ -302,15 +336,9 @@ export class BudgetManager {
       this.uncertainEvents += 1;
       return;
     }
-    const cost =
-      event.costEstimateUsd ??
-      estimateCostFromTokens(
-        event.nativeModel,
-        // Only reached with known usage: the uncertain case returned above
-        // unless a provider cost was reported.
-        event.inputTokens ?? 0,
-        event.outputTokens ?? 0,
-      );
+    // Only reached with known usage: the uncertain case returned above
+    // unless a provider cost was reported.
+    const cost = estimateEventCost(event);
     if (cost > 0) {
       this.recordSpend(cost, event.nativeModel);
     }

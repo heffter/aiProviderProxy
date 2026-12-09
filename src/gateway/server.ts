@@ -1010,6 +1010,7 @@ export class Gateway {
             cacheWriteShortTokens: usage.cacheWriteShortTokens,
             cacheWriteLongTokens: usage.cacheWriteLongTokens,
             reasoningTokens: usage.reasoningTokens,
+            subInferences: usage.subInferences,
             extra: usage.extra,
           }
         : { inputTokens: null, outputTokens: null },
@@ -1083,6 +1084,7 @@ export class Gateway {
         cacheWriteShortTokens: usage.cacheWriteShortTokens,
         cacheWriteLongTokens: usage.cacheWriteLongTokens,
         reasoningTokens: usage.reasoningTokens,
+        subInferences: usage.subInferences,
         extra: usage.extra,
       };
       if (end === 'cancelled') {

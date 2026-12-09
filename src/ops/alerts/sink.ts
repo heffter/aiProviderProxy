@@ -9,7 +9,7 @@
 
 import type { UsageEventSink } from '../../lifecycle/event-sinks.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
-import { estimateCostFromTokens } from '../budget/budget.js';
+import { estimateEventCost } from '../budget/budget.js';
 import type { AnomalyDetector } from '../anomaly/detector.js';
 import type { AlertManager } from './manager.js';
 
@@ -27,13 +27,7 @@ export class AnomalyAlertSink implements UsageEventSink {
     if (event.inputTokens === null || event.outputTokens === null) {
       return;
     }
-    const costUsd =
-      event.costEstimateUsd ??
-      estimateCostFromTokens(
-        event.nativeModel,
-        event.inputTokens,
-        event.outputTokens,
-      );
+    const costUsd = estimateEventCost(event);
     const result = this.detector.recordAndAnalyze({
       model: event.nativeModel,
       tokensIn: event.inputTokens,

@@ -49,6 +49,7 @@ import {
 } from '../protocols/openai-responses/index.js';
 import { sseFrames, SseFrameSplitter } from './sse.js';
 import { extractAnthropicUsage } from '../providers/anthropic/adapter.js';
+import type { SubInferenceUsage } from '../lifecycle/usage-event.js';
 
 /**
  * Token counts an upstream reported over the course of a stream. The fields
@@ -63,6 +64,8 @@ export interface StreamUsage {
   cacheWriteShortTokens?: number;
   cacheWriteLongTokens?: number;
   reasoningTokens?: number;
+  /** Advisor iterations (Task 32.4), from `message_delta`. */
+  subInferences?: SubInferenceUsage[];
   extra?: Record<string, number>;
 }
 
@@ -514,6 +517,9 @@ function anthropicUsageAccumulator(): StreamObserver {
         cacheReadTokens: mapped?.cacheReadTokens,
         cacheWriteShortTokens: mapped?.cacheWriteShortTokens,
         cacheWriteLongTokens: mapped?.cacheWriteLongTokens,
+        ...(mapped?.subInferences
+          ? { subInferences: mapped.subInferences }
+          : {}),
         ...(mapped?.extra ? { extra: mapped.extra } : {}),
       };
     },
