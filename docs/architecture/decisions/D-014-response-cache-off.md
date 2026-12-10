@@ -1,7 +1,7 @@
 # D-014: Response cache off by default
 
 - **Status:** accepted, 2026-12-09
-- **Owner decision:** OD-4 in `.taskmaster/docs/prd-v2.3-consensus.md`
+- **Owner decision:** OD-4 in `.taskmaster/docs/prd-v2.3-consensus.md` (local working paper, not in the repository)
 - **Tasks:** 29
 - **Relation:** Amends D-005
 

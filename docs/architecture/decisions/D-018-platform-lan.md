@@ -1,7 +1,7 @@
 # D-018: Stay on JetPack 6; LAN through Tailscale or WireGuard
 
 - **Status:** accepted, 2026-12-09
-- **Owner decision:** OD-8 in `.taskmaster/docs/prd-v2.3-consensus.md`
+- **Owner decision:** OD-8 in `.taskmaster/docs/prd-v2.3-consensus.md` (local working paper, not in the repository)
 - **Tasks:** 19
 - **Relation:** Notes a deployment target for D-009
 

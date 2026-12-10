@@ -17,6 +17,8 @@ E-08 to E-12. E-13 records a deliberate owner deviation from PRD 7.2.
 
 Research date: 2026-12-09. The working papers are under
 `.taskmaster/docs/prd-v2.3/`: `research-providers.md` and `research-infra.md`.
+They, and the PRD copy whose line numbers are cited, are local working papers
+that are not in the repository; each item here states the PRD text it relies on.
 Items marked "local probe" were also confirmed by running code on the audit host
 (Node 22.21.0, Windows).
 

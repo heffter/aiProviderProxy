@@ -1,7 +1,7 @@
 # D-011: Gateway token required on inference endpoints off loopback
 
 - **Status:** accepted, 2026-12-09
-- **Owner decision:** OD-1 in `.taskmaster/docs/prd-v2.3-consensus.md`
+- **Owner decision:** OD-1 in `.taskmaster/docs/prd-v2.3-consensus.md` (local working paper, not in the repository)
 - **Tasks:** 26
 - **Relation:** Amends D-007 and FR-AUTH-012
 

@@ -1,7 +1,7 @@
 # D-019: Integrate Amazon Bedrock Ergo
 
 - **Status:** accepted, 2026-12-09
-- **Owner decision:** OD-9 in `.taskmaster/docs/prd-v2.3-consensus.md`
+- **Owner decision:** OD-9 in `.taskmaster/docs/prd-v2.3-consensus.md` (local working paper, not in the repository)
 - **Tasks:** 39, 40
 - **Relation:** Notes a deployment target for D-009
 

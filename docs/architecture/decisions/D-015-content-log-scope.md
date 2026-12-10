@@ -1,7 +1,7 @@
 # D-015: Content log stays on locally, with a warning beyond loopback
 
 - **Status:** accepted, 2026-12-09
-- **Owner decision:** OD-5 in `.taskmaster/docs/prd-v2.3-consensus.md`
+- **Owner decision:** OD-5 in `.taskmaster/docs/prd-v2.3-consensus.md` (local working paper, not in the repository)
 - **Tasks:** 26.1
 - **Relation:** Amends D-006
 

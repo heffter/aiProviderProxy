@@ -1,7 +1,7 @@
 # D-012: Transparent passthrough of the owner's Anthropic subscription credential
 
 - **Status:** accepted, 2026-12-09
-- **Owner decision:** OD-2 in `.taskmaster/docs/prd-v2.3-consensus.md`
+- **Owner decision:** OD-2 in `.taskmaster/docs/prd-v2.3-consensus.md` (local working paper, not in the repository)
 - **Tasks:** 33
 - **Relation:** Deviates from PRD v2.3 section 7.2 default
 

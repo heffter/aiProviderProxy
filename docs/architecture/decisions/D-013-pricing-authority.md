@@ -1,7 +1,7 @@
 # D-013: Tokemetry is the pricing authority; aipp keeps a local snapshot for admission only
 
 - **Status:** accepted, 2026-12-09
-- **Owner decision:** OD-3 in `.taskmaster/docs/prd-v2.3-consensus.md`
+- **Owner decision:** OD-3 in `.taskmaster/docs/prd-v2.3-consensus.md` (local working paper, not in the repository)
 - **Tasks:** 25, 36
 - **Relation:** Restates D-002 and R-009 for PRD v2.3
 

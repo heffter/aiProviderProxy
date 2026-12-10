@@ -3,7 +3,7 @@
 ## Header
 
 - Pinned commit: `1fffffe2278b5ae881a71bf798e336c6788b669c` (main, "feat: socket-level egress guard against SSRF and DNS rebinding (Task 30)")
-- Baseline audit: `.taskmaster/docs/prd-v2.3/gap-audit.md`, written against `bff30618fb6bbb80b47547be3c6d1b37cbd61f43`. Commits since that baseline: 2be71ac (js-yaml bump), 659bd6e (Task 26), deb5b46 and 6a72e43 (Task 27), 3e94230 (Task 28), f791d79 (Task 29), 1fffffe (Task 30).
+- Baseline audit: `.taskmaster/docs/prd-v2.3/gap-audit.md` (local working paper, not in the repository), written against `bff30618fb6bbb80b47547be3c6d1b37cbd61f43`. Commits since that baseline: 2be71ac (js-yaml bump), 659bd6e (Task 26), deb5b46 and 6a72e43 (Task 27), 3e94230 (Task 28), f791d79 (Task 29), 1fffffe (Task 30).
 - Node: `v22.21.0` (`node -v` on the host that produced this matrix). `package.json` declares `engines.node >=18`.
 - `package-lock.json` sha256: `d08259d224380e230232ee762de4df89df7951de3170622a7cb5c44cded9d9a8`
 - Runtime dependencies (package.json `dependencies`): `better-sqlite3 ^11.10.0`, `js-yaml ^4.1.0`, `undici 7.30.5` (new since the baseline, added by Task 30), `zod ^3.25.76`. There is still no AI SDK, no OpenTelemetry and no AWS SDK.

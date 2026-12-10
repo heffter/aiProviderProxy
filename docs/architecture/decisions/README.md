@@ -4,7 +4,9 @@ Decisions D-001 to D-010 are recorded in section 20 of
 `aiProviderProxy_multi_protocol_gateway_prd.md` (2026-07-12). Decisions from
 D-011 onward are recorded here, one file each. They come from the PRD v2.3
 consensus and the owner decisions OD-1 to OD-9 confirmed on 2026-12-09
-(`.taskmaster/docs/prd-v2.3-consensus.md`).
+(`.taskmaster/docs/prd-v2.3-consensus.md`, a local working paper that is not
+in the repository). Each record states its decision, context and consequences
+in full, so it can be read without that paper.
 
 The Tasks column gives Task Master ids only. Task Master holds their current
 status.
