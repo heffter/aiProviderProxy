@@ -13,6 +13,8 @@
  * model.
  */
 
+import { uncachedInputTokens } from '../../lifecycle/usage-event.js';
+
 /** Bumped when the persisted snapshot shape changes. */
 export const PRICE_SNAPSHOT_SCHEMA_VERSION = 1;
 
@@ -241,10 +243,11 @@ export function priceUsage(
     return undefined;
   }
   const cacheRead = usage.cacheReadTokens ?? 0;
-  const freshInput =
-    usage.provider === 'anthropic'
-      ? usage.inputTokens
-      : Math.max(0, usage.inputTokens - cacheRead);
+  const freshInput = uncachedInputTokens(
+    usage.provider,
+    usage.inputTokens,
+    cacheRead,
+  );
   const parts: Array<[number, number | undefined]> = [
     [freshInput, rates.input],
     [usage.outputTokens, rates.output],

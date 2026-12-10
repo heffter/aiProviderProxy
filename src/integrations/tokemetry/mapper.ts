@@ -18,7 +18,10 @@
  */
 
 import { createHash } from 'node:crypto';
-import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
+import {
+  uncachedInputTokens,
+  type CanonicalUsageEvent,
+} from '../../lifecycle/usage-event.js';
 
 /** How the project dimension is reported. */
 export type ProjectMode = 'raw' | 'alias' | 'hash' | 'omit';
@@ -154,7 +157,16 @@ export function mapToIngest(
     agent_id: event.agentId,
     // Tokemetry's counters are non-negative integers with no null (OQ-003), so
     // unknown usage goes out as 0, flagged under extra.gateway (Task 32).
-    input_tokens: event.inputTokens ?? 0,
+    // Tokemetry prices input and cache reads separately, so input excludes
+    // cache reads for every provider (Q9; see uncachedInputTokens).
+    input_tokens:
+      event.inputTokens === null
+        ? 0
+        : uncachedInputTokens(
+            event.provider,
+            event.inputTokens,
+            event.cacheReadTokens ?? 0,
+          ),
     output_tokens: event.outputTokens ?? 0,
     cache_read_tokens: event.cacheReadTokens ?? 0,
     cache_write_short_tokens: event.cacheWriteShortTokens ?? 0,

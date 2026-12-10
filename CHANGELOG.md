@@ -54,6 +54,9 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Usage exported to Tokemetry for OpenAI, Z.ai, Bedrock, Google and
+  OpenAI-compatible providers no longer counts cached input twice:
+  `input_tokens` now excludes cache reads, as Tokemetry's pricing expects.
 - Budget alerts fire. `budget.alertThresholds` crossings (spend plus open
   liability, once per threshold per day) and admission breaches were computed
   but never sent to the alert manager. The alert manager is now built whenever

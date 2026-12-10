@@ -342,3 +342,28 @@ export function buildUsageEvent(input: UsageEventInput): CanonicalUsageEvent {
     extra: buildExtra(input),
   };
 }
+
+/**
+ * Input tokens excluding cache reads.
+ *
+ * The canonical event keeps each provider's own counts. Anthropic reports
+ * `input_tokens` without cache reads and writes, so its categories add up.
+ * Every other provider aipp speaks to (OpenAI, Z.ai, Bedrock, Google and
+ * OpenAI-compatible ones) reports cached tokens as part of the prompt count.
+ * Anything that prices the categories separately (local budgets, Tokemetry's
+ * ingest) needs the uncached count, or cached tokens are billed twice (Q9).
+ *
+ * @param provider - The canonical provider id.
+ * @param inputTokens - The provider-reported input count.
+ * @param cacheReadTokens - The provider-reported cache reads.
+ * @returns The uncached input count, never below zero.
+ */
+export function uncachedInputTokens(
+  provider: string,
+  inputTokens: number,
+  cacheReadTokens: number,
+): number {
+  return provider === 'anthropic'
+    ? inputTokens
+    : Math.max(0, inputTokens - cacheReadTokens);
+}

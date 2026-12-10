@@ -196,6 +196,53 @@ describe('mapToIngest', () => {
   });
 });
 
+describe('uncached input on the wire (Q9)', () => {
+  // Tokemetry prices input_tokens and cache_read_tokens separately, so
+  // input_tokens must exclude cache reads. Anthropic already reports it that
+  // way; OpenAI-format providers report cached tokens inside the prompt count.
+  const cfg = { proxyVersion: '2.0.0', project: { mode: 'omit' as const } };
+
+  it.each(['openai', 'zai', 'bedrock', 'google'])(
+    'subtracts cache reads from %s input',
+    (provider) => {
+      const e = mapToIngest(
+        canonical({ provider, inputTokens: 1000, cacheReadTokens: 900 }),
+        cfg,
+      );
+      expect(e.input_tokens).toBe(100);
+      expect(e.cache_read_tokens).toBe(900);
+    },
+  );
+
+  it('keeps Anthropic input as reported (already uncached)', () => {
+    const e = mapToIngest(
+      canonical({ inputTokens: 1000, cacheReadTokens: 900 }),
+      cfg,
+    );
+    expect(e.input_tokens).toBe(1000);
+  });
+
+  it('never goes below zero and keeps unknown usage at 0', () => {
+    expect(
+      mapToIngest(
+        canonical({ provider: 'openai', inputTokens: 5, cacheReadTokens: 9 }),
+        cfg,
+      ).input_tokens,
+    ).toBe(0);
+    expect(
+      mapToIngest(
+        canonical({
+          provider: 'openai',
+          inputTokens: null,
+          cacheReadTokens: null,
+          provenance: 'uncertain',
+        }),
+        cfg,
+      ).input_tokens,
+    ).toBe(0);
+  });
+});
+
 describe('project modes', () => {
   it('omit -> no project; hash -> hashed; alias -> configured value', () => {
     expect(

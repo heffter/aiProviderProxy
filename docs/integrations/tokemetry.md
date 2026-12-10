@@ -46,6 +46,12 @@ Prompts and responses are never included. Export is **off by default**.
   `extra.gateway.usage_uncertain`. A transcript-collector record for the same
   request id still wins under keep-max dedup. Whether Tokemetry should model
   unknown usage natively is its decision (PRD OQ-003).
+- **Uncached input (Q9).** Tokemetry prices `input_tokens` and
+  `cache_read_tokens` separately, so `input_tokens` is always the input
+  without cache reads. Anthropic reports it that way. OpenAI, Z.ai, Bedrock,
+  Google and OpenAI-compatible providers count cached tokens inside the prompt,
+  so aipp subtracts the cache reads before export. Before this fix their cached
+  tokens were billed twice in Tokemetry.
 - **Advisor sub-inferences (Task 32.4).** With Anthropic's beta advisor tool,
   the top-level counters are the executor's tokens only. Advisor iterations
   are billed at the advisor model's rate, so they are not folded into the
