@@ -2,7 +2,7 @@
 
 - **Status:** accepted, 2026-12-09
 - **Owner decision:** OD-1 in `.taskmaster/docs/prd-v2.3-consensus.md`
-- **Tasks:** 26 (done)
+- **Tasks:** 26
 - **Relation:** Amends D-007 and FR-AUTH-012
 
 ## Context

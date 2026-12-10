@@ -2,7 +2,7 @@
 
 - **Status:** accepted, 2026-12-09
 - **Owner decision:** OD-8 in `.taskmaster/docs/prd-v2.3-consensus.md`
-- **Tasks:** 19 (pending)
+- **Tasks:** 19
 - **Relation:** Notes a deployment target for D-009
 
 ## Context

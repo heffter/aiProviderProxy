@@ -2,7 +2,7 @@
 
 - **Status:** accepted, 2026-12-09
 - **Owner decision:** OD-4 in `.taskmaster/docs/prd-v2.3-consensus.md`
-- **Tasks:** 29 (done)
+- **Tasks:** 29
 - **Relation:** Amends D-005
 
 ## Context

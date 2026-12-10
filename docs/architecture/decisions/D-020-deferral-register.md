@@ -2,7 +2,7 @@
 
 - **Status:** accepted, 2026-12-09
 - **Owner decision:** -
-- **Tasks:** 42 to 48 (deferred)
+- **Tasks:** 42 to 48
 - **Relation:** New
 
 ## Context

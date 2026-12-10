@@ -6,18 +6,21 @@ D-011 onward are recorded here, one file each. They come from the PRD v2.3
 consensus and the owner decisions OD-1 to OD-9 confirmed on 2026-12-09
 (`.taskmaster/docs/prd-v2.3-consensus.md`).
 
-| ID                                           | Decision                                                                           | Owner decision | Tasks               | Relation                                   |
-| -------------------------------------------- | ---------------------------------------------------------------------------------- | -------------- | ------------------- | ------------------------------------------ |
-| [D-011](D-011-gateway-token-on-inference.md) | Gateway token required on inference endpoints off loopback                         | OD-1           | 26 (done)           | Amends D-007 and FR-AUTH-012               |
-| [D-012](D-012-subscription-passthrough.md)   | Transparent passthrough of the owner's Anthropic subscription credential           | OD-2           | 33 (pending)        | Deviates from PRD v2.3 section 7.2 default |
-| [D-013](D-013-pricing-authority.md)          | Tokemetry is the pricing authority; aipp keeps a local snapshot for admission only | OD-3           | 25 (pending), 36    | Restates D-002 and R-009 for PRD v2.3      |
-| [D-014](D-014-response-cache-off.md)         | Response cache off by default                                                      | OD-4           | 29 (done)           | Amends D-005                               |
-| [D-015](D-015-content-log-scope.md)          | Content log stays on locally, with a warning beyond loopback                       | OD-5           | 26.1 (pending)      | Amends D-006                               |
-| [D-016](D-016-routing-stickiness.md)         | Session stickiness only in switching modes; budget breach blocks by default        | OD-6           | 36, 38 (pending)    | New                                        |
-| [D-017](D-017-sqlite-driver.md)              | better-sqlite3 13 behind an async LedgerStore, not node:sqlite                     | OD-7           | 19, 36 (pending)    | New; see errata E-04, E-05                 |
-| [D-018](D-018-platform-lan.md)               | Stay on JetPack 6; LAN through Tailscale or WireGuard                              | OD-8           | 19 (pending)        | Notes a deployment target for D-009        |
-| [D-019](D-019-ergo.md)                       | Integrate Amazon Bedrock Ergo                                                      | OD-9           | 39, 40 (pending)    | Notes a deployment target for D-009        |
-| [D-020](D-020-deferral-register.md)          | Deferral register: work deferred from PRD v2.3, with revisit triggers              | -              | 42 to 48 (deferred) | New                                        |
+The Tasks column gives Task Master ids only. Task Master holds their current
+status.
+
+| ID                                           | Decision                                                                           | Owner decision | Tasks    | Relation                                   |
+| -------------------------------------------- | ---------------------------------------------------------------------------------- | -------------- | -------- | ------------------------------------------ |
+| [D-011](D-011-gateway-token-on-inference.md) | Gateway token required on inference endpoints off loopback                         | OD-1           | 26       | Amends D-007 and FR-AUTH-012               |
+| [D-012](D-012-subscription-passthrough.md)   | Transparent passthrough of the owner's Anthropic subscription credential           | OD-2           | 33       | Deviates from PRD v2.3 section 7.2 default |
+| [D-013](D-013-pricing-authority.md)          | Tokemetry is the pricing authority; aipp keeps a local snapshot for admission only | OD-3           | 25, 36   | Restates D-002 and R-009 for PRD v2.3      |
+| [D-014](D-014-response-cache-off.md)         | Response cache off by default                                                      | OD-4           | 29       | Amends D-005                               |
+| [D-015](D-015-content-log-scope.md)          | Content log stays on locally, with a warning beyond loopback                       | OD-5           | 26.1     | Amends D-006                               |
+| [D-016](D-016-routing-stickiness.md)         | Session stickiness only in switching modes; budget breach blocks by default        | OD-6           | 36, 38   | New                                        |
+| [D-017](D-017-sqlite-driver.md)              | better-sqlite3 (13 planned) behind an async LedgerStore, not node:sqlite           | OD-7           | 19, 36   | New; see errata E-04, E-05                 |
+| [D-018](D-018-platform-lan.md)               | Stay on JetPack 6; LAN through Tailscale or WireGuard                              | OD-8           | 19       | Notes a deployment target for D-009        |
+| [D-019](D-019-ergo.md)                       | Integrate Amazon Bedrock Ergo                                                      | OD-9           | 39, 40   | Notes a deployment target for D-009        |
+| [D-020](D-020-deferral-register.md)          | Deferral register: work deferred from PRD v2.3, with revisit triggers              | -              | 42 to 48 | New                                        |
 
 ## Amendments to D-001 to D-010
 
