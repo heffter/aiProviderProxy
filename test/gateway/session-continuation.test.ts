@@ -8,7 +8,7 @@
  *     admitted against the budget.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import {
   createGateway,
@@ -374,6 +374,7 @@ describe.each([
 ] as const)('hop loop on /v1/%s', (_name, request) => {
   it('falls back with a distinct, admitted attempt per hop', async () => {
     const { budget, sinks } = budgeted();
+    const admit = vi.spyOn(budget.ledger, 'admit');
     const { gateway, sent, events } = harness(
       (req) => (req.url.includes('openai.com') ? status(429) : ok()),
       { config: cascade(['gpt-4o', 'glm-5.2']), budget, sinks },
@@ -390,11 +391,14 @@ describe.each([
       fallbackFrom: 'gpt-4o',
       fallbackTrigger: 'reliability',
     });
-    // Both hops were admitted: the failed one keeps its reservation as
-    // uncertain (no usage), the winner was settled.
+    // Both hops were admitted. The 429 arrived complete, so it is a known
+    // zero and its reservation is settled (owner decision Q12); the winner is
+    // settled with its cost. Nothing stays open.
+    expect(admit.mock.calls.map(([req]) => req.id)).toEqual(
+      events.map((e) => e.attemptId),
+    );
     await new Promise((r) => setTimeout(r, 0));
-    const open = await budget.ledger.listOpen();
-    expect(open.map((r) => r.id)).toEqual([events[0].attemptId]);
+    expect(await budget.ledger.listOpen()).toEqual([]);
     expect(budget.getStatus().dailySpend).toBeGreaterThan(0);
     budget.close();
   });

@@ -44,7 +44,10 @@ Prompts and responses are never included. Export is **off by default**.
   as `extra.gateway.usage_provenance` (`observed`, `estimated`,
   `abort-estimated`, `uncertain` or `provider-billed`) and
   `extra.gateway.usage_uncertain`. A transcript-collector record for the same
-  request id still wins under keep-max dedup. Whether Tokemetry should model
+  request id still wins under keep-max dedup. A complete upstream error (for
+  example a 429) is not unknown: nothing was generated, so it goes out as zero
+  tokens with provenance `estimated` and `usage_uncertain: false`, and does not
+  count as a call with unknown usage. Whether Tokemetry should model
   unknown usage natively is its decision (PRD OQ-003).
 - **Uncached input (Q9).** Tokemetry prices `input_tokens` and
   `cache_read_tokens` separately, so `input_tokens` is always the input

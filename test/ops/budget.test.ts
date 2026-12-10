@@ -71,6 +71,18 @@ describe('estimateEventCost (Task 25)', () => {
     ).toBeUndefined();
     expect(estimateEventCost(usage(), undefined)).toBeUndefined();
   });
+
+  it('prices zero tokens at $0 even for an unpriced model (Q12)', () => {
+    // A complete upstream error is recorded as an estimated zero; zero tokens
+    // cost nothing at any price, so it must not count as unpriced.
+    const zero = usage({
+      nativeModel: 'unknown-model',
+      inputTokens: 0,
+      outputTokens: 0,
+    });
+    expect(estimateEventCost(zero, PRICES)).toBe(0);
+    expect(estimateEventCost(zero, undefined)).toBe(0);
+  });
 });
 
 describe('window keys', () => {

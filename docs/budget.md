@@ -104,9 +104,14 @@ How it works:
    (OD-6): HTTP 429 with code `budget_exceeded`, and nothing is sent.
 4. When the hop's usage event arrives, the reservation is settled:
    - known usage books the actual cost and drops the liability;
-   - unknown usage (for example a failed or cut-off attempt with no usage
-     report) becomes `uncertain` and **keeps** its liability. It is never
-     released as $0.
+   - a complete upstream error (status and body received, for example a 429
+     or 500) generated nothing. It is recorded as zero tokens with provenance
+     `estimated`, and its liability is dropped (owner decision Q12). Otherwise
+     a burst of rate limits would hold the hourly window with spend that never
+     happened;
+   - unknown usage (a connection failure, or a stream cut off before its final
+     usage report) becomes `uncertain` and **keeps** its liability. It is
+     never released as $0.
 
 Further rules:
 

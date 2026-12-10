@@ -253,7 +253,7 @@ describe('admission on every surface', () => {
 });
 
 describe('fallback hops are admitted separately', () => {
-  it('a failed hop keeps its liability, the winner settles', async () => {
+  it('a complete upstream error releases its liability, the winner settles', async () => {
     const config = defaultConfig();
     config.routing.mode = 'cascade';
     (config.routing.cascade as Record<string, unknown>).enabled = true;
@@ -272,14 +272,10 @@ describe('fallback hops are admitted separately', () => {
     expect(res.status).toBe(200);
     expect(sent.length).toBeGreaterThanOrEqual(2);
     await sinks.drain();
-    const open = await budget.ledger.listOpen();
-    // The 429 reported no usage: uncertain, liability kept (never $0).
-    expect(
-      open.every((r) => r.state === 'uncertain' && r.provider === 'anthropic'),
-    ).toBe(true);
-    expect(open.length).toBe(
-      sent.filter((r) => r.url.includes('anthropic.com')).length,
-    );
+    // Owner decision Q12 (B): a complete 429 generated nothing, so it is a
+    // known zero and its reservation is released, not held as uncertain.
+    expect(sent.some((r) => r.url.includes('anthropic.com'))).toBe(true);
+    expect(await budget.ledger.listOpen()).toEqual([]);
   });
 });
 

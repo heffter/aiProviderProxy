@@ -213,6 +213,28 @@ export interface GatewayRequest {
 }
 
 /** A gateway response. */
+/**
+ * Usage of an upstream error that arrived complete (status and body).
+ *
+ * Nothing was generated, so it is a known zero, recorded as `estimated`
+ * because it is inferred rather than reported. Holding it as unknown would
+ * keep its budget reservation until a manual release, letting a burst of
+ * rate limits fill the hourly window with spend that never happened (owner
+ * decision Q12). A transport failure or a stream cut off mid-generation is
+ * different and stays `uncertain`. Usage the provider did report wins.
+ *
+ * @param reported - The usage parsed from the error response, if any.
+ * @returns Event fields for the usage and its provenance.
+ */
+function errorUsage(reported: ProviderUsage | undefined): {
+  usage: ProviderUsage;
+  provenance?: UsageProvenance;
+} {
+  return reported
+    ? { usage: reported }
+    : { usage: { inputTokens: 0, outputTokens: 0 }, provenance: 'estimated' };
+}
+
 export interface GatewayResponse {
   status: number;
   headers: Record<string, string>;
@@ -1802,6 +1824,7 @@ export class Gateway {
       httpStatus?: number;
       providerRequestId?: string;
       usage?: ProviderUsage;
+      provenance?: UsageProvenance;
     },
   ): void {
     this.emitEvent('attempt', ctx, attempt, input);
@@ -2572,7 +2595,7 @@ export class Gateway {
             outcome: category,
             httpStatus: transportResponse.status,
             providerRequestId: parsedResponse.providerRequestId,
-            usage: parsedResponse.usage,
+            ...errorUsage(parsedResponse.usage),
           });
           lastFailure = failure;
           continue;
@@ -2583,7 +2606,7 @@ export class Gateway {
           outcome: category,
           httpStatus: transportResponse.status,
           providerRequestId: parsedResponse.providerRequestId,
-          usage: parsedResponse.usage,
+          ...errorUsage(parsedResponse.usage),
         });
         return failure;
       }
@@ -3376,7 +3399,7 @@ export class Gateway {
             outcome: category,
             httpStatus: transportResponse.status,
             providerRequestId: parsedResponse.providerRequestId,
-            usage: parsedResponse.usage,
+            ...errorUsage(parsedResponse.usage),
           });
           lastFailure = failure;
           continue;
@@ -3387,7 +3410,7 @@ export class Gateway {
           outcome: category,
           httpStatus: transportResponse.status,
           providerRequestId: parsedResponse.providerRequestId,
-          usage: parsedResponse.usage,
+          ...errorUsage(parsedResponse.usage),
         });
         return failure;
       }
@@ -3965,7 +3988,7 @@ export class Gateway {
             outcome: category,
             httpStatus: transportResponse.status,
             providerRequestId: parsedResponse.providerRequestId,
-            usage: parsedResponse.usage,
+            ...errorUsage(parsedResponse.usage),
           });
           lastFailure = failure;
           continue;
@@ -3976,7 +3999,7 @@ export class Gateway {
           outcome: category,
           httpStatus: transportResponse.status,
           providerRequestId: parsedResponse.providerRequestId,
-          usage: parsedResponse.usage,
+          ...errorUsage(parsedResponse.usage),
         });
         return failure;
       }

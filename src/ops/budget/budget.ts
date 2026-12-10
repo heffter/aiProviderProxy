@@ -59,6 +59,18 @@ export function estimateEventCost(
   if (event.inputTokens === null || event.outputTokens === null) {
     return undefined;
   }
+  // Zero tokens cost nothing at any price (a complete upstream error is an
+  // estimated zero, Q12), so a missing price must not make it unpriced.
+  if (
+    event.inputTokens === 0 &&
+    event.outputTokens === 0 &&
+    !event.cacheReadTokens &&
+    !event.cacheWriteShortTokens &&
+    !event.cacheWriteLongTokens &&
+    !event.subInferences?.length
+  ) {
+    return 0;
+  }
   let cost = priceUsage(snapshot, {
     provider: event.provider,
     model: event.nativeModel,

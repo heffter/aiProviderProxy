@@ -116,3 +116,93 @@ describe('usage honesty', () => {
     expect(hit.outputTokens).toBe(0);
   });
 });
+
+describe('a complete upstream error is a known zero (Q12, option B)', () => {
+  // The provider answered with an error status and a full body: nothing was
+  // generated, so the attempt is an estimated zero, not unknown usage. A
+  // connection failure stays uncertain: the request may have been processed.
+  function failing(fail: () => Promise<never> | Promise<object>) {
+    const attempts: CanonicalUsageEvent[] = [];
+    const sinks = new EventSinkRegistry();
+    sinks.register({
+      name: 'capture',
+      onAttemptFinal: (e) => {
+        attempts.push(e);
+      },
+      onLogicalRequestFinal: (e) => {
+        attempts.push(e);
+      },
+    });
+    const gateway = createGateway({
+      config: defaultConfig(),
+      registry: buildProviderRegistry({
+        env: {
+          ...env,
+          OPENAI_API_KEY: 'sk-openai-envkey',
+        } as NodeJS.ProcessEnv,
+      }),
+      transport: fail as unknown as Transport,
+      sinks,
+      outbox: new TokemetryOutbox({ database: new Database(':memory:') }),
+    });
+    return { gateway, attempts };
+  }
+  const rateLimited = async () => ({
+    status: 429,
+    headers: { 'retry-after': '3' },
+    body: JSON.stringify({
+      type: 'error',
+      error: { type: 'rate_limit_error', message: 'slow down' },
+    }),
+  });
+
+  it.each([
+    ['messages', request],
+    [
+      'responses',
+      {
+        method: 'POST',
+        url: '/v1/responses',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'gpt-4o', input: 'hi' }),
+      },
+    ],
+    [
+      'chat',
+      {
+        method: 'POST',
+        url: '/v1/chat/completions',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'gpt-4o',
+          messages: [{ role: 'user', content: 'hi' }],
+        }),
+      },
+    ],
+  ] as Array<[string, GatewayRequest]>)(
+    'records a %s 429 as an estimated zero',
+    async (_name, req) => {
+      const { gateway, attempts } = failing(rateLimited);
+      const res = await gateway.handle(req);
+      expect(res.status).toBe(429);
+      expect(attempts.length).toBeGreaterThan(0);
+      for (const e of attempts) {
+        expect(e.provenance).toBe('estimated');
+        expect(e.inputTokens).toBe(0);
+        expect(e.outputTokens).toBe(0);
+      }
+    },
+  );
+
+  it('keeps a connection failure uncertain', async () => {
+    const { gateway, attempts } = failing(async () => {
+      throw new Error('socket hang up');
+    });
+    await gateway.handle(request);
+    expect(attempts.length).toBeGreaterThan(0);
+    for (const e of attempts) {
+      expect(e.provenance).toBe('uncertain');
+      expect(e.inputTokens).toBeNull();
+    }
+  });
+});

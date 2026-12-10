@@ -203,6 +203,11 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Changed
 
+- An upstream error that arrives complete (for example a 429 or 500) is now
+  recorded as zero tokens with provenance `estimated` instead of `uncertain`.
+  Its budget reservation is released instead of being held until
+  `aipp budget release`, and Tokemetry no longer counts it as a call with
+  unknown usage. Connection failures and cut-off streams stay `uncertain`.
 - When a hop fails upstream and every remaining fallback is excluded by
   eligibility, the client now gets the upstream error (for example 429 with
   `retry-after`) plus an `x-aipp-eligibility-excluded` header, instead of a 403. Clients retry a 429 or 5xx but stop on a 403.
