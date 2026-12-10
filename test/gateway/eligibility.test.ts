@@ -79,7 +79,20 @@ function harness(config: Config, respond: (url: string) => number) {
   const transport: Transport = async (req) => {
     calls.push(req);
     const status = respond(req.url);
-    return { status, headers: {}, body: status === 200 ? glmOk : '{}' };
+    return {
+      status,
+      headers: (status === 429 ? { 'retry-after': '7' } : {}) as Record<
+        string,
+        string
+      >,
+      body:
+        status === 200
+          ? glmOk
+          : JSON.stringify({
+              type: 'error',
+              error: { type: 'rate_limit_error', message: 'slow down' },
+            }),
+    };
   };
   const gateway = createGateway({
     config,
@@ -235,8 +248,11 @@ describe('eligibility in the messages hop loop', () => {
     const res = await gateway.handle(messages());
     expect(calls.some(toZai)).toBe(false);
     expect(calls.filter(toAnthropic).length).toBeGreaterThan(0);
-    expect(res.status).toBe(403);
-    expect(String(res.body)).toContain(
+    // Owner decision Q10 (B): the client gets the upstream error it can
+    // retry (429 with retry-after), not a 403; the exclusion rides along.
+    expect(res.status).toBe(429);
+    expect(res.headers['retry-after']).toBe('7');
+    expect(res.headers['x-aipp-eligibility-excluded']).toBe(
       'eligibility:disallowed:zai/default/configured',
     );
     // The upstream attempt is recorded; the refusal is not dispatched.
@@ -269,6 +285,46 @@ describe('eligibility in the messages hop loop', () => {
       'eligibility:disallowed:anthropic/default/configured',
       'eligibility:disallowed:zai/default/configured',
     ]);
+  });
+});
+
+describe('upstream error after an excluded fallback (Q10, option B)', () => {
+  const cascade = () =>
+    harness(cascadeConfig([disallow('zai')]), (url) =>
+      url.includes('anthropic.com') ? 429 : 200,
+    );
+
+  it('relays the 429 on /v1/responses with the exclusion header', async () => {
+    const { gateway, calls } = cascade();
+    const res = await gateway.handle({
+      method: 'POST',
+      url: '/v1/responses',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'claude-sonnet-4-5', input: 'hi' }),
+    });
+    expect(calls.some(toZai)).toBe(false);
+    expect(res.status).toBe(429);
+    expect(res.headers['x-aipp-eligibility-excluded']).toContain(
+      'zai/default/configured',
+    );
+  });
+
+  it('relays the 429 on /v1/chat/completions with the exclusion header', async () => {
+    const { gateway, calls } = cascade();
+    const res = await gateway.handle({
+      method: 'POST',
+      url: '/v1/chat/completions',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-5',
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    expect(calls.some(toZai)).toBe(false);
+    expect(res.status).toBe(429);
+    expect(res.headers['x-aipp-eligibility-excluded']).toContain(
+      'zai/default/configured',
+    );
   });
 });
 

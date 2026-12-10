@@ -65,15 +65,23 @@ not affect the decision. An unknown field is a config error.
 
 ## What happens to an excluded hop
 
-- **Messages** (`/v1/messages`): the hop is skipped without an upstream call,
-  like a cooling provider. A skipped account moves on to the provider's next
-  account, as an auth failure would. Otherwise the next candidate is marked as
-  a fallback from it with trigger `eligibility`. If no candidate remains, the
-  request fails with HTTP 403 `permission_error` naming every excluded tuple,
-  and a not-dispatched `policy_rejected` event is recorded.
-- **Responses, Chat Completions and count_tokens** each have a single hop. An
-  excluded hop is refused with HTTP 403 before dispatch. The OpenAI surfaces
-  use the code `route_not_eligible`.
+- **Messages, Responses and Chat Completions** (`/v1/messages`,
+  `/v1/responses`, `/v1/chat/completions`): the hop is skipped without an
+  upstream call, like a cooling provider. A skipped account moves on to the
+  provider's next account, as an auth failure would. Otherwise the next
+  candidate is marked as a fallback from it with trigger `eligibility`. When no
+  candidate remains, a not-dispatched `policy_rejected` event is recorded and:
+  - if an earlier hop failed upstream (for example a 429 or a 5xx), the client
+    gets that upstream error, as it would have without the fallback, with
+    `retry-after` where the provider sent one. The response adds the header
+    `x-aipp-eligibility-excluded` listing the excluded tuples. Clients retry a
+    429 or 5xx but stop on a 403, so a short rate limit stays recoverable
+    (owner decision Q10);
+  - if nothing was sent upstream, the request fails with HTTP 403
+    `permission_error` naming every excluded tuple. The OpenAI surfaces use the
+    code `route_not_eligible`.
+- **count_tokens** has a single hop. An excluded hop is refused with HTTP 403
+  before dispatch.
 
 Every attempt that follows a skipped hop carries the reasons, in the form
 `eligibility:<status>:<provider>/<account>/<credential>`. They appear in:

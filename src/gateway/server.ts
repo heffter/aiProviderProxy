@@ -1160,6 +1160,25 @@ export class Gateway {
     }
   }
 
+  /**
+   * The saved upstream error, marked with the hops eligibility excluded.
+   * A client retries a 429 or 5xx (honouring retry-after) but stops on a 403,
+   * so an upstream failure followed only by excluded fallbacks is answered
+   * with the upstream error (owner decision Q10, option B).
+   */
+  private static withExclusions(
+    failure: GatewayResponse,
+    reasons: readonly string[],
+  ): GatewayResponse {
+    return {
+      ...failure,
+      headers: {
+        ...failure.headers,
+        'x-aipp-eligibility-excluded': reasons.join(', '),
+      },
+    };
+  }
+
   /** The client-facing text for a refused hop (Task 34). */
   private static eligibilityMessage(reasons: readonly string[]): string {
     return (
@@ -2232,6 +2251,9 @@ export class Gateway {
     // emits the logical-request event.
     const accountCursor = new Map<string, number>();
     let firstHop = true;
+    // The error the client would have got from the last upstream failure,
+    // kept in case every remaining hop is then excluded (owner decision Q10).
+    let lastFailure: GatewayResponse | undefined;
     // What the dispatched hop changed in the request (Task 35).
     let transforms: string[] = [];
     while (queue.length > 0) {
@@ -2289,6 +2311,9 @@ export class Gateway {
           success: false,
           outcome: 'policy_rejected',
         });
+        if (lastFailure) {
+          return Gateway.withExclusions(lastFailure, exclusions);
+        }
         return errorResponse(
           anthropicError(
             'permission_error',
@@ -2478,6 +2503,12 @@ export class Gateway {
           : adapter.classifyError({ cause });
         attempt.complete(categoryToTerminalState(category));
         this.recordProviderFailure(hop.provider, category, undefined);
+        const failure = errorResponse(
+          anthropicError(
+            categoryToAnthropicError(category),
+            'Upstream request failed',
+          ),
+        );
         if (
           !pinned &&
           (await this.advanceAfterFailure(
@@ -2491,16 +2522,12 @@ export class Gateway {
           ))
         ) {
           this.emitAttempt(ctx, attempt, { success: false, outcome: category });
+          lastFailure = failure;
           continue;
         }
         ctx.complete(categoryToTerminalState(category));
         this.emit(ctx, attempt, { success: false, outcome: category });
-        return errorResponse(
-          anthropicError(
-            categoryToAnthropicError(category),
-            'Upstream request failed',
-          ),
-        );
+        return failure;
       }
 
       const parsedResponse = adapter.parseResponse(transportResponse);
@@ -2519,6 +2546,15 @@ export class Gateway {
           category,
           transportResponse.status,
         );
+        // Task 35: a native route relays the provider's own error.
+        const failure = verbatim
+          ? relayUpstreamError(transportResponse, transforms)
+          : errorResponse(
+              anthropicError(
+                categoryToAnthropicError(category),
+                `Upstream error ${transportResponse.status}`,
+              ),
+            );
         if (
           !pinned &&
           (await this.advanceAfterFailure(
@@ -2538,6 +2574,7 @@ export class Gateway {
             providerRequestId: parsedResponse.providerRequestId,
             usage: parsedResponse.usage,
           });
+          lastFailure = failure;
           continue;
         }
         ctx.complete(categoryToTerminalState(category));
@@ -2548,16 +2585,7 @@ export class Gateway {
           providerRequestId: parsedResponse.providerRequestId,
           usage: parsedResponse.usage,
         });
-        // Task 35: a native route relays the provider's own error.
-        if (verbatim) {
-          return relayUpstreamError(transportResponse, transforms);
-        }
-        return errorResponse(
-          anthropicError(
-            categoryToAnthropicError(category),
-            `Upstream error ${transportResponse.status}`,
-          ),
-        );
+        return failure;
       }
 
       // Success: this hop wins the request.
@@ -3022,6 +3050,9 @@ export class Gateway {
     // its own eligibility check, continuation check and budget admission.
     const accountCursor = new Map<string, number>();
     let firstHop = true;
+    // The error the client would have got from the last upstream failure,
+    // kept in case every remaining hop is then excluded (owner decision Q10).
+    let lastFailure: GatewayResponse | undefined;
     while (queue.length > 0) {
       const resolved = queue.shift() as RoutingHop;
       // A Responses upstream receives the client's body as sent.
@@ -3074,6 +3105,9 @@ export class Gateway {
           success: false,
           outcome: 'policy_rejected',
         });
+        if (lastFailure) {
+          return Gateway.withExclusions(lastFailure, exclusions);
+        }
         return responsesErrorResponse(
           403,
           responsesError(
@@ -3274,6 +3308,11 @@ export class Gateway {
           : adapter.classifyError({ cause });
         attempt.complete(categoryToTerminalState(category));
         this.recordProviderFailure(resolved.provider, category, undefined);
+        const mapped = categoryToResponsesError(category);
+        const failure = responsesErrorResponse(
+          mapped.status,
+          responsesError(mapped.type, 'Upstream request failed'),
+        );
         if (
           await this.advanceAfterFailure(
             category,
@@ -3286,15 +3325,12 @@ export class Gateway {
           )
         ) {
           this.emitAttempt(ctx, attempt, { success: false, outcome: category });
+          lastFailure = failure;
           continue;
         }
         ctx.complete(categoryToTerminalState(category));
         this.emit(ctx, attempt, { success: false, outcome: category });
-        const mapped = categoryToResponsesError(category);
-        return responsesErrorResponse(
-          mapped.status,
-          responsesError(mapped.type, 'Upstream request failed'),
-        );
+        return failure;
       }
 
       const parsedResponse = adapter.parseResponse(transportResponse);
@@ -3313,6 +3349,17 @@ export class Gateway {
           category,
           transportResponse.status,
         );
+        // Task 35: a native route relays the provider's own error.
+        const mapped = categoryToResponsesError(category);
+        const failure = native
+          ? relayUpstreamError(transportResponse, outbound.transforms)
+          : responsesErrorResponse(
+              mapped.status,
+              responsesError(
+                mapped.type,
+                `Upstream error ${transportResponse.status}`,
+              ),
+            );
         if (
           await this.advanceAfterFailure(
             category,
@@ -3331,6 +3378,7 @@ export class Gateway {
             providerRequestId: parsedResponse.providerRequestId,
             usage: parsedResponse.usage,
           });
+          lastFailure = failure;
           continue;
         }
         ctx.complete(categoryToTerminalState(category));
@@ -3341,18 +3389,7 @@ export class Gateway {
           providerRequestId: parsedResponse.providerRequestId,
           usage: parsedResponse.usage,
         });
-        // Task 35: a native route relays the provider's own error.
-        if (native) {
-          return relayUpstreamError(transportResponse, outbound.transforms);
-        }
-        const mapped = categoryToResponsesError(category);
-        return responsesErrorResponse(
-          mapped.status,
-          responsesError(
-            mapped.type,
-            `Upstream error ${transportResponse.status}`,
-          ),
-        );
+        return failure;
       }
 
       attempt.complete('success', transportResponse.status);
@@ -3599,6 +3636,9 @@ export class Gateway {
     // attempt with its own eligibility check and budget admission.
     const accountCursor = new Map<string, number>();
     let firstHop = true;
+    // The error the client would have got from the last upstream failure,
+    // kept in case every remaining hop is then excluded (owner decision Q10).
+    let lastFailure: GatewayResponse | undefined;
     while (queue.length > 0) {
       const resolved = queue.shift() as RoutingHop;
       // Only the original hop may carry the client's credential (Task 33),
@@ -3650,6 +3690,9 @@ export class Gateway {
           success: false,
           outcome: 'policy_rejected',
         });
+        if (lastFailure) {
+          return Gateway.withExclusions(lastFailure, exclusions);
+        }
         return chatErrorResponse(
           403,
           chatError(
@@ -3855,6 +3898,11 @@ export class Gateway {
           : adapter.classifyError({ cause });
         attempt.complete(categoryToTerminalState(category));
         this.recordProviderFailure(resolved.provider, category, undefined);
+        const mapped = categoryToChatError(category);
+        const failure = chatErrorResponse(
+          mapped.status,
+          chatError(mapped.type, 'Upstream request failed'),
+        );
         if (
           await this.advanceAfterFailure(
             category,
@@ -3866,15 +3914,12 @@ export class Gateway {
           )
         ) {
           this.emitAttempt(ctx, attempt, { success: false, outcome: category });
+          lastFailure = failure;
           continue;
         }
         ctx.complete(categoryToTerminalState(category));
         this.emit(ctx, attempt, { success: false, outcome: category });
-        const mapped = categoryToChatError(category);
-        return chatErrorResponse(
-          mapped.status,
-          chatError(mapped.type, 'Upstream request failed'),
-        );
+        return failure;
       }
 
       const parsedResponse = adapter.parseResponse(transportResponse);
@@ -3893,6 +3938,18 @@ export class Gateway {
           category,
           transportResponse.status,
         );
+        // Task 35: a verbatim route relays the provider's own error.
+        const mapped = categoryToChatError(category);
+        const failure =
+          chatMode === 'verbatim'
+            ? relayUpstreamError(transportResponse, outbound.transforms)
+            : chatErrorResponse(
+                mapped.status,
+                chatError(
+                  mapped.type,
+                  `Upstream error ${transportResponse.status}`,
+                ),
+              );
         if (
           await this.advanceAfterFailure(
             category,
@@ -3910,6 +3967,7 @@ export class Gateway {
             providerRequestId: parsedResponse.providerRequestId,
             usage: parsedResponse.usage,
           });
+          lastFailure = failure;
           continue;
         }
         ctx.complete(categoryToTerminalState(category));
@@ -3920,15 +3978,7 @@ export class Gateway {
           providerRequestId: parsedResponse.providerRequestId,
           usage: parsedResponse.usage,
         });
-        // Task 35: a verbatim route relays the provider's own error.
-        if (chatMode === 'verbatim') {
-          return relayUpstreamError(transportResponse, outbound.transforms);
-        }
-        const mapped = categoryToChatError(category);
-        return chatErrorResponse(
-          mapped.status,
-          chatError(mapped.type, `Upstream error ${transportResponse.status}`),
-        );
+        return failure;
       }
 
       attempt.complete('success', transportResponse.status);

@@ -203,6 +203,9 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Changed
 
+- When a hop fails upstream and every remaining fallback is excluded by
+  eligibility, the client now gets the upstream error (for example 429 with
+  `retry-after`) plus an `x-aipp-eligibility-excluded` header, instead of a 403. Clients retry a 429 or 5xx but stop on a 403.
 - `POST /v1/estimate` no longer falls back to a built-in price table. For a
   model the Tokemetry snapshot does not price, it returns the token counts
   with `estimated_cost_usd: null` and `pricing_source: "unpriced"`, instead of
