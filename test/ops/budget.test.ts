@@ -207,6 +207,39 @@ describe('a failed spend write (Task 54.4, 54.5)', () => {
   });
 });
 
+describe('threshold alerts (Task 54.12)', () => {
+  it('marks a threshold fired only when an alert was actually sent', () => {
+    // The alert manager suppresses a repeat within its cooldown (keyed without
+    // the day), so 95% at 23:58 swallowed the next day's 95% at 00:02.
+    let suppress = true;
+    let calls = 0;
+    const m = new BudgetManager(
+      config({ dailyUsd: 10, hourlyUsd: 100, alertThresholds: [50] }),
+      {
+        database: new Database(':memory:'),
+        now: () => T0,
+        pricing: fixedPricing(PRICES),
+        alerts: {
+          fireThreshold: () => {
+            calls += 1;
+            return suppress ? null : { id: 'a1' };
+          },
+          fireBreach: () => null,
+        },
+      },
+    );
+    void m.recordSpend(6, 'x'); // 60%: suppressed
+    expect(calls).toBe(1);
+    void m.recordSpend(0.1, 'x'); // still due, tried again
+    expect(calls).toBe(2);
+    suppress = false;
+    void m.recordSpend(0.1, 'x'); // sent now
+    expect(calls).toBe(3);
+    void m.recordSpend(0.1, 'x'); // fired: not repeated that day
+    expect(calls).toBe(3);
+  });
+});
+
 describe('window rollover', () => {
   it('resets the daily cache when the clock crosses midnight', () => {
     const clock = { t: T0 };

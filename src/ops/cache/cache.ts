@@ -24,23 +24,6 @@ import type Database from 'better-sqlite3';
 import { applySqlitePragmas, openDb } from '../sqlite.js';
 import { dataFile } from '../trackers/paths.js';
 
-/** Request fields that affect the response and so key the cache. */
-export const CACHE_KEY_FIELDS = [
-  'max_tokens',
-  'messages',
-  'metadata',
-  'model',
-  'stop_sequences',
-  'stream',
-  'system',
-  'temperature',
-  'thinking',
-  'tool_choice',
-  'tools',
-  'top_k',
-  'top_p',
-] as const;
-
 /**
  * Request context outside the body that changes what the upstream returns, or
  * who may see it. `credential` must be a non-secret fingerprint (see
@@ -50,6 +33,11 @@ export interface CacheScope {
   credential?: string;
   anthropicBeta?: string;
   anthropicVersion?: string;
+  /**
+   * The tools the tool policy stripped, if any (Task 54.10): requests with
+   * the same body but different tool decisions must not share an answer.
+   */
+  toolsDenied?: string;
 }
 
 /** A one-way, non-reversible fingerprint of a credential for cache scoping. */
@@ -60,22 +48,20 @@ export function credentialFingerprint(secret: string): string {
 }
 
 /**
- * SHA-256 cache key over the canonical (sorted) request fields plus the
- * request scope.
+ * SHA-256 cache key over the whole request body (top-level keys sorted) plus
+ * the request scope. Every field is keyed (Task 54.10): an allowlist missed
+ * fields that change the answer, such as `output_format` or `mcp_servers`,
+ * and a field the gateway does not know costs at most a cache miss.
  */
 export function computeCacheKey(
   body: Record<string, unknown>,
   scope: CacheScope = {},
 ): string {
-  const canonical: Record<string, unknown> = {};
-  for (const field of CACHE_KEY_FIELDS) {
-    if (body[field] !== undefined) {
-      canonical[field] = body[field];
-    }
-  }
   const ordered: Record<string, unknown> = {};
-  for (const k of Object.keys(canonical).sort()) {
-    ordered[k] = canonical[k];
+  for (const k of Object.keys(body).sort()) {
+    if (body[k] !== undefined) {
+      ordered[k] = body[k];
+    }
   }
   const scoped = {
     body: ordered,
@@ -83,6 +69,7 @@ export function computeCacheKey(
       credential: scope.credential ?? null,
       anthropicBeta: scope.anthropicBeta ?? null,
       anthropicVersion: scope.anthropicVersion ?? null,
+      toolsDenied: scope.toolsDenied ?? null,
     },
   };
   return createHash('sha256').update(JSON.stringify(scoped)).digest('hex');

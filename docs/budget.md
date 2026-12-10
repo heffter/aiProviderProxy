@@ -48,7 +48,9 @@ egress guard.
   restart has prices at once.
 - When the snapshot expires (`pricingTtlMinutes`), it is refreshed in the
   background. A failed refresh keeps the previous snapshot and records the
-  error. No request ever waits for pricing.
+  error, and the next try waits 5 seconds, doubling per failure up to 5
+  minutes (Task 54.11); before, an unreachable Tokemetry meant a fetch and a
+  warning for every request. No request ever waits for pricing.
 - Prices per category are input, output, cache read, and the two Anthropic
   cache-write tiers.
   - Anthropic reports input excluding the cache, so the categories add up.
@@ -150,7 +152,9 @@ The anomaly detector does not need to be on. There are two kinds:
 - **Threshold.** One alert per entry in `budget.alertThresholds` (default
   50, 80 and 95), the first time the day's booked spend plus open liability
   reaches that percent of `dailyUsd`. Each fires once per day, including
-  while another ceiling is breached. Liability counts, so an alert can fire at
+  while another ceiling is breached. An alert the alert manager suppressed
+  (its cooldown, or alerts turned off) stays due and is sent on a later
+  event, so a threshold crossed just after midnight is not lost (Task 54.12). Liability counts, so an alert can fire at
   admission, before the call has cost anything. 95% and above is critical,
   80% a warning, and the rest info.
 - **Breach.** When an admission hits a ceiling (`daily`, `hourly` or

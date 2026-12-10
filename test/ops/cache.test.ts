@@ -33,17 +33,35 @@ function cache(cfg: CacheConfig, clock = { t: T0 }) {
 }
 
 describe('computeCacheKey', () => {
-  it('is stable under field order and ignores non-keyed fields', () => {
-    const a = {
-      model: 'm',
-      messages: [{ role: 'user', content: 'hi' }],
-      unrelated: 1,
-    };
-    const b = {
-      messages: [{ role: 'user', content: 'hi' }],
-      model: 'm',
-    };
+  it('is stable under field order', () => {
+    const a = { model: 'm', messages: [{ role: 'user', content: 'hi' }] };
+    const b = { messages: [{ role: 'user', content: 'hi' }], model: 'm' };
     expect(computeCacheKey(a)).toBe(computeCacheKey(b));
+  });
+
+  it('keys on every body field, including ones it does not know (Task 54.10)', () => {
+    // An allowlist missed output_format, service_tier, container, mcp_servers
+    // and context_management, so requests differing only there shared an
+    // answer. A field the gateway does not know costs at most a cache miss.
+    const base = { model: 'm', messages: [{ role: 'user', content: 'hi' }] };
+    const k = computeCacheKey(base);
+    for (const extra of [
+      { output_format: { type: 'json_schema', schema: {} } },
+      { service_tier: 'standard_only' },
+      { container: 'container_1' },
+      { mcp_servers: [{ type: 'url', url: 'https://mcp.example.com' }] },
+      { context_management: { edits: [] } },
+      { some_future_field: 1 },
+    ]) {
+      expect(computeCacheKey({ ...base, ...extra })).not.toBe(k);
+    }
+  });
+
+  it('keys on the tool decision (Task 54.10)', () => {
+    const body = { model: 'm', messages: [{ role: 'user', content: 'hi' }] };
+    expect(computeCacheKey(body, { toolsDenied: 'bash' })).not.toBe(
+      computeCacheKey(body, { toolsDenied: 'web_search' }),
+    );
   });
 
   it('keys on thinking, metadata and stream (Task 29)', () => {

@@ -92,13 +92,31 @@ export interface PriceSnapshotStoreOptions {
   fetchSnapshot?: () => Promise<PriceSnapshot>;
   now?: () => Date;
   warn?: (message: string) => void;
+  /**
+   * Wait after a failed refresh before {@link PriceSnapshotStore.refreshIfExpired}
+   * tries again, doubled per consecutive failure (Task 54.11). Default
+   * {@link DEFAULT_PRICING_RETRY_BASE_MS}.
+   */
+  retryBaseMs?: number;
+  /** Longest such wait. Default {@link DEFAULT_PRICING_RETRY_MAX_MS}. */
+  retryMaxMs?: number;
 }
+
+/**
+ * Back-off after a failed price refresh (Task 54.11): without it, an expired
+ * snapshot and an unreachable Tokemetry meant a fetch and a warning for every
+ * request.
+ */
+export const DEFAULT_PRICING_RETRY_BASE_MS = 5_000;
+export const DEFAULT_PRICING_RETRY_MAX_MS = 300_000;
 
 /** The process-wide holder of the current price snapshot. */
 export class PriceSnapshotStore implements PriceSource {
   private snapshot: PriceSnapshot | undefined;
   private inFlight: Promise<void> | undefined;
   private lastError: string | undefined;
+  private failures = 0;
+  private retryAt = 0;
   private readonly now: () => Date;
   private readonly warn: (message: string) => void;
 
@@ -165,10 +183,21 @@ export class PriceSnapshotStore implements PriceSource {
         const next = await fetchSnapshot();
         this.snapshot = next;
         this.lastError = undefined;
+        this.failures = 0;
+        this.retryAt = 0;
         this.persist(next);
       } catch (err) {
         this.lastError = err instanceof Error ? err.message : String(err);
-        this.warn(`pricing: refresh failed: ${this.lastError}`);
+        this.failures += 1;
+        const wait = Math.min(
+          this.options.retryMaxMs ?? DEFAULT_PRICING_RETRY_MAX_MS,
+          (this.options.retryBaseMs ?? DEFAULT_PRICING_RETRY_BASE_MS) *
+            2 ** (this.failures - 1),
+        );
+        this.retryAt = this.now().getTime() + wait;
+        this.warn(
+          `pricing: refresh failed: ${this.lastError} (next try in ${Math.round(wait / 1000)}s)`,
+        );
       } finally {
         this.inFlight = undefined;
       }
@@ -176,8 +205,17 @@ export class PriceSnapshotStore implements PriceSource {
     return this.inFlight;
   }
 
+  /**
+   * Start a refresh when the snapshot is missing or expired, unless a recent
+   * failure is still backing off (Task 54.11). {@link refresh} itself always
+   * tries.
+   */
   refreshIfExpired(): void {
-    if (!this.snapshot || isStale(this.snapshot, this.now())) {
+    const now = this.now();
+    if (now.getTime() < this.retryAt) {
+      return;
+    }
+    if (!this.snapshot || isStale(this.snapshot, now)) {
       void this.refresh();
     }
   }

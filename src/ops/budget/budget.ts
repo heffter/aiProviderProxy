@@ -230,6 +230,7 @@ export const DEFAULT_BUSY_RETRY_DELAY_MS = 100;
  * interface keeps the ledger free of the alert store and webhook delivery.
  */
 export interface BudgetAlertTarget {
+  /** Returns the alert, or null or undefined when none was sent. */
   fireThreshold(
     threshold: number,
     currentPercent: number,
@@ -581,13 +582,17 @@ export class BudgetManager {
       // daily thresholds (check() reports none while a ceiling is breached).
       this.ensureWindows();
       for (const threshold of this.newThresholds()) {
-        this.alerts.fireThreshold(
+        const sent = this.alerts.fireThreshold(
           threshold,
           this.dailyPercent(),
           this.dailyCache,
           this.config.dailyUsd,
         );
-        this.markThresholdFired(threshold);
+        // A suppressed alert (cooldown, alerts off) stays due, or the day's
+        // threshold would be lost (Task 54.12).
+        if (sent !== null && sent !== undefined) {
+          this.markThresholdFired(threshold);
+        }
       }
     } catch {
       // Alerts are advisory; the ledger is the source of truth.

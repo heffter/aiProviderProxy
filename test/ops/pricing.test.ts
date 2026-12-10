@@ -248,6 +248,46 @@ describe('PriceSnapshotStore', () => {
     expect(warnings.join()).toMatch(/refresh failed/);
   });
 
+  it('backs off after a failed refresh instead of fetching per request (Task 54.11)', async () => {
+    // Tokemetry down with an expired snapshot used to mean one fetch and one
+    // warning for every request, twice (admission and settlement).
+    let fetches = 0;
+    let clock = NOW;
+    const warnings: string[] = [];
+    const store = new PriceSnapshotStore({
+      now: () => clock,
+      warn: (m) => warnings.push(m),
+      retryBaseMs: 5_000,
+      retryMaxMs: 60_000,
+      fetchSnapshot: async () => {
+        fetches += 1;
+        throw new Error('connect ECONNREFUSED');
+      },
+    });
+    const settle = () => new Promise((r) => setImmediate(r));
+    const at = (ms: number) => new Date(NOW.getTime() + ms);
+    store.refreshIfExpired();
+    await settle();
+    for (let i = 0; i < 10; i += 1) {
+      store.refreshIfExpired(); // every request within the back-off
+      await settle();
+    }
+    expect(fetches).toBe(1);
+    expect(warnings).toHaveLength(1);
+    clock = at(5_001); // first back-off elapsed: one more try
+    store.refreshIfExpired();
+    await settle();
+    expect(fetches).toBe(2);
+    clock = at(5_001 + 9_999); // the second back-off is twice as long
+    store.refreshIfExpired();
+    await settle();
+    expect(fetches).toBe(2);
+    clock = at(5_001 + 10_001);
+    store.refreshIfExpired();
+    await settle();
+    expect(fetches).toBe(3);
+  });
+
   it('shares one fetch between concurrent refreshes', async () => {
     let fetches = 0;
     const store = new PriceSnapshotStore({

@@ -90,7 +90,8 @@ sections:
   "routing": { "mode": "standard", "cooldown": { "enabled": true } },
   "budget": { "enabled": false, "dailyUsd": 50, "onBreach": "downgrade" },
   // Off by default. When on, only requests with an explicit temperature of 0
-  // are cached, keyed per credential and anthropic-beta/version header.
+  // are cached, keyed on the whole body, the credential, the
+  // anthropic-beta/version headers and the tool-policy decision.
   "cache": { "enabled": false },
   "contentLog": { "enabled": true, "retentionDays": 7 },
   "integrations": { "tokemetry": { "enabled": false } },

@@ -19,6 +19,7 @@ import { TokemetryOutbox } from '../../src/integrations/tokemetry/index.js';
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
 import type { Transport } from '../../src/providers/types.js';
 import { ResponseCache } from '../../src/ops/cache/index.js';
+import { ToolAuthorizer } from '../../src/tools/index.js';
 
 const env = { ANTHROPIC_API_KEY: 'sk-ant-api03-envkey' } as NodeJS.ProcessEnv;
 
@@ -31,7 +32,7 @@ const anthropicOk = JSON.stringify({
   usage: { input_tokens: 3, output_tokens: 1 },
 });
 
-function harness(cache: ResponseCache) {
+function harness(cache: ResponseCache, toolAuthorizer?: ToolAuthorizer) {
   const events: CanonicalUsageEvent[] = [];
   let calls = 0;
   const sinks = new EventSinkRegistry();
@@ -52,6 +53,7 @@ function harness(cache: ResponseCache) {
     sinks,
     outbox,
     cache,
+    toolAuthorizer,
   };
   return { gateway: createGateway(deps), events, outbox, calls: () => calls };
 }
@@ -158,5 +160,46 @@ describe('response cache', () => {
     await gateway.handle(messages({ temperature: 0.9 }));
     await gateway.handle(messages({ temperature: 0.9 }));
     expect(calls()).toBe(2); // both dispatched; no cache
+  });
+});
+
+describe('response cache and the tool policy (Task 54.10)', () => {
+  const tools = (names: string[]) => ({
+    tools: names.map((name) => ({ name, input_schema: { type: 'object' } })),
+  });
+
+  it('never serves a cached answer to a request the tool policy refuses', async () => {
+    const { gateway, calls } = harness(
+      cache(),
+      new ToolAuthorizer({ enabled: true }),
+    );
+    // The search pack allows web_search; the answer is cached.
+    const a = await gateway.handle(
+      messages(tools(['web_search']), { 'x-task-type': 'search' }),
+    );
+    expect(a.status).toBe(200);
+    // The code pack denies it: the same body must be refused, not replayed.
+    const b = await gateway.handle(
+      messages(tools(['web_search']), { 'x-task-type': 'code' }),
+    );
+    expect(b.status).toBe(403);
+    expect(b.headers['x-aipp-cache']).toBeUndefined();
+    expect(calls()).toBe(1);
+  });
+
+  it('keys the cache on the tool decision', async () => {
+    const { gateway, calls } = harness(
+      cache(),
+      new ToolAuthorizer({ enabled: true }),
+    );
+    // Same body; search strips bash, code strips web_search.
+    await gateway.handle(
+      messages(tools(['bash', 'web_search']), { 'x-task-type': 'search' }),
+    );
+    const b = await gateway.handle(
+      messages(tools(['bash', 'web_search']), { 'x-task-type': 'code' }),
+    );
+    expect(b.headers['x-aipp-cache']).toBeUndefined();
+    expect(calls()).toBe(2);
   });
 });

@@ -20,3 +20,17 @@ D-005 kept the exact-match response cache, enabled by default. Coding-agent turn
 
 - No behaviour change for users who never relied on the cache.
 - Existing cached entries are orphaned by the key change and expire by TTL.
+
+## Amendment, 2026-12-10 (Task 54.10)
+
+A code review found two gaps, both fixed:
+
+- The key listed the body fields it used, and missed fields that change the
+  answer (`output_format`, `service_tier`, `container`, `mcp_servers`,
+  `context_management`). The key now covers the whole body; an unknown field
+  costs at most a miss.
+- The lookup ran before tool authorization, so a cached answer could reach a
+  request whose tool pack refuses or strips those tools. The lookup now runs
+  after it, and the tool decision is part of the key.
+
+Entries cached before the change are orphaned and expire by TTL.

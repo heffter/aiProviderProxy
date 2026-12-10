@@ -2221,13 +2221,62 @@ export class Gateway {
       );
     }
 
+    // Budget admission runs per hop, right before dispatch (Task 36).
+
+    // Tool authorization runs once (pack policy is provider-agnostic) against a
+    // primary attempt so a full denial is recorded and returned before dispatch.
+    let toolsDeniedHeader: string | undefined;
+    const requestedTools = requestedToolNames(parsed.request.tools);
+    if (requestedTools.length > 0) {
+      const decision = decideToolEnforcement(
+        this.toolAuthorizer,
+        request.headers,
+        header(request.headers, 'x-claude-code-session-id') ?? '',
+        requestedTools,
+      );
+      if (decision.action === 'reject') {
+        const attempt = ctx.startAttempt({
+          provider: primaryHop.provider,
+          upstreamProtocol:
+            primaryHop.provider === 'anthropic' ? 'anthropic' : 'openai_chat',
+          routedModel: primaryHop.model,
+          nativeModel: primaryHop.model,
+          routing: this.hopRouting(route, primaryHop),
+        });
+        attempt.complete('policy_rejected');
+        ctx.complete('policy_rejected');
+        this.emit(ctx, attempt, {
+          notDispatched: true,
+          success: false,
+          outcome: 'policy_rejected',
+        });
+        return errorResponse(
+          anthropicError(
+            'permission_error',
+            'All requested tools are denied by the active tool pack policy ' +
+              `(denied: ${decision.result.deniedHeader}).`,
+          ),
+        );
+      }
+      if (decision.action === 'strip') {
+        stripDeniedTools(parsed.request, new Set(decision.result.allowed));
+        toolsDeniedHeader = decision.result.deniedHeader;
+      }
+    }
+
     // Response cache: on a deterministic request, replay an exact-match hit
     // without dispatching upstream. A hit consumed no provider tokens, so its
-    // event is emitted locally but excluded from Tokemetry export.
+    // event is emitted locally but excluded from Tokemetry export. It runs
+    // after tool authorization, and the tool decision is part of the key, so
+    // a cached answer never reaches a request the policy refuses or strips
+    // differently (Task 54.10).
     const cacheBody = parsed.request.raw as Record<string, unknown>;
     const cacheKey =
       this.deps.cache && !this.deps.cache.shouldBypass(cacheBody)
-        ? computeCacheKey(cacheBody, cacheScopeFor(request.headers, primaryHop))
+        ? computeCacheKey(cacheBody, {
+            ...cacheScopeFor(request.headers, primaryHop),
+            toolsDenied: toolsDeniedHeader,
+          })
         : undefined;
     if (this.deps.cache && cacheKey) {
       const cached = this.deps.cache.get(cacheKey);
@@ -2269,49 +2318,6 @@ export class Gateway {
           headers: hitHeaders,
           body: JSON.stringify(cached),
         };
-      }
-    }
-
-    // Budget admission runs per hop, right before dispatch (Task 36).
-
-    // Tool authorization runs once (pack policy is provider-agnostic) against a
-    // primary attempt so a full denial is recorded and returned before dispatch.
-    let toolsDeniedHeader: string | undefined;
-    const requestedTools = requestedToolNames(parsed.request.tools);
-    if (requestedTools.length > 0) {
-      const decision = decideToolEnforcement(
-        this.toolAuthorizer,
-        request.headers,
-        header(request.headers, 'x-claude-code-session-id') ?? '',
-        requestedTools,
-      );
-      if (decision.action === 'reject') {
-        const attempt = ctx.startAttempt({
-          provider: primaryHop.provider,
-          upstreamProtocol:
-            primaryHop.provider === 'anthropic' ? 'anthropic' : 'openai_chat',
-          routedModel: primaryHop.model,
-          nativeModel: primaryHop.model,
-          routing: this.hopRouting(route, primaryHop),
-        });
-        attempt.complete('policy_rejected');
-        ctx.complete('policy_rejected');
-        this.emit(ctx, attempt, {
-          notDispatched: true,
-          success: false,
-          outcome: 'policy_rejected',
-        });
-        return errorResponse(
-          anthropicError(
-            'permission_error',
-            'All requested tools are denied by the active tool pack policy ' +
-              `(denied: ${decision.result.deniedHeader}).`,
-          ),
-        );
-      }
-      if (decision.action === 'strip') {
-        stripDeniedTools(parsed.request, new Set(decision.result.allowed));
-        toolsDeniedHeader = decision.result.deniedHeader;
       }
     }
 

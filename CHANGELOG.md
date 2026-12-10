@@ -57,6 +57,11 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- A failed price refresh backs off (5 s doubling, up to 5 min) instead of
+  fetching and warning on every request while Tokemetry is down
+  (Task 54.11).
+- A budget threshold alert suppressed by the alert cooldown stays due, so a
+  threshold crossed just after midnight UTC is still reported (Task 54.12).
 - `npm start` pointed at a file the build does not produce (Task 54.7).
 - The local history log records cache writes (`cacheWriteTokens`); a cached
   Claude Code prompt looked like a few input tokens there (Task 54.8).
@@ -157,6 +162,11 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Security
 
+- Response cache (when enabled): the key covers the whole request body, so
+  requests that differ only in `output_format`, `mcp_servers` or similar no
+  longer share an answer, and the lookup runs after tool authorization with
+  the tool decision in the key, so a cached answer never bypasses a tool
+  pack (Task 54.10).
 - The egress guard refuses the IPv6 tunnelling and translation ranges
   (6to4, Teredo, local NAT64, IPv4-translated) and deprecated site-local
   addresses (Task 54.9).
