@@ -11,10 +11,14 @@
 import { describe, it, expect } from 'vitest';
 import { request as httpRequest } from 'node:http';
 import { PassThrough } from 'node:stream';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createGateway } from '../../src/gateway/server.js';
 import { readRequestBody } from '../../src/gateway/intake.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig } from '../../src/config/index.js';
+import { RECORD_ENV_VAR } from '../../src/fixtures/recorder.js';
 import type { Transport, TransportRequest } from '../../src/providers/types.js';
 
 const env = { ANTHROPIC_API_KEY: 'sk-ant-api03-envkey' } as NodeJS.ProcessEnv;
@@ -193,5 +197,66 @@ describe('readRequestBody error handling', () => {
     expect((await pending).ok).toBe(false);
     // Without a remaining listener this emit would throw.
     expect(() => stream.emit('error', new Error('late reset'))).not.toThrow();
+  });
+});
+
+describe('fixture tap on the listening server (Task 1.3 merged with Task 27)', () => {
+  /** Every file written under `dir`, as text. */
+  function written(dir: string): string[] {
+    return readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((e) => e.isFile())
+      .map((e) => readFileSync(join(e.parentPath, e.name), 'utf8'));
+  }
+
+  it('records the client exchange after bounded intake, with no credential', async () => {
+    const corpus = mkdtempSync(join(tmpdir(), 'aipp-intake-tap-'));
+    const saved = process.env[RECORD_ENV_VAR];
+    process.env[RECORD_ENV_VAR] = corpus;
+    const { gateway, host, port } = await startGateway();
+    try {
+      const res = await fetch(`http://${host}:${port}/v1/messages`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-aipp-token': 'aipp-gateway-secret',
+          'x-api-key': 'sk-ant-api-secret',
+        },
+        body: JSON.stringify({
+          model: 'claude-haiku-4-5',
+          max_tokens: 16,
+          messages: [{ role: 'user', content: 'hello' }],
+        }),
+      });
+      expect(res.status).toBe(200);
+      await res.text();
+      const files = written(corpus);
+      expect(files.length).toBeGreaterThan(0);
+      for (const text of files) {
+        expect(text).not.toContain('aipp-gateway-secret');
+        expect(text).not.toContain('sk-ant-api-secret');
+      }
+    } finally {
+      gateway.close();
+      if (saved === undefined) delete process.env[RECORD_ENV_VAR];
+      else process.env[RECORD_ENV_VAR] = saved;
+      rmSync(corpus, { recursive: true, force: true });
+    }
+  });
+
+  it('records nothing for a body rejected by the size cap', async () => {
+    const corpus = mkdtempSync(join(tmpdir(), 'aipp-intake-tap-'));
+    const saved = process.env[RECORD_ENV_VAR];
+    process.env[RECORD_ENV_VAR] = corpus;
+    const { gateway, host, port } = await startGateway(64);
+    try {
+      const res = await postChunks(host, port, [Buffer.alloc(256, 'a')]);
+      expect(res.status).toBe(413);
+      expect(written(corpus)).toEqual([]);
+    } finally {
+      gateway.close();
+      if (saved === undefined) delete process.env[RECORD_ENV_VAR];
+      else process.env[RECORD_ENV_VAR] = saved;
+      rmSync(corpus, { recursive: true, force: true });
+    }
   });
 });
