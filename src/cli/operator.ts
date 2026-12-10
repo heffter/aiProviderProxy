@@ -109,6 +109,11 @@ export function doctorReport(config: Config, ctx: DoctorContext): Report {
   if (config.integrations.tokemetry.allowPrivateNetwork) {
     warn('integrations.tokemetry.allowPrivateNetwork is on');
   }
+  // The webhook opt-in adds a private origin to the egress allowlist too
+  // (Task 54.9).
+  if (config.alerts.webhookAllowPrivateNetwork) {
+    warn('alerts.webhookAllowPrivateNetwork is on');
+  }
 
   lines.push('', 'Providers');
   for (const { id, disabled } of ctx.providers) {
@@ -116,8 +121,16 @@ export function doctorReport(config: Config, ctx: DoctorContext): Report {
     const keyVar = ctx.keyEnv[id];
     let key = 'no key needed';
     if (entry?.credential) {
+      // A file reference that cannot be read throws; doctor reports it like
+      // any other unresolved reference instead of aborting (Task 54.9).
+      let resolved: string | undefined;
+      try {
+        resolved = resolveCredential(entry.credential, ctx.env);
+      } catch {
+        resolved = undefined;
+      }
       key =
-        resolveCredential(entry.credential, ctx.env) !== undefined
+        resolved !== undefined
           ? 'key: credentialRef'
           : 'key: credentialRef UNRESOLVED';
     } else if (keyVar) {
@@ -142,10 +155,22 @@ export function doctorReport(config: Config, ctx: DoctorContext): Report {
       `  budget: daily ${usd(budget.dailyUsd, 2)}, hourly ${usd(budget.hourlyUsd, 2)}, per request ${usd(budget.perRequestUsd, 2)}, on breach ${budget.onBreach}`,
     );
   }
+  // Prices are fetched only for budgets and cost anomaly detection, the same
+  // condition the runtime uses; without either, a missing snapshot is no
+  // problem (Task 54.9).
+  const pricesUsed =
+    budget.useTokemetryPricing &&
+    (budget.enabled || (config.anomaly.enabled && config.alerts.enabled));
   if (!ctx.pricing?.fetchedAt) {
-    warn(
-      'no price snapshot: every model is unpriced, so budgets admit with no liability',
-    );
+    if (pricesUsed) {
+      warn(
+        'no price snapshot: every model is unpriced, so budgets admit with no liability',
+      );
+    } else {
+      lines.push(
+        '  prices: none (not needed: budget and cost anomaly detection are off)',
+      );
+    }
   } else {
     lines.push(
       `  prices: ${ctx.pricing.knownModels} model(s), fetched ${ctx.pricing.fetchedAt}${ctx.pricing.stale ? ' (expired)' : ''}`,

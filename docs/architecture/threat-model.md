@@ -100,7 +100,11 @@ Controls:
   sees through decimal, octal and hex IPv4 and IPv4-mapped IPv6 spellings.
 - Connect time (Task 30, `src/net/egress.ts`): every outbound call goes through
   one undici Agent whose connector refuses private, loopback, link-local,
-  CGNAT, multicast and reserved addresses, including IPv4 embedded in IPv6. A
+  CGNAT, multicast and reserved addresses, including IPv4 embedded in IPv6.
+  The IPv6 tunnelling and translation ranges (6to4 `2002::/16`, Teredo
+  `2001::/32`, local NAT64 `64:ff9b:1::/48`, IPv4-translated
+  `::ffff:0:0:0/96`) and deprecated site-local `fec0::/10` are refused whole
+  (Task 54.9). A
   hostname is resolved by a guarded lookup that rejects the whole answer if any
   address is private, and the socket connects to the address that was
   validated, so there is no second resolution to rebind.

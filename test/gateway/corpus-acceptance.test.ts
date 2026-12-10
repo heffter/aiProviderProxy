@@ -108,4 +108,32 @@ describe('AIPP-6 acceptance: Anthropic fast-path corpus (verbatim parity)', () =
     expect(res.status).toBe(200);
     expect(JSON.parse(res.body)).toEqual(response.body);
   });
+
+  it('redacts a credential echoed in a count_tokens error (Task 54.9)', async () => {
+    // Like the other native routes: on a configured-key route the echoed key
+    // is the operator's, which the client must never see.
+    const echoed = 'sk-ant-api03-acc-operator-secret-0123456789';
+    const gateway = gatewayReturning({
+      status: 401,
+      body: {
+        type: 'error',
+        error: {
+          type: 'authentication_error',
+          message: `invalid x-api-key ${echoed}`,
+        },
+      },
+    });
+    const res = await gateway.handle({
+      method: 'POST',
+      url: '/v1/messages/count_tokens',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-5',
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    expect(res.status).toBe(401);
+    expect(res.body).toContain('invalid x-api-key');
+    expect(res.body).not.toContain(echoed);
+  });
 });

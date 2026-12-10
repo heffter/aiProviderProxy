@@ -12,6 +12,7 @@
  * `listen()` wraps it in a node:http server.
  */
 
+import { redactString } from '../config/redact.js';
 import {
   createServer,
   type IncomingMessage,
@@ -182,6 +183,7 @@ import {
   nativeBody,
   protocolTransform,
   relayUpstreamError,
+  translatedUpstreamErrorMessage,
   relayedHeaders,
   type NativeBody,
 } from './native-fidelity.js';
@@ -2634,7 +2636,7 @@ export class Gateway {
           : errorResponse(
               anthropicError(
                 categoryToAnthropicError(category),
-                `Upstream error ${transportResponse.status}`,
+                translatedUpstreamErrorMessage(transportResponse),
               ),
             );
         if (
@@ -2938,10 +2940,14 @@ export class Gateway {
       outHeaders['request-id'] = requestId;
     }
     applyTransformHeader(outHeaders, outbound.transforms);
+    // An error body may echo the credential, which on a configured-key route
+    // is the operator's: redact it like every other native relay (Task 54.9).
+    const ok =
+      transportResponse.status >= 200 && transportResponse.status < 300;
     return {
       status: transportResponse.status,
       headers: outHeaders,
-      body: transportResponse.body,
+      body: ok ? transportResponse.body : redactString(transportResponse.body),
     };
   }
 
@@ -3447,7 +3453,7 @@ export class Gateway {
               mapped.status,
               responsesError(
                 mapped.type,
-                `Upstream error ${transportResponse.status}`,
+                translatedUpstreamErrorMessage(transportResponse),
               ),
             );
         if (
@@ -4046,7 +4052,7 @@ export class Gateway {
                 mapped.status,
                 chatError(
                   mapped.type,
-                  `Upstream error ${transportResponse.status}`,
+                  translatedUpstreamErrorMessage(transportResponse),
                 ),
               );
         if (

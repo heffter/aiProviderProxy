@@ -94,6 +94,12 @@ describe('isBlockedAddress', () => {
     '::ffff:a9fe:a9fe',
     '64:ff9b::a9fe:a9fe',
     '[::1]',
+    // Task 54.9: tunnelling and translation ranges that can reach IPv4.
+    '64:ff9b:1::7f00:1', // local-use NAT64 (RFC 8215)
+    '2002:7f00:1::', // 6to4 carrying 127.0.0.1
+    '2001:0:4136:e378::1', // Teredo
+    '::ffff:0:7f00:1', // IPv4-translated (RFC 2765)
+    'fec0::1', // deprecated site-local
   ])('blocks %s', (ip) => {
     expect(isBlockedAddress(ip)).toBe(true);
   });

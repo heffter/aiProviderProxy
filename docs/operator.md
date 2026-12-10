@@ -6,17 +6,19 @@ secret. Each one states what aipp does not guarantee.
 
 ## `aipp doctor`
 
-Checks the installation and exits 1 when something needs attention. It
-reports:
+Checks the installation and exits 1 when something needs attention. A
+default install passes: prices are needed only for budgets and cost anomaly
+detection, so a missing price snapshot is a warning only when one of those
+is on (Task 54.9). It reports:
 
-| Section      | What it reports                                                                                                       | Warns when                                                          |
-| ------------ | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| Network      | Listen address; whether an access token is set                                                                        | The host is not loopback and no `server.accessToken` is set         |
-| Durability   | `storage.sqlite` settings                                                                                             | `synchronous=normal`: the last commits can be lost on power failure |
-| Egress guard | The socket-level SSRF guard                                                                                           | Any `allowPrivateNetwork` opt-in                                    |
-| Providers    | Enabled or disabled; key source (variable name or credentialRef, never the value); credential mode; base URL override | A credentialRef that resolves to nothing                            |
-| Spend        | Guarantee scope; budget limits; price snapshot age                                                                    | No snapshot (every model unpriced) or an expired snapshot           |
-| Routing      | Mode and session pinning; provider-bound-state policy; eligibility records; policy file                               | Policy enforcement is on but no valid file exists                   |
+| Section      | What it reports                                                                                                       | Warns when                                                                        |
+| ------------ | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Network      | Listen address; whether an access token is set                                                                        | The host is not loopback and no `server.accessToken` is set                       |
+| Durability   | `storage.sqlite` settings                                                                                             | `synchronous=normal`: the last commits can be lost on power failure               |
+| Egress guard | The socket-level SSRF guard                                                                                           | Any `allowPrivateNetwork` opt-in, `alerts.webhookAllowPrivateNetwork` included    |
+| Providers    | Enabled or disabled; key source (variable name or credentialRef, never the value); credential mode; base URL override | A credentialRef that resolves to nothing, or a file it cannot read                |
+| Spend        | Guarantee scope; budget limits; price snapshot age                                                                    | No snapshot or an expired one, while budgets or cost anomaly detection use prices |
+| Routing      | Mode and session pinning; provider-bound-state policy; eligibility records; policy file                               | Policy enforcement is on but no valid file exists                                 |
 
 ## `aipp quota status`
 
@@ -61,3 +63,19 @@ report says the request would be refused and the command exits 1.
 
 Session pins are not applied, because the CLI has no session. The explanation
 shows how a session's first turn would be routed.
+
+## Troubleshooting: upstream connections that hang for 10 seconds
+
+Some requests fail as `provider_connection_error` after about 10 seconds,
+while others to the same provider succeed. This was seen on 2026-12-10 against
+OpenAI from a machine without working IPv6: Node tries the provider's IPv6
+address first, and plain Node `fetch` without aipp failed the same way (2 of 5
+requests). Preferring IPv4 fixed every request:
+
+```bash
+NODE_OPTIONS=--dns-result-order=ipv4first aipp start
+```
+
+Check first with `curl -6 https://api.openai.com/v1/models`: an immediate
+failure there, while `curl -4` connects, means IPv6 is not routed. The same
+setting helps every Node program on that machine, Claude Code included.

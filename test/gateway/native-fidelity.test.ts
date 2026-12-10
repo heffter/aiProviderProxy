@@ -318,8 +318,13 @@ describe('upstream error and header relay on native routes', () => {
         }),
       ),
     );
-    expect(JSON.parse(res.body)).toMatchObject({ type: 'error' });
-    expect(res.body).not.toContain('zai says no');
+    // The gateway's envelope, in the client's protocol; the provider's own
+    // body is not relayed, only its message (Task 54.6).
+    expect(JSON.parse(res.body)).toMatchObject({
+      type: 'error',
+      error: { message: 'Upstream error 400: zai says no' },
+    });
+    expect(res.body).not.toContain('1214');
   });
 });
 

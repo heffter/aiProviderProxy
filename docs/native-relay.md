@@ -55,7 +55,9 @@ own envelope, for example turning an Anthropic 500 into a 529
 
 Translated routes keep the gateway's error envelope in the client's protocol.
 A provider's error format means nothing to a client that speaks a different
-protocol.
+protocol. The provider's message is carried in it, redacted the same way and
+cut at 500 characters: `Upstream error 404: The model ... has been
+deprecated` (Task 54.6). Before, only the status number reached the client.
 
 ## Relayed headers
 

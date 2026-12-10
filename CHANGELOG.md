@@ -57,6 +57,17 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- `npm start` pointed at a file the build does not produce (Task 54.7).
+- The local history log records cache writes (`cacheWriteTokens`); a cached
+  Claude Code prompt looked like a few input tokens there (Task 54.8).
+- `aipp doctor` passes on a default install: a missing price snapshot is a
+  warning only when budgets or cost anomaly detection use prices. It reports
+  an unreadable credential file instead of aborting, and warns about
+  `alerts.webhookAllowPrivateNetwork` (Task 54.9).
+- `aipp budget release --actual Infinity` is refused (Task 54.9).
+- Errors on translated routes now carry the provider's message (redacted),
+  for example why OpenAI refused a request from Claude Code. Only
+  `Upstream error 404` reached the client before (Task 54.6).
 - A client that disconnected mid-stream, or before the first byte, was
   recorded as `provider_stream_error`, because the aborted upstream read
   looked like a provider failure. It is `client_cancelled` again (Task 54.3).
@@ -146,6 +157,11 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Security
 
+- The egress guard refuses the IPv6 tunnelling and translation ranges
+  (6to4, Teredo, local NAT64, IPv4-translated) and deprecated site-local
+  addresses (Task 54.9).
+- `count_tokens` redacts credentials echoed in an upstream error body, like
+  the other native routes (Task 54.9).
 - A client's own API key whose vendor cannot be told from its shape is now
   forwarded only to the provider of the model the client named. A routing
   mode, policy rule or model override that moved the request to another

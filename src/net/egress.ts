@@ -64,6 +64,15 @@ const IPV6_BLOCKED: ReadonlyArray<readonly [string, number]> = [
   ['fc00::', 7], // unique local
   ['fe80::', 10], // link-local
   ['ff00::', 8], // multicast
+  // Tunnelling and translation ranges, whose embedded IPv4 the parser does not
+  // extract; no API upstream lives there (Task 54.9).
+  // ::ffff:0:a.b.c.d; note ::ffff:0:0/96 would be the IPv4-mapped range,
+  // which BlockList also applies to every plain IPv4 address.
+  ['::ffff:0:0:0', 96], // IPv4-translated (RFC 2765)
+  ['64:ff9b:1::', 48], // local-use NAT64 (RFC 8215)
+  ['2001::', 32], // Teredo
+  ['2002::', 16], // 6to4
+  ['fec0::', 10], // deprecated site-local
 ];
 
 /** A `net.BlockList` holding every blocked range. */

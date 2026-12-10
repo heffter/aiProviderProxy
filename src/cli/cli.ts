@@ -735,7 +735,9 @@ async function cmdBudget(args: string[], io: CliIO): Promise<number> {
   }
   if (
     sub === 'release' &&
-    (!id || !reason || (actual !== undefined && !(actual >= 0)))
+    (!id ||
+      !reason ||
+      (actual !== undefined && !(Number.isFinite(actual) && actual >= 0)))
   ) {
     io.err(BUDGET_USAGE);
     return 2;

@@ -195,3 +195,40 @@ export function relayUpstreamError(
     body: redactString(upstream.body),
   };
 }
+
+/** Longest upstream message a translated error carries (Task 54.6). */
+const TRANSLATED_ERROR_MESSAGE_MAX = 500;
+
+/**
+ * The client-facing message for an upstream error on a translated route
+ * (Task 54.6). The body cannot be relayed as is (the client speaks another
+ * protocol), but the provider's own message tells the user what went wrong,
+ * such as a deprecated model or a prompt that is too long. Secrets are
+ * redacted, as on the native relay: a provider may echo the key it was sent.
+ *
+ * @param upstream The upstream status and raw body.
+ * @returns `Upstream error <status>`, plus the provider's message if any.
+ */
+export function translatedUpstreamErrorMessage(upstream: {
+  status: number;
+  body: string;
+}): string {
+  const base = `Upstream error ${upstream.status}`;
+  let message: unknown;
+  try {
+    const parsed = JSON.parse(upstream.body) as {
+      error?: { message?: unknown } | string;
+      message?: unknown;
+    };
+    message =
+      typeof parsed.error === 'object' && parsed.error !== null
+        ? parsed.error.message
+        : (parsed.error ?? parsed.message);
+  } catch {
+    return base;
+  }
+  if (typeof message !== 'string' || message.trim().length === 0) {
+    return base;
+  }
+  return `${base}: ${redactString(message.trim()).slice(0, TRANSLATED_ERROR_MESSAGE_MAX)}`;
+}

@@ -16,7 +16,7 @@
   "scripts": {
     "build": "tsc",
     "dev": "tsc --watch",
-    "start": "node dist/cli.js",
+    "start": "node dist/cli/aipp.js start",
     "test": "tsc && vitest run",
     "test:watch": "vitest",
     "harness:v1.7": "bash ./scripts/v1.7-harness.sh",

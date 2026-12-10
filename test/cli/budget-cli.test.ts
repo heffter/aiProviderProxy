@@ -111,6 +111,8 @@ describe('aipp budget', () => {
     for (const args of [
       ['budget', 'release', 'att-3'],
       ['budget', 'release', 'att-3', '--reason', 'x', '--actual', '-1'],
+      // Task 54.9: an infinite amount would block every request for the day.
+      ['budget', 'release', 'att-3', '--reason', 'x', '--actual', 'Infinity'],
       ['budget', 'bogus'],
     ]) {
       const { io, err } = capture();

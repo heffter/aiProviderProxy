@@ -75,6 +75,12 @@ describe('doctorReport', () => {
       credential: { type: 'env', name: 'MISSING_VAR' },
     };
     config.routing.policy.enforce = true;
+    config.budget.enabled = true; // prices are used, so a missing snapshot warns
+    config.alerts.webhookAllowPrivateNetwork = true;
+    (config.providers as Record<string, unknown>).zai = {
+      enabled: false,
+      credential: { type: 'file', path: join(tmpdir(), 'aipp-missing-key') },
+    };
     const r = doctorReport(
       config,
       ctx({ pricing: { knownModels: 0, stale: true } }),
@@ -88,7 +94,10 @@ describe('doctorReport', () => {
     );
     expect(text).toContain('WARN no price snapshot');
     expect(text).toContain('WARN routing.policy.enforce is on');
-    expect(r.warnings).toBe(6);
+    // Task 54.9: the webhook opt-in and a missing credential file are reported.
+    expect(text).toContain('WARN alerts.webhookAllowPrivateNetwork is on');
+    expect(text).toContain('WARN providers.zai.credential resolves to nothing');
+    expect(r.warnings).toBe(8);
   });
 
   it('flags an expired snapshot and accepts an access token', () => {
@@ -268,11 +277,24 @@ describe('operator commands against a test data dir', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('doctor exits 1 on a fresh install (no price snapshot)', async () => {
+  it('doctor passes on a fresh install, where nothing uses prices (Task 54.9)', async () => {
+    // Prices are fetched only for budgets and cost anomaly detection, both off
+    // by default, so a missing snapshot is information, not a problem.
+    const { io, out } = capture();
+    expect(await runCli(['doctor'], { io })).toBe(0);
+    expect(out.join('\n')).not.toContain('WARN no price snapshot');
+    expect(out.join('\n')).toContain('prices: none');
+    expect(out.join('\n')).toContain(GUARANTEE_SCOPE);
+  });
+
+  it('doctor warns about a missing snapshot when budgets are on', async () => {
+    writeFileSync(
+      join(dir, 'config.json'),
+      JSON.stringify({ budget: { enabled: true } }),
+    );
     const { io, out } = capture();
     expect(await runCli(['doctor'], { io })).toBe(1);
     expect(out.join('\n')).toContain('WARN no price snapshot');
-    expect(out.join('\n')).toContain(GUARANTEE_SCOPE);
   });
 
   it('doctor reports an unresolved credentialRef instead of failing', async () => {

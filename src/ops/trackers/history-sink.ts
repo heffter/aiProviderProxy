@@ -36,6 +36,13 @@ export interface HistoryEntry {
   inputTokens: number | null;
   outputTokens: number | null;
   cacheReadTokens: number | null;
+  /**
+   * Cache writes, 5-minute and 1-hour together (Task 54.8). Anthropic's
+   * input count excludes them, so without this a cached Claude Code prompt
+   * looked like a few input tokens. Null when unknown; absent in entries
+   * written before it existed.
+   */
+  cacheWriteTokens?: number | null;
   provenance?: string;
   latencyMs: number;
   sessionId?: string;
@@ -79,6 +86,12 @@ export class HistorySink implements UsageEventSink {
       inputTokens: event.inputTokens,
       outputTokens: event.outputTokens,
       cacheReadTokens: event.cacheReadTokens,
+      cacheWriteTokens:
+        event.cacheWriteShortTokens === null &&
+        event.cacheWriteLongTokens === null
+          ? null
+          : (event.cacheWriteShortTokens ?? 0) +
+            (event.cacheWriteLongTokens ?? 0),
       provenance: event.provenance,
       latencyMs: event.latencyMs,
       sessionId: event.sessionId,
