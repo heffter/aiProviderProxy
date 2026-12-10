@@ -165,6 +165,14 @@ export interface ProviderAdapter {
   readonly capabilities: ProviderCapabilities;
   readonly timeouts: AdapterTimeouts;
   readonly retrySafety: RetrySafety;
+  /**
+   * The Chat Completions field this provider takes as the output cap, for
+   * bodies the gateway translates (Task 54.1). Defaults to `max_tokens`.
+   * OpenAI's current models (GPT-5, o-series) reject `max_tokens` and require
+   * `max_completion_tokens`; many OpenAI-compatible providers accept only
+   * `max_tokens`. A client's own chat body is never rewritten.
+   */
+  readonly chatMaxTokensField?: 'max_tokens' | 'max_completion_tokens';
 
   /** Resolve the upstream base URL (config override or the adapter default). */
   resolveBaseUrl(config?: ProviderAdapterConfig): string;

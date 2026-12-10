@@ -330,6 +330,34 @@ describe('client API keys', () => {
     expect(r.events[0].routing.credentialClass).toBe('client');
   });
 
+  it('keeps another key at home when routing moves the request to another vendor (Task 54.2)', async () => {
+    // The client asked for an OpenAI model with a key whose vendor cannot be
+    // told from its shape; the operator's override sends gpt-4o to Z.ai.
+    // The key was meant for OpenAI, so Z.ai must not receive it.
+    const r = await run({
+      path: '/v1/chat/completions',
+      body: chat('gpt-4o'),
+      headers: { authorization: `Bearer ${OTHER}` },
+      configure: (c) => {
+        c.models.overrides = { 'gpt-4o': 'glm-4.7' };
+      },
+    });
+    expect(r.sent).toHaveLength(1);
+    expect(r.events[0].provider).toBe('zai');
+    expect(allHeaderValues(r.sent)).not.toContain(OTHER);
+    expect(r.events[0].routing.credentialClass).toBe('configured');
+  });
+
+  it('forwards another key to the vendor of the model the client named (Task 54.2)', async () => {
+    const r = await run({
+      path: '/v1/chat/completions',
+      body: chat('glm-4.7'),
+      headers: { authorization: `Bearer ${OTHER}` },
+    });
+    expect(r.events[0].provider).toBe('zai');
+    expect(r.sent[0].headers.authorization).toBe(`Bearer ${OTHER}`);
+  });
+
   it('ignores another key when the provider is in configured mode', async () => {
     const r = await run({
       path: '/v1/chat/completions',

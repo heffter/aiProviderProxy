@@ -362,6 +362,30 @@ function withStreamUsage(
 }
 
 /**
+ * Put a translated chat body's output cap in the field the provider takes
+ * (Task 54.1): OpenAI's current models reject `max_tokens` and require
+ * `max_completion_tokens`. Applied only where the gateway builds the upstream
+ * body itself, like {@link withStreamUsage}.
+ *
+ * @param body The upstream chat body the gateway constructed.
+ * @param adapter The hop's provider adapter.
+ * @returns The body, with the cap renamed when the provider requires it.
+ */
+function withChatMaxTokensField(
+  body: Record<string, unknown>,
+  adapter: ProviderAdapter,
+): Record<string, unknown> {
+  if (
+    adapter.chatMaxTokensField !== 'max_completion_tokens' ||
+    body.max_tokens === undefined
+  ) {
+    return body;
+  }
+  const { max_tokens: cap, ...rest } = body;
+  return { ...rest, max_completion_tokens: cap };
+}
+
+/**
  * Mark a response as an SSE stream (Task 17).
  *
  * Beyond the content type, the cache and buffering hints matter for real
@@ -1095,6 +1119,15 @@ export class Gateway {
   }
 
   /**
+   * The provider of the model the client named, from the built-in catalogue
+   * only: an operator override or alias says where aipp sends the request,
+   * not whose key the client holds (Task 54.2).
+   */
+  private requestedProvider(route: RoutingDecision): string | undefined {
+    return resolveModel(route.requestedModel)?.provider;
+  }
+
+  /**
    * Headers for one upstream hop with the client-credential policy applied,
    * and the credential class the attempt records (Task 33).
    */
@@ -1399,6 +1432,7 @@ export class Gateway {
         provider: c.provider,
         native: isNative,
         primary: i === 0,
+        requestedProvider: this.requestedProvider(route),
       });
       const eligibility = this.hopEligibility(
         c.provider,
@@ -2288,6 +2322,7 @@ export class Gateway {
         provider: hop.provider,
         native: hop.provider === 'anthropic',
         primary: firstHop && !hop.fallbackFrom,
+        requestedProvider: this.requestedProvider(route),
       });
       firstHop = false;
       const routingCtx = {
@@ -2438,8 +2473,11 @@ export class Gateway {
             stream: parsed.request.stream,
             body: withStreamUsage(
               {
-                ...(anthropicToOpenAIRequest(parsed.request, hop.model)
-                  .body as unknown as Record<string, unknown>),
+                ...withChatMaxTokensField(
+                  anthropicToOpenAIRequest(parsed.request, hop.model)
+                    .body as unknown as Record<string, unknown>,
+                  adapter,
+                ),
                 stream: parsed.request.stream,
               },
               parsed.request.stream,
@@ -3096,6 +3134,7 @@ export class Gateway {
         provider: resolved.provider,
         native,
         primary: firstHop && !resolved.fallbackFrom,
+        requestedProvider: this.requestedProvider(route),
       });
       firstHop = false;
       const routing = {
@@ -3260,11 +3299,14 @@ export class Gateway {
             model: resolved.model,
             stream: parsed.request.stream,
             body: withStreamUsage(
-              responsesToChatBody(parsed.request, resolved.model, {
-                provider: resolved.provider,
-                reasoningCapable: adapter.capabilities.reasoning,
-                toolsCapable: adapter.capabilities.tools,
-              }) as unknown as Record<string, unknown>,
+              withChatMaxTokensField(
+                responsesToChatBody(parsed.request, resolved.model, {
+                  provider: resolved.provider,
+                  reasoningCapable: adapter.capabilities.reasoning,
+                  toolsCapable: adapter.capabilities.tools,
+                }) as unknown as Record<string, unknown>,
+                adapter,
+              ),
               parsed.request.stream,
             ),
             headers: hopAuth.headers,
@@ -3681,6 +3723,7 @@ export class Gateway {
         provider: resolved.provider,
         native: this.speaks(resolved.provider, 'openai_chat'),
         primary: firstHop && !resolved.fallbackFrom,
+        requestedProvider: this.requestedProvider(route),
       });
       firstHop = false;
       const routing = {

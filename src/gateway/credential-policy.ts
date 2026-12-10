@@ -64,6 +64,12 @@ export interface HopRoute {
   native: boolean;
   /** The original hop: not a retry, rotation, downgrade or fallback. */
   primary: boolean;
+  /**
+   * The provider of the model the client named, before overrides and routing
+   * (Task 54.2). A key whose vendor its shape cannot tell travels only there.
+   * Undefined when the name is not a catalogue model: such a key then stays.
+   */
+  requestedProvider?: string;
 }
 
 function lower(headers: Record<string, string>): Map<string, string> {
@@ -123,7 +129,13 @@ export function mayForwardClientCredential(
     default:
       // Bedrock takes only the configured Bedrock API key: a client's OpenAI
       // or gateway credential must never travel to AWS (Task 39).
-      return hop.provider !== 'bedrock';
+      if (hop.provider === 'bedrock') {
+        return false;
+      }
+      // The key was meant for the vendor of the model the client named. When
+      // routing or an override moved the request elsewhere, sending it on
+      // would hand one vendor's key to another (Task 54.2).
+      return hop.provider === hop.requestedProvider;
   }
 }
 

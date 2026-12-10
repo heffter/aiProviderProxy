@@ -24,6 +24,12 @@ hold:
    - Anthropic tokens (`sk-ant-...`) go to Anthropic only.
    - ChatGPT-login credentials (marked by `chatgpt-account-id`) go to
      first-party OpenAI only.
+   - Any other key, whose vendor its shape does not tell, goes only to the
+     provider of the model the client named, looked up in the built-in
+     catalogue. When a routing mode, a policy rule or a model override sends
+     the request to another vendor, the key stays behind (Task 54.2). Before,
+     an OpenAI key could reach DeepSeek or Groq this way. Bedrock never takes a
+     client key.
 
 In every other case the credential headers (`authorization`, `x-api-key`,
 `x-goog-api-key`, `api-key`, `chatgpt-account-id`) are removed and the

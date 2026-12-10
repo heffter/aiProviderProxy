@@ -57,6 +57,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Claude Code (or any Anthropic client) through aipp to a current OpenAI
+  model failed with `400 Unsupported parameter: 'max_tokens'`. Translated
+  requests to OpenAI now send `max_completion_tokens`; other providers keep
+  `max_tokens`, and a client's own chat body is unchanged (Task 54.1).
 - Translated answers to Anthropic clients (Claude Code on GLM or Ergo) now
   report cached prompt tokens as `cache_read_input_tokens`, with
   `input_tokens` excluding them. Streamed answers counted cached tokens twice,
@@ -133,6 +137,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Security
 
+- A client's own API key whose vendor cannot be told from its shape is now
+  forwarded only to the provider of the model the client named. A routing
+  mode, policy rule or model override that moved the request to another
+  vendor used to send, for example, an OpenAI key to DeepSeek (Task 54.2).
 - Off loopback, `GET /v1/models` now requires the gateway token like every
   other `/v1` endpoint. It returns 401 without it. Only `/health` stays open.
   Loopback setups are unchanged.

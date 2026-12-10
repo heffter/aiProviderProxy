@@ -149,6 +149,8 @@ export function createOpenAIAdapter(
     displayName: 'OpenAI',
     upstreamProtocols: ['openai_chat', 'openai_responses'],
     authModes: ['env', 'header_passthrough'],
+    // GPT-5 and o-series models refuse max_tokens (Task 54.1).
+    chatMaxTokensField: 'max_completion_tokens',
     capabilities: {
       streaming: true,
       tools: true,
