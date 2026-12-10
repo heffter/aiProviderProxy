@@ -160,6 +160,11 @@ Each admission is one durable commit on the event loop. See
 
 ## Pre-flight estimates
 
-`POST /v1/estimate` uses the snapshot price when it has the model, and an
-advisory built-in table otherwise. The response says which one it used in
-`pricing_source` (`tokemetry` or `advisory`).
+`POST /v1/estimate` estimates a request's tokens and prices them from the
+snapshot. For a model the snapshot does not price, it still returns the token
+counts, with `estimated_cost_usd: null` and `pricing_source: "unpriced"`. No
+price is ever guessed; aipp has no built-in price table anywhere.
+
+Token counts here use the typical 4 characters per token, because this is an
+expected cost. Admission and cut-off stream estimates use
+`budget.admission.charsPerToken` (default 3), which leans high on purpose.

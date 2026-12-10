@@ -11,7 +11,6 @@ import { fixedPricing, inOut, snapshotOf } from '../ops/pricing-fixture.js';
 import {
   listModels,
   estimateChat,
-  pricingFor,
   countMessagesTokens,
   countTextTokens,
   EstimateRateLimiter,
@@ -43,31 +42,39 @@ describe('token counting and pricing', () => {
       6,
     ); // 4 overhead + 2 tokens
   });
-
-  it('resolves model-specific pricing with provider fallback', () => {
-    expect(pricingFor('claude-opus-4-6', 'anthropic').outputPerM).toBe(75);
-    expect(pricingFor('gpt-4o-mini', 'openai').inputPerM).toBe(0.15);
-    expect(pricingFor('some-unknown', 'ollama')).toEqual({
-      inputPerM: 0,
-      outputPerM: 0,
-    });
-  });
 });
 
 describe('estimateChat', () => {
-  it('estimates cost from input tokens and a default output multiplier', () => {
-    const est = estimateChat({
-      model: 'gpt-4o',
-      messages: [{ role: 'user', content: 'a'.repeat(400) }],
-    });
+  it('estimates tokens and prices them from the given price', () => {
+    const est = estimateChat(
+      {
+        model: 'gpt-4o',
+        messages: [{ role: 'user', content: 'a'.repeat(400) }],
+      },
+      { price: () => ({ inputPerM: 2, outputPerM: 8, source: 'tokemetry' }) },
+    );
     expect(est).not.toBeNull();
     if (est) {
       expect(est.provider).toBe('openai');
       expect(est.input_tokens).toBe(104); // 4 overhead + 100
       expect(est.estimated_output_tokens).toBe(52); // 0.5x default
       expect(est.currency).toBe('USD');
-      expect(est.estimated_cost_usd).toBeGreaterThan(0);
+      expect(est.estimated_cost_usd).toBeCloseTo(
+        (104 * 2 + 52 * 8) / 1_000_000,
+        9,
+      );
+      expect(est.pricing_source).toBe('tokemetry');
     }
+  });
+
+  it('reports an unpriced model with tokens but no cost, never a guess', () => {
+    const est = estimateChat({
+      model: 'gpt-4o',
+      messages: [{ role: 'user', content: 'a'.repeat(400) }],
+    });
+    expect(est?.input_tokens).toBe(104);
+    expect(est?.estimated_cost_usd).toBeNull();
+    expect(est?.pricing_source).toBe('unpriced');
   });
 
   it('honors an explicit max_tokens for the output estimate', () => {
@@ -135,14 +142,13 @@ describe('/v1/estimate pricing source (Task 25)', () => {
       }),
     });
     return JSON.parse(String(res.body)) as {
-      estimated_cost_usd: number;
+      estimated_cost_usd: number | null;
       pricing_source: string;
     };
   }
 
   it('uses the Tokemetry snapshot price when it has the model', async () => {
-    // $10 per 1M output tokens from the snapshot; the advisory table also
-    // says 10, so input is priced at a distinct 7 to prove the source.
+    // $10 per 1M output tokens and $7 per 1M input from the snapshot.
     const est = await estimate(
       fixedPricing(snapshotOf(inOut('openai', 'gpt-4o', 7, 10))),
     );
@@ -150,10 +156,13 @@ describe('/v1/estimate pricing source (Task 25)', () => {
     expect(est.estimated_cost_usd).toBeCloseTo(10 + (5 * 7) / 1_000_000, 6);
   });
 
-  it('falls back to the advisory table without a snapshot price', async () => {
-    expect((await estimate()).pricing_source).toBe('advisory');
-    expect((await estimate(fixedPricing(snapshotOf([])))).pricing_source).toBe(
-      'advisory',
-    );
+  it('reports unpriced, with no cost, without a snapshot price (Q7)', async () => {
+    for (const est of [
+      await estimate(),
+      await estimate(fixedPricing(snapshotOf([]))),
+    ]) {
+      expect(est.pricing_source).toBe('unpriced');
+      expect(est.estimated_cost_usd).toBeNull();
+    }
   });
 });

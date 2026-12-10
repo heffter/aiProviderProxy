@@ -355,7 +355,10 @@ describe('/v1/models and /v1/estimate', () => {
     expect(res.status).toBe(200);
     const est = JSON.parse(res.body);
     expect(est).toMatchObject({ provider: 'openai', currency: 'USD' });
-    expect(est.estimated_cost_usd).toBeGreaterThan(0);
+    // No price snapshot in this harness: tokens are estimated, cost is not.
+    expect(est.input_tokens).toBeGreaterThan(0);
+    expect(est.pricing_source).toBe('unpriced');
+    expect(est.estimated_cost_usd).toBeNull();
   });
 
   it('rate-limits /v1/estimate per client at 60/min', async () => {

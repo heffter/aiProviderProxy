@@ -4085,8 +4085,9 @@ export class Gateway {
   }
 
   /**
-   * `POST /v1/estimate` (epic AIPP-8). Pre-flight cost estimate from the
-   * advisory pricing table; never forwards to a provider. Rate-limited per
+   * `POST /v1/estimate` (epic AIPP-8). Pre-flight token and cost estimate,
+   * priced from the Tokemetry snapshot only (unpriced models get no cost);
+   * never forwards to a provider. Rate-limited per
    * client to 60/min (legacy parity).
    */
   private handleEstimate(request: GatewayRequest): GatewayResponse {
@@ -4138,8 +4139,8 @@ export class Gateway {
     const snapshot = this.deps.pricing?.current();
     const estimate = estimateChat(body as { model: string }, {
       overrides: this.deps.config.models.overrides,
-      // Task 25: Tokemetry's prices when the snapshot has the model; the
-      // advisory table otherwise.
+      // Task 25: Tokemetry's prices when the snapshot has the model;
+      // otherwise unpriced (no cost), never a guess (Q7).
       price: (model, provider) => {
         const rates = snapshot && ratesFor(snapshot, provider, model);
         return rates?.input !== undefined && rates.output !== undefined

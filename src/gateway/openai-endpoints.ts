@@ -4,12 +4,15 @@
  *
  *  - `/v1/models` lists the models a client can request: every registry alias
  *    plus its resolved native id, each tagged with the owning provider.
- *  - `/v1/estimate` returns a pre-flight cost estimate from an advisory pricing
- *    table without forwarding to any provider, rate-limited per client to the
- *    legacy 60 requests/minute.
+ *  - `/v1/estimate` returns a pre-flight token and cost estimate without
+ *    forwarding to any provider, rate-limited per client to the legacy 60
+ *    requests/minute. The price comes from the Tokemetry snapshot only; a model
+ *    it does not price is reported as unpriced with no cost, never a guess
+ *    (owner decision Q7: the built-in advisory table was removed).
  *
- * Pricing is advisory (USD per 1M tokens) and token counts use the standard
- * 4-chars-per-token heuristic; both are estimates, not billing figures.
+ * Token counts use the typical 4 characters per token, because this is an
+ * expected-cost estimate. Admission and cut-off stream estimates deliberately
+ * use a lower ratio (budget.admission.charsPerToken, default 3) to lean high.
  */
 
 import {
@@ -56,69 +59,6 @@ export function listModels(created = 1_700_000_000): {
   return { object: 'list', data };
 }
 
-/**
- * Advisory pricing (USD per 1M tokens) keyed by native model id prefix, with a
- * per-provider fallback. Approximate; used only for pre-flight estimates.
- */
-const MODEL_PRICING: Array<{
-  match: (model: string) => boolean;
-  inputPerM: number;
-  outputPerM: number;
-}> = [
-  { match: (m) => m.startsWith('claude-opus'), inputPerM: 15, outputPerM: 75 },
-  { match: (m) => m.startsWith('claude-haiku'), inputPerM: 1, outputPerM: 5 },
-  {
-    match: (m) => m.startsWith('claude-3-5-haiku'),
-    inputPerM: 0.8,
-    outputPerM: 4,
-  },
-  { match: (m) => m.startsWith('claude'), inputPerM: 3, outputPerM: 15 },
-  {
-    match: (m) => m.startsWith('gpt-4o-mini'),
-    inputPerM: 0.15,
-    outputPerM: 0.6,
-  },
-  { match: (m) => m.startsWith('gpt-4o'), inputPerM: 2.5, outputPerM: 10 },
-  {
-    match: (m) => m.startsWith('gpt-5') || m.startsWith('gpt-4.1'),
-    inputPerM: 2,
-    outputPerM: 8,
-  },
-  {
-    match: (m) => m.startsWith('o3') || m.startsWith('o4'),
-    inputPerM: 2,
-    outputPerM: 8,
-  },
-  { match: (m) => m.startsWith('gpt-'), inputPerM: 1, outputPerM: 3 },
-  { match: (m) => m.startsWith('gemini'), inputPerM: 1.25, outputPerM: 5 },
-  { match: (m) => m.startsWith('grok'), inputPerM: 2, outputPerM: 10 },
-];
-
-/** Per-provider fallback pricing (USD per 1M tokens). */
-const PROVIDER_PRICING: Record<
-  string,
-  { inputPerM: number; outputPerM: number }
-> = {
-  anthropic: { inputPerM: 3, outputPerM: 15 },
-  openai: { inputPerM: 1, outputPerM: 3 },
-  google: { inputPerM: 1.25, outputPerM: 5 },
-  xai: { inputPerM: 2, outputPerM: 10 },
-  ollama: { inputPerM: 0, outputPerM: 0 },
-};
-
-/** Resolve advisory pricing for a native model id + provider. */
-export function pricingFor(
-  model: string,
-  provider: string,
-): { inputPerM: number; outputPerM: number } {
-  for (const entry of MODEL_PRICING) {
-    if (entry.match(model)) {
-      return { inputPerM: entry.inputPerM, outputPerM: entry.outputPerM };
-    }
-  }
-  return PROVIDER_PRICING[provider] ?? { inputPerM: 1, outputPerM: 3 };
-}
-
 /** Count tokens with the standard ~4-chars-per-token heuristic. */
 export function countTextTokens(text: string): number {
   if (text.length === 0) return 0;
@@ -150,10 +90,11 @@ export interface EstimateResult {
   provider: string;
   input_tokens: number;
   estimated_output_tokens: number;
-  estimated_cost_usd: number;
+  /** Null when the model is unpriced: no price is ever guessed. */
+  estimated_cost_usd: number | null;
   currency: 'USD';
-  /** Where the price came from: Tokemetry's snapshot or the advisory table. */
-  pricing_source: 'tokemetry' | 'advisory';
+  /** Tokemetry's snapshot, or unpriced when the snapshot lacks the model. */
+  pricing_source: 'tokemetry' | 'unpriced';
 }
 
 const DEFAULT_OUTPUT_MULTIPLIER = 0.5;
@@ -169,8 +110,8 @@ export function estimateChat(
   options: {
     overrides?: Record<string, string>;
     /**
-     * Preferred price lookup (Task 25: the Tokemetry snapshot). Returning
-     * undefined falls back to the advisory table below.
+     * Price lookup (Task 25: the Tokemetry snapshot). Undefined, or no
+     * option, means the model is unpriced.
      */
     price?: (
       model: string,
@@ -190,19 +131,20 @@ export function estimateChat(
     typeof requestedOutput === 'number' && requestedOutput > 0
       ? requestedOutput
       : Math.ceil(inputTokens * DEFAULT_OUTPUT_MULTIPLIER);
-  const preferred = options.price?.(resolved.model, resolved.provider);
-  const price = preferred ?? pricingFor(resolved.model, resolved.provider);
-  const cost =
-    (inputTokens / 1_000_000) * price.inputPerM +
-    (outputTokens / 1_000_000) * price.outputPerM;
+  const price = options.price?.(resolved.model, resolved.provider);
+  const cost = price
+    ? (inputTokens / 1_000_000) * price.inputPerM +
+      (outputTokens / 1_000_000) * price.outputPerM
+    : undefined;
   return {
     model: resolved.model,
     provider: resolved.provider,
     input_tokens: inputTokens,
     estimated_output_tokens: outputTokens,
-    estimated_cost_usd: Math.round(cost * 1_000_000) / 1_000_000,
+    estimated_cost_usd:
+      cost === undefined ? null : Math.round(cost * 1_000_000) / 1_000_000,
     currency: 'USD',
-    pricing_source: preferred ? 'tokemetry' : 'advisory',
+    pricing_source: price ? 'tokemetry' : 'unpriced',
   };
 }
 

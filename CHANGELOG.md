@@ -200,6 +200,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Changed
 
+- `POST /v1/estimate` no longer falls back to a built-in price table. For a
+  model the Tokemetry snapshot does not price, it returns the token counts
+  with `estimated_cost_usd: null` and `pricing_source: "unpriced"`, instead of
+  a guessed price labelled `advisory`.
 - The output estimate for a stream cut off before its final usage now uses
   `budget.admission.charsPerToken` instead of a separate fixed 3, so one setting
   defines characters per token. The default is still 3, so nothing changes
