@@ -55,7 +55,7 @@ import { SqliteLedgerStore } from '../ops/budget/ledger.js';
 import { dailyWindow, hourlyWindow } from '../ops/budget/index.js';
 import { openDb } from '../ops/sqlite.js';
 import { estimateLiability } from '../ops/budget/liability.js';
-import type { WindowTotals } from '../ops/budget/ledger.js';
+import type { Reservation, WindowTotals } from '../ops/budget/ledger.js';
 import { PriceSnapshotStore } from '../ops/pricing/store.js';
 import { createGateway } from '../gateway/server.js';
 import {
@@ -556,6 +556,40 @@ function cmdDoctor(io: CliIO, file: string): number {
  * `aipp quota status` (Task 41): headroom per window after booked spend and
  * open liability, with unresolved (uncertain) calls listed first.
  */
+/**
+ * The ledger's current windows and open reservations, for the read-only
+ * status commands (Task 54.13). A missing ledger means nothing was admitted
+ * yet: it reads as empty and is not created.
+ */
+async function readLedgerStatus(): Promise<{
+  totals: WindowTotals;
+  open: Reservation[];
+}> {
+  const file = dataFile('budget.db');
+  if (!existsSync(file)) {
+    return {
+      totals: {
+        dailyCommitted: 0,
+        dailyLiability: 0,
+        hourlyCommitted: 0,
+        hourlyLiability: 0,
+      },
+      open: [],
+    };
+  }
+  const db = openDb(file);
+  try {
+    const ledger = new SqliteLedgerStore(db);
+    const now = Date.now();
+    return {
+      totals: ledger.totals(dailyWindow(now), hourlyWindow(now)),
+      open: await ledger.listOpen(),
+    };
+  } finally {
+    db.close();
+  }
+}
+
 async function cmdQuota(
   args: string[],
   io: CliIO,
@@ -567,21 +601,11 @@ async function cmdQuota(
   }
   try {
     const { config } = loadConfig(file);
-    const db = openDb(dataFile('budget.db'));
-    try {
-      const ledger = new SqliteLedgerStore(db);
-      const now = Date.now();
-      return printReport(
-        io,
-        quotaReport({
-          budget: config.budget,
-          totals: ledger.totals(dailyWindow(now), hourlyWindow(now)),
-          open: await ledger.listOpen(),
-        }),
-      );
-    } finally {
-      db.close();
-    }
+    const { totals, open } = await readLedgerStatus();
+    return printReport(
+      io,
+      quotaReport({ budget: config.budget, totals, open }),
+    );
   } catch (err) {
     io.err(`error: ${redactError(err)}`);
     return 1;
@@ -743,28 +767,8 @@ async function cmdBudget(args: string[], io: CliIO): Promise<number> {
     return 2;
   }
   try {
-    const db = openDb(dataFile('budget.db'));
-    try {
-      const ledger = new SqliteLedgerStore(db);
-      if (sub === 'release') {
-        const released = await ledger.manualRelease(
-          id as string,
-          {
-            reason: reason as string,
-            actor: cliActor(),
-            ...(actual !== undefined ? { actualUsd: actual } : {}),
-          },
-          Date.now(),
-        );
-        io.out(
-          `released ${released.id}: liability ${usd(released.liabilityUsd, 6)} cleared` +
-            (actual !== undefined ? `, ${usd(actual, 6)} booked` : ''),
-        );
-        return 0;
-      }
-      const now = Date.now();
-      const t = ledger.totals(dailyWindow(now), hourlyWindow(now));
-      const open = await ledger.listOpen();
+    if (sub !== 'release') {
+      const { totals: t, open } = await readLedgerStatus();
       io.out('Spend admission is best-effort, not a spend guarantee.');
       io.out(
         `today: booked ${usd(t.dailyCommitted)}  open liability ${usd(t.dailyLiability)}`,
@@ -778,6 +782,24 @@ async function cmdBudget(args: string[], io: CliIO): Promise<number> {
           `  ${r.id}  ${r.state}  ${usd(r.liabilityUsd, 6)}  ${r.provider}/${r.model}  ${new Date(r.createdAt).toISOString()}`,
         );
       }
+      return 0;
+    }
+    const db = openDb(dataFile('budget.db'));
+    try {
+      const ledger = new SqliteLedgerStore(db);
+      const released = await ledger.manualRelease(
+        id as string,
+        {
+          reason: reason as string,
+          actor: cliActor(),
+          ...(actual !== undefined ? { actualUsd: actual } : {}),
+        },
+        Date.now(),
+      );
+      io.out(
+        `released ${released.id}: liability ${usd(released.liabilityUsd, 6)} cleared` +
+          (actual !== undefined ? `, ${usd(actual, 6)} booked` : ''),
+      );
       return 0;
     } finally {
       db.close();

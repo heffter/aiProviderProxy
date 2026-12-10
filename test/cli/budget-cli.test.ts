@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCli, type CliIO } from '../../src/cli/cli.js';
@@ -105,6 +105,19 @@ describe('aipp budget', () => {
     });
     expect(audit.actor).toMatch(/^cli/);
     db.close();
+  });
+
+  it('reads status without creating the ledger (Task 54.13)', async () => {
+    // Documented as read-only, but used to create budget.db and its schema.
+    for (const args of [
+      ['budget', 'status'],
+      ['quota', 'status'],
+    ]) {
+      const { io, out } = capture();
+      expect(await runCli(args, { io })).toBe(0);
+      expect(out.join('\n')).toContain('Spend admission is best-effort');
+    }
+    expect(existsSync(join(dir, 'budget.db'))).toBe(false);
   });
 
   it('refuses a release without a reason or with a bad amount', async () => {

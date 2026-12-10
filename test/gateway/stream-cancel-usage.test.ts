@@ -234,6 +234,140 @@ function abortingHarness(frames: string[]) {
   return { gateway, events };
 }
 
+describe('a client that leaves after the final event (Task 54.14)', () => {
+  // Found live: Codex closes the connection as soon as response.completed
+  // arrives, before the upstream body ends, and every Codex call was recorded
+  // as client_cancelled with abort-estimated usage although it had finished.
+  it('records an Anthropic stream read through message_stop as a success', async () => {
+    const frames = upstreamFrames(true);
+    const { gateway, events } = harness(frames);
+    const res = await gateway.handle(request);
+    await readThenDisconnect(res.stream!, frames.length); // stops before EOF
+    expect(events).toHaveLength(1);
+    expect(events[0].outcome).toBe('success');
+    expect(events[0].provenance).toBe('observed');
+    expect(events[0].outputTokens).toBe(120);
+  });
+
+  it('records a Responses stream read through response.completed as a success', async () => {
+    const events: CanonicalUsageEvent[] = [];
+    const sinks = new EventSinkRegistry();
+    sinks.register({
+      name: 'capture',
+      onLogicalRequestFinal: (e) => {
+        events.push(e);
+      },
+    });
+    const responsesFrames = [
+      frame('response.created', {
+        type: 'response.created',
+        response: { id: 'resp_1', status: 'in_progress' },
+      }),
+      frame('response.output_text.delta', {
+        type: 'response.output_text.delta',
+        delta: 'PONG',
+      }),
+      frame('response.completed', {
+        type: 'response.completed',
+        response: {
+          id: 'resp_1',
+          status: 'completed',
+          usage: { input_tokens: 6160, output_tokens: 163 },
+        },
+      }),
+    ];
+    const transport = (async () => ({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: '',
+      stream: (async function* () {
+        yield* responsesFrames;
+        yield '\n'; // the upstream body is still open after the final event
+      })(),
+    })) as Transport;
+    const gateway = createGateway({
+      config: defaultConfig(),
+      registry: buildProviderRegistry({
+        env: { OPENAI_API_KEY: 'sk-openai-envkey' } as NodeJS.ProcessEnv,
+      }),
+      transport,
+      sinks,
+    });
+    const res = await gateway.handle({
+      method: 'POST',
+      url: '/v1/responses',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'gpt-5-nano',
+        stream: true,
+        input: [{ type: 'message', role: 'user', content: 'hi' }],
+      }),
+    });
+    await readThenDisconnect(res.stream!, responsesFrames.length);
+    expect(events).toHaveLength(1);
+    expect(events[0].outcome).toBe('success');
+    expect(events[0].provenance).toBe('observed');
+    expect(events[0].inputTokens).toBe(6160);
+  });
+});
+
+describe('a translated stream the client leaves after the final event (Task 54.14)', () => {
+  it('records Codex on a chat provider as a success', async () => {
+    const events: CanonicalUsageEvent[] = [];
+    const sinks = new EventSinkRegistry();
+    sinks.register({
+      name: 'capture',
+      onLogicalRequestFinal: (e) => {
+        events.push(e);
+      },
+    });
+    const chat = [
+      'data: {"id":"c1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"PONG"},"finish_reason":null}]}\n\n',
+      'data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+      'data: {"id":"c1","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":40,"completion_tokens":2}}\n\n',
+      'data: [DONE]\n\n',
+    ];
+    const transport = (async () => ({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: '',
+      stream: (async function* () {
+        yield* chat;
+      })(),
+    })) as Transport;
+    const gateway = createGateway({
+      config: defaultConfig(),
+      registry: buildProviderRegistry({
+        env: { DEEPSEEK_API_KEY: 'sk-deepseek-envkey' } as NodeJS.ProcessEnv,
+      }),
+      transport,
+      sinks,
+    });
+    const res = await gateway.handle({
+      method: 'POST',
+      url: '/v1/responses',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'deepseek-chat',
+        stream: true,
+        input: [{ type: 'message', role: 'user', content: 'hi' }],
+      }),
+    });
+    // Read up to and including response.completed, then hang up.
+    let seen = '';
+    for await (const chunk of res.stream!) {
+      seen += chunk;
+      if (seen.includes('response.completed')) {
+        break;
+      }
+    }
+    expect(seen).toContain('response.completed');
+    expect(events).toHaveLength(1);
+    expect(events[0].outcome).toBe('success');
+    expect(events[0].provenance).toBe('observed');
+  });
+});
+
 describe('client disconnect that aborts the upstream (Task 54.3)', () => {
   it('records the aborted upstream read as client_cancelled', async () => {
     const { gateway, events } = abortingHarness(upstreamFrames(true));

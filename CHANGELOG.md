@@ -57,6 +57,12 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Every Codex request was recorded as `client_cancelled` with estimated
+  usage: Codex hangs up as soon as `response.completed` arrives, before the
+  upstream body ends. A stream whose final event reached the client is now a
+  success with observed usage, on native and translated routes (Task 54.14).
+- `aipp budget status` and `aipp quota status` no longer create the ledger
+  database (Task 54.13).
 - A failed price refresh backs off (5 s doubling, up to 5 min) instead of
   fetching and warning on every request while Tokemetry is down
   (Task 54.11).
@@ -253,6 +259,9 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Changed
 
+- `docs/integrations/codex.md`: Codex sends the hosted `web_search` tool by
+  default, so it needs either `allowedHostedTools: ["web_search"]` or
+  `web_search = "disabled"` in Codex; the latter for any non-OpenAI model.
 - An upstream error that arrives complete (for example a 429 or 500) is now
   recorded as zero tokens with provenance `estimated` instead of `uncertain`.
   Its budget reservation is released instead of being held until

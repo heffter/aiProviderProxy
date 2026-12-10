@@ -146,6 +146,9 @@ export async function* anthropicToChatStream(
   // How the stream ended, for the usage event (Task 32.3): a consumer that
   // stops early (client disconnect) leaves it 'cancelled'.
   let end: StreamEnd = 'cancelled';
+  // The client took the final event: the response is complete even if it
+  // hangs up before the upstream body ends (Task 54.14).
+  let terminalDelivered = false;
   try {
     for await (const event of anthropicEvents(chunks, options.adapter)) {
       accumulateAnthropic(captured, event);
@@ -156,6 +159,9 @@ export async function* anthropicToChatStream(
         cacheWrite = event.usage.cacheWriteTokens;
       }
       for (const chatEvent of translator.push(event)) {
+        if (chatEvent.type === 'finish') {
+          terminalDelivered = true;
+        }
         yield encoder.encode(chatEvent);
       }
       if (translator.isFinished) {
@@ -164,6 +170,9 @@ export async function* anthropicToChatStream(
     }
     // Terminate a stream the upstream left open (truncated body, error frame).
     for (const chatEvent of translator.end()) {
+      if (chatEvent.type === 'finish') {
+        terminalDelivered = true;
+      }
       yield encoder.encode(chatEvent);
     }
     end = 'complete';
@@ -171,6 +180,9 @@ export async function* anthropicToChatStream(
     end = 'error';
     throw err;
   } finally {
+    if (end !== 'complete' && terminalDelivered) {
+      end = 'complete';
+    }
     // In `finally` so a client that disconnects mid-stream still produces a
     // usage event carrying the tokens the upstream had already reported.
     const usage = translator.chatUsage;
@@ -229,10 +241,16 @@ export async function* chatToAnthropicStream(
   // How the stream ended, for the usage event (Task 32.3): a consumer that
   // stops early (client disconnect) leaves it 'cancelled'.
   let end: StreamEnd = 'cancelled';
+  // The client took the final event: the response is complete even if it
+  // hangs up before the upstream body ends (Task 54.14).
+  let terminalDelivered = false;
   try {
     for await (const event of chatEvents(chunks, options.adapter)) {
       accumulateChat(captured, event);
       for (const anthropicEvent of translator.push(event)) {
+        if (anthropicEvent.type === 'message_stop') {
+          terminalDelivered = true;
+        }
         yield encoder.encode(anthropicEvent);
       }
       if (translator.isFinished) {
@@ -240,6 +258,9 @@ export async function* chatToAnthropicStream(
       }
     }
     for (const anthropicEvent of translator.end()) {
+      if (anthropicEvent.type === 'message_stop') {
+        terminalDelivered = true;
+      }
       yield encoder.encode(anthropicEvent);
     }
     end = 'complete';
@@ -247,6 +268,9 @@ export async function* chatToAnthropicStream(
     end = 'error';
     throw err;
   } finally {
+    if (end !== 'complete' && terminalDelivered) {
+      end = 'complete';
+    }
     // The usage event keeps the provider's own counts (the prompt includes
     // cached tokens); the client-facing split is the translator's (Task 53).
     const usage = translator.chatUsage;
@@ -282,10 +306,16 @@ export async function* chatToResponsesStream(
   // How the stream ended, for the usage event (Task 32.3): a consumer that
   // stops early (client disconnect) leaves it 'cancelled'.
   let end: StreamEnd = 'cancelled';
+  // The client took the final event: the response is complete even if it
+  // hangs up before the upstream body ends (Task 54.14).
+  let terminalDelivered = false;
   try {
     for await (const event of chatEvents(chunks, options.adapter)) {
       accumulateChat(captured, event);
       for (const responsesEvent of translator.push(event)) {
+        if (responsesEvent.type === 'response_done') {
+          terminalDelivered = true;
+        }
         yield encoder.encode(responsesEvent);
       }
       if (translator.isFinished) {
@@ -293,6 +323,9 @@ export async function* chatToResponsesStream(
       }
     }
     for (const responsesEvent of translator.end()) {
+      if (responsesEvent.type === 'response_done') {
+        terminalDelivered = true;
+      }
       yield encoder.encode(responsesEvent);
     }
     end = 'complete';
@@ -300,6 +333,9 @@ export async function* chatToResponsesStream(
     end = 'error';
     throw err;
   } finally {
+    if (end !== 'complete' && terminalDelivered) {
+      end = 'complete';
+    }
     const usage = translator.responsesUsage;
     options.onComplete?.({
       usage: {
@@ -326,6 +362,12 @@ interface StreamObserver {
   relayedChars(): number;
   /** True once the upstream sent an in-stream error frame (Task 32.6). */
   sawError(): boolean;
+  /**
+   * True once the protocol's final event was seen (Task 54.14): a client may
+   * hang up right after it, before the upstream body ends, and that response
+   * is still complete.
+   */
+  sawTerminal(): boolean;
 }
 
 /**
@@ -481,10 +523,14 @@ function anthropicUsageAccumulator(): StreamObserver {
   // An overloaded or api error mid-stream arrives as `event: error`, after
   // which the upstream closes the stream normally.
   let failed = false;
+  let terminal = false;
   return {
     observe(event) {
       if (event.event === 'error') {
         failed = true;
+      }
+      if (event.event === 'message_stop') {
+        terminal = true;
       }
       const decoded = decodeAnthropicStreamEvent(event);
       if (decoded) {
@@ -527,6 +573,7 @@ function anthropicUsageAccumulator(): StreamObserver {
     response: () => captured.result(),
     relayedChars: () => captured.relayedChars(),
     sawError: () => failed,
+    sawTerminal: () => terminal,
   };
 }
 
@@ -534,9 +581,13 @@ function anthropicUsageAccumulator(): StreamObserver {
 function chatUsageAccumulator(): StreamObserver {
   const total: StreamUsage = {};
   const captured = new ResponseAccumulator();
+  let terminal = false;
   return {
     observe(event) {
       for (const decoded of decodeChatStreamEvent(event)) {
+        if (decoded.type === 'done') {
+          terminal = true;
+        }
         accumulateChat(captured, decoded);
         if (decoded.type === 'usage') {
           total.inputTokens = decoded.usage.promptTokens;
@@ -563,6 +614,7 @@ function chatUsageAccumulator(): StreamObserver {
     response: () => captured.result(),
     relayedChars: () => captured.relayedChars(),
     sawError: () => false,
+    sawTerminal: () => terminal,
   };
 }
 
@@ -574,10 +626,18 @@ function responsesUsageAccumulator(): StreamObserver {
   const total: StreamUsage = {};
   const captured = new ResponseAccumulator();
   let failed = false;
+  let terminal = false;
   return {
     observe(event) {
       if (event.event === 'response.failed' || event.event === 'error') {
         failed = true;
+      }
+      if (
+        event.event === 'response.completed' ||
+        event.event === 'response.incomplete' ||
+        event.event === 'response.failed'
+      ) {
+        terminal = true;
       }
       // There is no Responses upstream decoder (the surface only ever forwards
       // this protocol verbatim), so the text is read straight off the frame.
@@ -607,6 +667,7 @@ function responsesUsageAccumulator(): StreamObserver {
     response: () => captured.result(),
     relayedChars: () => captured.relayedChars(),
     sawError: () => failed,
+    sawTerminal: () => terminal,
   };
 }
 
@@ -667,6 +728,11 @@ export async function* observeVerbatimStream(
     throw err;
   } finally {
     // In `finally` so a client disconnect still reports the tokens seen so far.
+    // A client that left after the final event got the whole response
+    // (Task 54.14): Codex hangs up on response.completed.
+    if (end !== 'complete' && accumulator.sawTerminal()) {
+      end = 'complete';
+    }
     options.onComplete?.({
       usage: accumulator.usage(),
       response: accumulator.response(),

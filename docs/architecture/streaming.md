@@ -92,7 +92,11 @@ the stream ended (`complete`, `cancelled` or `error`) and how many output
 characters it relayed. A client that leaves aborts the upstream fetch, so the
 pipeline then sees a failed read and reports `error`; when the client's abort
 signal had fired, the gateway still counts it as cancelled (Task 54.3). A
-cancelled stream is recorded with outcome `client_cancelled` and:
+client that leaves after it received the protocol's final event
+(`message_stop`, `response.completed`, `[DONE]`) got the whole response, and
+the stream counts as complete with observed usage (Task 54.14): Codex hangs
+up on `response.completed`, before the upstream body ends. A cancelled stream
+is recorded with outcome `client_cancelled` and:
 
 - provenance `abort-estimated` when the upstream had reported input tokens. The
   output count is the larger of the last reported value and the relayed

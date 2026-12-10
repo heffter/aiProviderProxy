@@ -86,6 +86,17 @@ upstream, returns a structured `invalid_request_error` with a
 `hosted_tool_unsupported` / `hosted_tool_not_allowed` code rather than a silent
 or faked result.
 
+**Codex sends `web_search` by default.** With the default empty allowlist,
+every Codex request through aipp fails with `hosted_tool_not_allowed`
+(observed with Codex CLI 0.114.0 on 2026-12-10). Either:
+
+- allow it as above (OpenAI bills hosted web search per call), which works
+  only when the model routes to OpenAI itself; or
+- turn it off in Codex: `web_search = "disabled"` in `~/.codex/config.toml`,
+  or `-c web_search="disabled"` on the command line. This is required for
+  any non-OpenAI model, Ergo included, because aipp never emulates hosted
+  tools.
+
 ## Unsupported in v1
 
 - `previous_response_id` — the gateway stores no response state, so a prior
