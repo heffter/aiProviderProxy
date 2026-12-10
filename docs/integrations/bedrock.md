@@ -121,6 +121,10 @@ Then check:
 ## Deferred
 
 - SigV4 request signing and `previous_response_id` binding (DF7).
-- Pricing comes from the Tokemetry rate-card snapshot. Budgets treat Ergo as
-  unpriced until Tokemetry lists `bedrock/us.amazon.ergo-1.0` and
-  `bedrock/global.amazon.ergo-1.0`.
+- Pricing comes from the Tokemetry rate-card snapshot. Tokemetry's curated
+  official prices list `bedrock/us.amazon.ergo-1.0` and
+  `bedrock/global.amazon.ergo-1.0` (input, output and cache read) since
+  2026-12-10. They reach a running Tokemetry through its price import
+  (`POST /api/v2/pricing/import`, dry run then apply); until then budgets
+  treat Ergo as unpriced. Cache writes are not priced, because the
+  OpenAI-compatible API reports no cache-write count.
