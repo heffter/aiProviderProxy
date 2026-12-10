@@ -196,6 +196,80 @@ describe('client disconnect accounting', () => {
   });
 });
 
+/**
+ * A transport like the real one: the client's abort signal cancels the
+ * upstream fetch, so the next upstream read fails (Task 54.3). The tests above
+ * stop reading with `break`, which never exercises that failure.
+ */
+function abortingHarness(frames: string[]) {
+  const events: CanonicalUsageEvent[] = [];
+  const sinks = new EventSinkRegistry();
+  sinks.register({
+    name: 'capture',
+    onLogicalRequestFinal: (e) => {
+      events.push(e);
+    },
+  });
+  const transport: Transport = async (_req, options) => ({
+    status: 200,
+    headers: { 'content-type': 'text/event-stream' },
+    body: '',
+    stream: (async function* () {
+      for (const f of frames) {
+        if (options?.signal?.aborted) {
+          throw Object.assign(new Error('This operation was aborted'), {
+            name: 'AbortError',
+          });
+        }
+        yield f;
+      }
+    })(),
+  });
+  const gateway = createGateway({
+    config: defaultConfig(),
+    registry: buildProviderRegistry({ env }),
+    transport,
+    sinks,
+  });
+  return { gateway, events };
+}
+
+describe('client disconnect that aborts the upstream (Task 54.3)', () => {
+  it('records the aborted upstream read as client_cancelled', async () => {
+    const { gateway, events } = abortingHarness(upstreamFrames(true));
+    const controller = new AbortController();
+    const res = await gateway.handle({ ...request, signal: controller.signal });
+    let seen = 0;
+    await expect(
+      (async () => {
+        for await (const _ of res.stream!) {
+          seen += 1;
+          if (seen === 3) {
+            controller.abort(); // the client's socket closed
+          }
+        }
+      })(),
+    ).rejects.toThrow(/aborted/);
+    expect(events).toHaveLength(1);
+    expect(events[0].outcome).toBe('client_cancelled');
+    expect(events[0].provenance).toBe('abort-estimated');
+  });
+
+  it('records a client gone before the first byte as client_cancelled', async () => {
+    const { gateway, events } = abortingHarness(upstreamFrames(true));
+    const controller = new AbortController();
+    const res = await gateway.handle({ ...request, signal: controller.signal });
+    controller.abort();
+    const fakeRes = {
+      writableEnded: false,
+      end: () => undefined,
+    } as unknown as ServerResponse;
+    await writeResponse(fakeRes, res, controller.signal);
+    expect(events).toHaveLength(1);
+    expect(events[0].outcome).toBe('client_cancelled');
+  });
+});
+
 describe('upstream stream failure accounting (Task 32.6)', () => {
   async function drain(stream: AsyncIterable<string>): Promise<void> {
     try {

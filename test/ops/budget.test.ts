@@ -11,6 +11,7 @@ import {
   hourlyWindow,
   type BudgetConfig,
 } from '../../src/ops/budget/index.js';
+import { LedgerBusyError } from '../../src/ops/budget/ledger.js';
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
 import type { PriceSource } from '../../src/ops/pricing/store.js';
 import { fixedPricing, inOut, snapshotOf } from './pricing-fixture.js';
@@ -142,6 +143,67 @@ describe('BudgetManager checks', () => {
     m.recordSpend(8, 'x'); // 80% of daily 10, under the hourly ceiling
     expect(m.check().thresholdsCrossed).toContain(80);
     expect(m.check().thresholdsCrossed).toContain(50);
+  });
+});
+
+describe('a failed spend write (Task 54.4, 54.5)', () => {
+  it('reaches the event caller instead of becoming an unhandled rejection', async () => {
+    // A locked database used to reject a promise nobody awaited, and Node 22
+    // ends the process on an unhandled rejection.
+    const m = manager(config({ dailyUsd: 100, hourlyUsd: 100 }));
+    (
+      m as unknown as {
+        ledgerStore: { recordSpend: () => Promise<void> };
+      }
+    ).ledgerStore.recordSpend = () =>
+      Promise.reject(new Error('database is locked'));
+    await expect(m.recordEvent(usage())).rejects.toThrow('database is locked');
+  });
+
+  it('retries a busy ledger and books the spend once', async () => {
+    const m = new BudgetManager(config({ dailyUsd: 100, hourlyUsd: 100 }), {
+      database: new Database(':memory:'),
+      now: () => T0,
+      pricing: fixedPricing(PRICES),
+      sleep: async () => undefined,
+    });
+    const store = (
+      m as unknown as {
+        ledgerStore: { recordSpend: (...a: unknown[]) => Promise<void> };
+      }
+    ).ledgerStore;
+    const real = store.recordSpend.bind(store);
+    let calls = 0;
+    store.recordSpend = (...a: unknown[]) => {
+      calls += 1;
+      return calls <= 2
+        ? Promise.reject(new LedgerBusyError(new Error('SQLITE_BUSY')))
+        : real(...a);
+    };
+    await m.recordEvent(usage());
+    expect(calls).toBe(3);
+    expect(m.getStatus().dailySpend).toBeGreaterThan(0);
+  });
+
+  it('gives up after the retry limit and reports the busy error', async () => {
+    const m = new BudgetManager(config({ dailyUsd: 100, hourlyUsd: 100 }), {
+      database: new Database(':memory:'),
+      now: () => T0,
+      pricing: fixedPricing(PRICES),
+      sleep: async () => undefined,
+      busyRetries: 2,
+    });
+    let calls = 0;
+    (
+      m as unknown as {
+        ledgerStore: { recordSpend: () => Promise<void> };
+      }
+    ).ledgerStore.recordSpend = () => {
+      calls += 1;
+      return Promise.reject(new LedgerBusyError(new Error('SQLITE_BUSY')));
+    };
+    await expect(m.recordEvent(usage())).rejects.toThrow(LedgerBusyError);
+    expect(calls).toBe(3); // the first try plus two retries
   });
 });
 

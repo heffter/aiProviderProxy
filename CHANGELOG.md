@@ -57,6 +57,15 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- A client that disconnected mid-stream, or before the first byte, was
+  recorded as `provider_stream_error`, because the aborted upstream read
+  looked like a provider failure. It is `client_cancelled` again (Task 54.3).
+- A failed spend write could end the gateway process: the ledger promise was
+  never awaited, and Node exits on an unhandled rejection. The error now
+  reaches the event registry, which logs it (Task 54.4).
+- A spend write that finds the budget database busy is retried with backoff
+  instead of being dropped; the docs no longer claim spend events are never
+  lost (Task 54.5).
 - Claude Code (or any Anthropic client) through aipp to a current OpenAI
   model failed with `400 Unsupported parameter: 'max_tokens'`. Translated
   requests to OpenAI now send `max_completion_tokens`; other providers keep

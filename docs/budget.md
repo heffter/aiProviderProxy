@@ -123,7 +123,12 @@ Further rules:
   Those that may have been sent become `uncertain`. The status reports both as
   `recoveredAtStart`.
 - Subscription traffic is not admitted, because it is not API spend.
-- Spend events are never dropped. The budget sink's queue has no limit.
+- Spend events are not dropped by the queue: the budget sink's queue has no
+  limit. A ledger write that finds the database busy is retried five times,
+  from 100 ms and doubling (`busyRetries`, `busyRetryDelayMs` on the manager;
+  Task 54.5). A write that still fails is logged by the event registry and its
+  spend is not booked; a reservation it should have settled keeps its
+  liability until a restart marks it uncertain (`aipp budget release`).
 
 ### Releasing uncertain liability
 

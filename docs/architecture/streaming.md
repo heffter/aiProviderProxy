@@ -89,8 +89,10 @@ carrying whatever the upstream had reported by then.
 
 That event is not a success (Task 32.3, errata E-01). The pipeline reports how
 the stream ended (`complete`, `cancelled` or `error`) and how many output
-characters it relayed. A cancelled stream is recorded with outcome
-`client_cancelled` and:
+characters it relayed. A client that leaves aborts the upstream fetch, so the
+pipeline then sees a failed read and reports `error`; when the client's abort
+signal had fired, the gateway still counts it as cancelled (Task 54.3). A
+cancelled stream is recorded with outcome `client_cancelled` and:
 
 - provenance `abort-estimated` when the upstream had reported input tokens. The
   output count is the larger of the last reported value and the relayed

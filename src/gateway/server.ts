@@ -1759,14 +1759,24 @@ export class Gateway {
    *
    * @param emit Called once with the upstream-reported usage, or undefined when
    *   the upstream reported none (which marks the event a local estimate).
+   * @param capture Records the response content, when content logging is on.
+   * @param clientSignal The client's abort signal. When it fired, a failed
+   *   upstream read is the cancelled fetch, not a provider fault (Task 54.3).
    * @returns A completion callback safe to pass to a stream pipeline.
    */
   private emitOnStreamEnd(
     emit: (usage: ProviderUsage | undefined, failure?: StreamFailure) => void,
     capture?: (response: unknown) => void,
+    clientSignal?: AbortSignal,
   ): (result: StreamCompletion) => void {
     let emitted = false;
-    return ({ usage, response, end, relayedChars }) => {
+    return ({ usage, response, end: reportedEnd, relayedChars }) => {
+      // The client leaving aborts the upstream fetch, so the pipeline sees a
+      // read error; that is still the client's cancellation (Task 54.3).
+      const end =
+        reportedEnd === 'error' && clientSignal?.aborted
+          ? 'cancelled'
+          : reportedEnd;
       if (emitted) {
         return; // a pipeline completes once; guard against a double drain
       }
@@ -2711,7 +2721,11 @@ export class Gateway {
         }
         applyTransformHeader(outHeaders, transforms);
         applyDowngradeHeaders(outHeaders, downgrade);
-        const onComplete = this.emitOnStreamEnd(emitSuccess, captureResponse);
+        const onComplete = this.emitOnStreamEnd(
+          emitSuccess,
+          captureResponse,
+          request.signal,
+        );
         return {
           status: 200,
           headers: outHeaders,
@@ -3524,7 +3538,11 @@ export class Gateway {
             stream: observeVerbatimStream(transportResponse.stream, {
               adapter,
               protocol: 'openai_responses',
-              onComplete: this.emitOnStreamEnd(emitSuccess, captureResponse),
+              onComplete: this.emitOnStreamEnd(
+                emitSuccess,
+                captureResponse,
+                request.signal,
+              ),
             }),
           };
         }
@@ -3555,7 +3573,11 @@ export class Gateway {
             {
               adapter,
               model: resolved.model,
-              onComplete: this.emitOnStreamEnd(emitSuccess, captureResponse),
+              onComplete: this.emitOnStreamEnd(
+                emitSuccess,
+                captureResponse,
+                request.signal,
+              ),
             },
             { genId: this.deps.genId, now: this.deps.now, echo },
           ),
@@ -4119,7 +4141,11 @@ export class Gateway {
             stream: observeVerbatimStream(transportResponse.stream, {
               adapter,
               protocol: 'openai_chat',
-              onComplete: this.emitOnStreamEnd(emitSuccess, captureResponse),
+              onComplete: this.emitOnStreamEnd(
+                emitSuccess,
+                captureResponse,
+                request.signal,
+              ),
             }),
           };
         }
@@ -4148,7 +4174,11 @@ export class Gateway {
             {
               adapter,
               model: resolved.model,
-              onComplete: this.emitOnStreamEnd(emitSuccess, captureResponse),
+              onComplete: this.emitOnStreamEnd(
+                emitSuccess,
+                captureResponse,
+                request.signal,
+              ),
             },
             { genId: this.deps.genId, now: this.deps.now },
           ),

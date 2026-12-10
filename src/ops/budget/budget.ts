@@ -26,6 +26,7 @@ import {
 } from './liability.js';
 import {
   decideBreach,
+  LedgerBusyError,
   SqliteLedgerStore,
   type Reservation,
   type WindowTotals,
@@ -205,7 +206,24 @@ export interface BudgetManagerOptions {
    * per day, and breaches. Absent when alerts are disabled.
    */
   alerts?: BudgetAlertTarget;
+  /**
+   * How often a ledger write that found the database busy is retried before
+   * its error is reported (Task 54.5). Default {@link DEFAULT_BUSY_RETRIES}.
+   */
+  busyRetries?: number;
+  /** First retry delay, doubled each time. Default {@link DEFAULT_BUSY_RETRY_DELAY_MS}. */
+  busyRetryDelayMs?: number;
+  /** Delay function (injected for tests). */
+  sleep?: (ms: number) => Promise<void>;
 }
+
+/**
+ * Busy-ledger retries (Task 54.5). With SQLite's own busy timeout per try,
+ * five retries from 100 ms ride out roughly eight seconds of contention
+ * before a spend write is reported as failed.
+ */
+export const DEFAULT_BUSY_RETRIES = 5;
+export const DEFAULT_BUSY_RETRY_DELAY_MS = 100;
 
 /**
  * The alert calls the budget makes. AlertManager implements it; the
@@ -268,6 +286,9 @@ export class BudgetManager {
   /** Events with unknown usage since start (Task 32); not persisted. */
   private uncertainEvents = 0;
   private subscriptionEvents = 0;
+  private readonly busyRetries: number;
+  private readonly busyRetryDelayMs: number;
+  private readonly sleep: (ms: number) => Promise<void>;
   private subscriptionEquivalentUsd = 0;
   private unpricedEvents = 0;
   private recovered = { released: 0, uncertain: 0 };
@@ -283,6 +304,12 @@ export class BudgetManager {
     this.now = options.now ?? Date.now;
     this.pricing = options.pricing;
     this.alerts = options.alerts;
+    this.busyRetries = options.busyRetries ?? DEFAULT_BUSY_RETRIES;
+    this.busyRetryDelayMs =
+      options.busyRetryDelayMs ?? DEFAULT_BUSY_RETRY_DELAY_MS;
+    this.sleep =
+      options.sleep ??
+      ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.db = options.database
       ? applySqlitePragmas(options.database)
       : openDb(dataFile('budget.db', options.dir));
@@ -471,20 +498,57 @@ export class BudgetManager {
     }
   }
 
-  /** Book spend that had no reservation (updates cache + ledger, once). */
-  recordSpend(amount: number, model: string): void {
+  /**
+   * Book spend that had no reservation (updates cache + ledger, once).
+   *
+   * @returns The ledger write. Await it where a failure must be reported: a
+   *   discarded rejection would end the process (Task 54.4).
+   */
+  recordSpend(amount: number, model: string): Promise<void> {
     if (!this.config.enabled || amount <= 0) {
-      return;
+      return Promise.resolve();
     }
     this.ensureWindows();
-    void this.ledgerStore.recordSpend(
-      amount,
-      model,
-      { dailyKey: this.dailyKey, hourlyKey: this.hourlyKey },
-      this.now(),
+    const windows = { dailyKey: this.dailyKey, hourlyKey: this.hourlyKey };
+    const at = this.now();
+    // A write that succeeded only on a retry changed the totals afterwards.
+    const written = this.retryBusy(
+      () => this.ledgerStore.recordSpend(amount, model, windows, at),
+      () => {
+        this.totalsCache = this.ledgerStore.totals(
+          this.dailyKey,
+          this.hourlyKey,
+        );
+      },
     );
     this.totalsCache = this.ledgerStore.totals(this.dailyKey, this.hourlyKey);
     this.raiseAlerts('none');
+    return written;
+  }
+
+  /**
+   * Run a ledger write, retrying while the database is busy (Task 54.5).
+   * Any other error, or a busy one past the limit, is rethrown for the event
+   * registry to report. `afterRetry` runs only when a retry was needed.
+   */
+  private async retryBusy<T>(
+    op: () => Promise<T>,
+    afterRetry?: () => void,
+  ): Promise<T> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const result = await op();
+        if (attempt > 0) {
+          afterRetry?.();
+        }
+        return result;
+      } catch (err) {
+        if (!(err instanceof LedgerBusyError) || attempt >= this.busyRetries) {
+          throw err;
+        }
+        await this.sleep(this.busyRetryDelayMs * 2 ** attempt);
+      }
+    }
   }
 
   /**
@@ -563,10 +627,14 @@ export class BudgetManager {
       this.unpricedEvents += 1;
     }
     if (this.config.enabled && event.attemptId) {
-      const outcome = await this.ledgerStore.reconcile(
-        event.attemptId,
-        { actualUsd: cost, usageKnown },
-        this.now(),
+      const attemptId = event.attemptId;
+      const at = this.now();
+      const outcome = await this.retryBusy(() =>
+        this.ledgerStore.reconcile(
+          attemptId,
+          { actualUsd: cost, usageKnown },
+          at,
+        ),
       );
       if (outcome !== 'no-reservation') {
         this.ensureWindows();
@@ -579,7 +647,7 @@ export class BudgetManager {
       }
     }
     if (cost !== undefined && cost > 0) {
-      this.recordSpend(cost, event.nativeModel);
+      await this.recordSpend(cost, event.nativeModel);
     }
   }
 
