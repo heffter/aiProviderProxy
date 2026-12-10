@@ -233,6 +233,58 @@ describe('inference auth on a non-loopback deployment', () => {
   });
 });
 
+describe('model list auth (Q4, owner option A)', () => {
+  const models = (headers: Record<string, string> = {}): GatewayRequest => ({
+    method: 'GET',
+    url: '/v1/models',
+    headers,
+    body: '',
+  });
+
+  it('off loopback, refuses the model list without the gateway token', async () => {
+    const { gateway } = harness(lan);
+    const res = await gateway.handle(models());
+    expect(res.status).toBe(401);
+    expect(String(res.body)).not.toContain('claude-sonnet');
+  });
+
+  it('off loopback, serves it with the token in any accepted header', async () => {
+    const { gateway } = harness(lan);
+    const forms: Array<Record<string, string>> = [
+      { 'x-aipp-token': GATEWAY_TOKEN },
+      { authorization: `Bearer ${GATEWAY_TOKEN}` },
+      { 'x-api-key': GATEWAY_TOKEN },
+    ];
+    for (const headers of forms) {
+      const res = await gateway.handle(models(headers));
+      expect(res.status, JSON.stringify(Object.keys(headers))).toBe(200);
+      expect(String(res.body)).toContain('"object":"list"');
+    }
+  });
+
+  it('off loopback, refuses a wrong token', async () => {
+    const { gateway } = harness(lan);
+    const res = await gateway.handle(models({ 'x-aipp-token': 'wrong' }));
+    expect(res.status).toBe(401);
+  });
+
+  it('on loopback, needs no token', async () => {
+    const { gateway } = harness(() => undefined);
+    expect((await gateway.handle(models())).status).toBe(200);
+  });
+
+  it('keeps /health open off loopback for monitoring', async () => {
+    const { gateway } = harness(lan);
+    const res = await gateway.handle({
+      method: 'GET',
+      url: '/health',
+      headers: {},
+      body: '',
+    });
+    expect(res.status).toBe(200);
+  });
+});
+
 describe('inference auth on a loopback deployment', () => {
   it('needs no token (zero-config Claude Code keeps working)', async () => {
     const { gateway, sent } = harness(() => {});

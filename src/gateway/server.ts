@@ -1433,10 +1433,13 @@ export class Gateway {
       return json(200, { status: 'ok', service: 'aiproviderproxy' });
     }
     // Inference endpoints spend provider credentials, so off loopback they need
-    // the gateway token exactly like management endpoints (Task 26, OD-1).
+    // the gateway token exactly like management endpoints (Task 26, OD-1). The
+    // model list is gated too (owner decision Q4): it holds nothing secret,
+    // but it would tell a network scanner what this gateway is. Only /health
+    // stays open, for monitoring.
     if (
-      incoming.method === 'POST' &&
-      path.startsWith('/v1/') &&
+      ((incoming.method === 'POST' && path.startsWith('/v1/')) ||
+        (incoming.method === 'GET' && path === '/v1/models')) &&
       !gatewayAuthorized(incoming.headers, this.deps.config, this.accessToken)
     ) {
       return inferenceUnauthorized(path);

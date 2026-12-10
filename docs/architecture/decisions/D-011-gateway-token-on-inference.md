@@ -12,6 +12,7 @@ The v2.0 PRD (FR-AUTH-012) required the access token only for a non-loopback bin
 ## Decision
 
 - When the gateway binds a non-loopback host, every `POST /v1/*` request must present the gateway token in `x-aipp-token`, `Authorization: Bearer` or `x-api-key`, compared in constant time.
+- `GET /v1/models` follows the same rule (owner decision Q4, 2026-12-10, Task 26.2). The list is static and holds nothing secret, but answering it without the token would tell a network scanner what the gateway is. Only `GET /health` stays open off loopback, for monitoring.
 - The gateway token is stripped before any upstream call. A client's own provider credential (for example a Claude subscription OAT) is a different value and still passes through.
 - On loopback no token is required, unchanged.
 - The token may be a credential reference (`env` or `file`); an inline token is deprecated.

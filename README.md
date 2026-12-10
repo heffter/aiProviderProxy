@@ -142,9 +142,9 @@ warning.
 
 - **Local by default.** Bound to loopback; binding to a non-loopback host
   requires `server.accessToken` (preferably a credential reference such as
-  `{"type":"env","name":"AIPP_ACCESS_TOKEN"}`), and every inference, management,
-  dashboard and memory endpoint then requires that token (compared in constant
-  time). Clients send it in the `x-aipp-token` header or as their API key; the
+  `{"type":"env","name":"AIPP_ACCESS_TOKEN"}`), and every inference, model-list,
+  management, dashboard and memory endpoint then requires that token (compared
+  in constant time; only `/health` stays open). Clients send it in the `x-aipp-token` header or as their API key; the
   gateway strips it before anything is forwarded upstream.
 - **SSRF-safe.** Provider base URLs, the Tokemetry endpoint and the alert
   webhook must be https public hosts; private, loopback, or metadata addresses

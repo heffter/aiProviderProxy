@@ -123,6 +123,9 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Security
 
+- Off loopback, `GET /v1/models` now requires the gateway token like every
+  other `/v1` endpoint. It returns 401 without it. Only `/health` stays open.
+  Loopback setups are unchanged.
 - zod upgraded to 4.6.7 (GHSA-mrhx-c7xc-m3w5: memory exhaustion validating
   oversized constrained collections). Config defaults are unchanged (checked
   byte for byte against zod 3). Validation messages keep their paths but use

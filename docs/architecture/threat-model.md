@@ -68,6 +68,9 @@ Controls:
   surface-shaped `401 authentication_error` and nothing is sent upstream. The
   token is accepted in `x-aipp-token`, as an `Authorization: Bearer` value, or
   as `x-api-key`.
+- `GET /v1/models` applies it too (owner decision, Task 26.2): the static list
+  is not secret but would fingerprint the gateway to a network scanner. Only
+  `GET /health` answers off loopback without the token.
 - The gateway token never reaches a provider: `x-aipp-token` is always dropped,
   and an `Authorization` or `x-api-key` value equal to the token is dropped
   before dispatch, so the configured provider key is used instead. A client's
