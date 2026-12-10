@@ -124,6 +124,7 @@ import {
   extractGlmReasoningContent,
   glmReasoningToAnthropicBlock,
 } from '../providers/zai/index.js';
+import { anthropicThinkingToErgo } from '../providers/bedrock/index.js';
 import { ToolAuthorizer, decideToolEnforcement } from '../tools/index.js';
 import type { BudgetManager } from '../ops/budget/index.js';
 import { LedgerBusyError } from '../ops/budget/ledger.js';
@@ -2453,6 +2454,16 @@ export class Gateway {
         Object.assign(
           providerRequest.body,
           anthropicThinkingToGlm(
+            (parsed.request.raw as { thinking?: unknown }).thinking,
+          ),
+        );
+      }
+      // Ergo on Bedrock (Task 53): the thinking budget becomes
+      // reasoning_effort; never "none", which Ergo rejects.
+      if (!verbatim && hop.provider === 'bedrock') {
+        Object.assign(
+          providerRequest.body,
+          anthropicThinkingToErgo(
             (parsed.request.raw as { thinking?: unknown }).thinking,
           ),
         );

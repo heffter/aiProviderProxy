@@ -51,8 +51,13 @@ function toAnthropicUsage(
   if (!usage) {
     return undefined;
   }
+  // Chat prompt counts include cached tokens; Anthropic input does not
+  // (Task 53, see anthropicUsageFromChat).
   return {
-    inputTokens: usage.promptTokens,
+    inputTokens:
+      usage.cachedTokens === undefined
+        ? usage.promptTokens
+        : Math.max(0, usage.promptTokens - usage.cachedTokens),
     outputTokens: usage.completionTokens,
     ...(usage.cachedTokens !== undefined
       ? { cacheReadTokens: usage.cachedTokens }
@@ -89,7 +94,18 @@ export class ChatToAnthropicTranslator {
     return this.finished;
   }
 
-  /** Usage reported by the upstream, in canonical Anthropic shape. */
+  /**
+   * Usage as the upstream reported it (prompt count includes cached tokens).
+   * Accounting reads this: the canonical usage event keeps provider counts.
+   */
+  get chatUsage(): CanonicalChatUsage | undefined {
+    return this.usage;
+  }
+
+  /**
+   * Usage reported by the upstream, in canonical Anthropic shape for the
+   * client: input excludes cache reads (Task 53).
+   */
   get anthropicUsage(): CanonicalStreamUsage | undefined {
     return toAnthropicUsage(this.usage);
   }

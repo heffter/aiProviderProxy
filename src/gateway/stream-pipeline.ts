@@ -247,12 +247,14 @@ export async function* chatToAnthropicStream(
     end = 'error';
     throw err;
   } finally {
-    const usage = translator.anthropicUsage;
+    // The usage event keeps the provider's own counts (the prompt includes
+    // cached tokens); the client-facing split is the translator's (Task 53).
+    const usage = translator.chatUsage;
     options.onComplete?.({
       usage: {
-        inputTokens: usage?.inputTokens,
-        outputTokens: usage?.outputTokens,
-        cacheReadTokens: usage?.cacheReadTokens,
+        inputTokens: usage?.promptTokens,
+        outputTokens: usage?.completionTokens,
+        cacheReadTokens: usage?.cachedTokens,
       },
       response: captured.result(),
       end,

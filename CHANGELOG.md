@@ -6,6 +6,9 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Claude Code can use Amazon Ergo (`model: "ergo"`) through the Chat
+  Completions translation; a thinking budget maps to `reasoning_effort`
+  (Task 53).
 - Eligibility records (`routing.eligibility`) are hard routing filters on the
   provider, account and credential of every hop, including retries and
   fallbacks. A disallowed or unknown tuple is never dispatched, and the
@@ -54,6 +57,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Translated answers to Anthropic clients (Claude Code on GLM or Ergo) now
+  report cached prompt tokens as `cache_read_input_tokens`, with
+  `input_tokens` excluding them. Streamed answers counted cached tokens twice,
+  and non-streamed ones dropped the cache count.
 - Usage exported to Tokemetry for OpenAI, Z.ai, Bedrock, Google and
   OpenAI-compatible providers no longer counts cached input twice:
   `input_tokens` now excludes cache reads, as Tokemetry's pricing expects.

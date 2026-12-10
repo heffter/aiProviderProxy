@@ -2,7 +2,9 @@
 
 Task 39 (PRD s8.2, M1). aipp relays OpenAI Responses and Chat Completions
 traffic to Bedrock's OpenAI-compatible endpoint, so Codex can use Amazon Ergo
-with no translation.
+with no translation. Claude Code reaches Ergo through aipp's Anthropic to Chat
+Completions translation (Task 53, which replaced task 40's AI SDK executor by
+owner decision Q15).
 
 ## Verdict: go, pending one live run
 
@@ -112,11 +114,34 @@ Then check:
 - The second turn succeeds with Ergo's encrypted reasoning replayed. Bedrock
   must accept `encrypted_content` with `store: false`; the docs do not say so
   explicitly, and this is the main open risk.
+- From Claude Code with `model: "ergo"` and extended thinking on, Bedrock
+  accepts the `reasoning_effort` aipp sends (`low`, `medium` or `high`, from
+  the thinking budget). The model card lists only that `none` is refused.
 - The usage field names match the OpenAI shape. The Bedrock pages show no
   usage example.
 - The streamed events match the fixtures in
   `test/gateway/bedrock-relay.test.ts`; record the real stream to replace
   them.
+
+## Claude Code with Ergo (Task 53)
+
+Point Claude Code at aipp as usual and select `ergo` (or `ergo-global`) as the
+model. aipp translates Messages to Bedrock's Chat Completions:
+
+- A `thinking` budget becomes `reasoning_effort`: under 4,000 tokens `low`,
+  under 16,000 `medium`, otherwise `high` (the buckets used for GLM). Without
+  thinking, nothing is sent and Ergo keeps its default; `none` is never sent,
+  because Ergo rejects it.
+- In a streamed answer, reasoning text that Bedrock sends as
+  `reasoning_content` (or `reasoning`) reaches Claude Code as an unsigned
+  thinking block; aipp never fabricates an Anthropic signature. A non-streamed
+  answer carries no reasoning text. Whether Bedrock streams Ergo's reasoning
+  at all is not documented; the live run shows it.
+- Usage comes back in Anthropic form: cached prompt tokens as
+  `cache_read_input_tokens`, with `input_tokens` excluding them, so Claude
+  Code's cost display is right.
+- Fixtures: `test/gateway/ergo-claude-code.test.ts` (synthesized, like the
+  Codex ones).
 
 ## Deferred
 

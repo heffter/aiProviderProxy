@@ -444,7 +444,9 @@ describe('Chat upstream -> Anthropic Messages client (17.5)', () => {
     const delta = records.find((r) => r.event === 'message_delta');
     expect(delta?.data).toMatchObject({
       delta: { stop_reason: 'end_turn' },
-      usage: { output_tokens: 5, input_tokens: 12 },
+      // The chunk reports prompt 12 with 7 cached. Anthropic input excludes
+      // cache reads, so the client sees 5 + 7, not 12 + 7 (Task 53).
+      usage: { output_tokens: 5, input_tokens: 5, cache_read_input_tokens: 7 },
     });
   });
 

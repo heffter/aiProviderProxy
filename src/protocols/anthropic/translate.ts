@@ -267,7 +267,43 @@ export interface AnthropicMessageResponse {
   model: string;
   content: ContentBlock[];
   stop_reason: string;
-  usage: { input_tokens: number; output_tokens: number };
+  usage: {
+    input_tokens: number;
+    output_tokens: number;
+    cache_read_input_tokens?: number;
+  };
+}
+
+/**
+ * Anthropic usage from a chat upstream's counts (Task 53).
+ *
+ * A chat `prompt_tokens` includes cached tokens; an Anthropic client reads
+ * `input_tokens` without cache reads and adds `cache_read_input_tokens` on
+ * top. Passing the prompt count through would make Claude Code count cached
+ * tokens twice, and dropping the cached count would hide cache savings.
+ *
+ * @param promptTokens - The chat prompt count, cached tokens included.
+ * @param completionTokens - The chat completion count.
+ * @param cachedTokens - `prompt_tokens_details.cached_tokens`, if reported.
+ * @returns The Anthropic usage object.
+ */
+export function anthropicUsageFromChat(
+  promptTokens: number,
+  completionTokens: number,
+  cachedTokens: number | undefined,
+): {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_input_tokens?: number;
+} {
+  if (cachedTokens === undefined) {
+    return { input_tokens: promptTokens, output_tokens: completionTokens };
+  }
+  return {
+    input_tokens: Math.max(0, promptTokens - cachedTokens),
+    output_tokens: completionTokens,
+    cache_read_input_tokens: cachedTokens,
+  };
 }
 
 /** Translate an OpenAI Chat Completions response into an Anthropic message. */
@@ -281,7 +317,11 @@ export function openAIResponseToAnthropic(
       finish_reason?: string;
       message?: { content?: string | null; tool_calls?: OpenAIToolCall[] };
     }>;
-    usage?: { prompt_tokens?: number; completion_tokens?: number };
+    usage?: {
+      prompt_tokens?: number;
+      completion_tokens?: number;
+      prompt_tokens_details?: { cached_tokens?: number };
+    };
   };
   const choice = r.choices?.[0];
   const message = choice?.message;
@@ -312,9 +352,10 @@ export function openAIResponseToAnthropic(
     model,
     content,
     stop_reason: openAIFinishToAnthropicStop(choice?.finish_reason),
-    usage: {
-      input_tokens: r.usage?.prompt_tokens ?? 0,
-      output_tokens: r.usage?.completion_tokens ?? 0,
-    },
+    usage: anthropicUsageFromChat(
+      r.usage?.prompt_tokens ?? 0,
+      r.usage?.completion_tokens ?? 0,
+      r.usage?.prompt_tokens_details?.cached_tokens,
+    ),
   };
 }

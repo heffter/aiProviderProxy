@@ -152,6 +152,27 @@ describe('anthropicToOpenAIRequest', () => {
 });
 
 describe('openAIResponseToAnthropic', () => {
+  it('reports cached prompt tokens as cache reads with uncached input (Task 53)', () => {
+    // Chat prompt counts include cached tokens; Anthropic input_tokens do not.
+    const msg = openAIResponseToAnthropic(
+      {
+        id: 'chatcmpl-c',
+        choices: [{ finish_reason: 'stop', message: { content: 'ok' } }],
+        usage: {
+          prompt_tokens: 1000,
+          completion_tokens: 5,
+          prompt_tokens_details: { cached_tokens: 900 },
+        },
+      },
+      'us.amazon.ergo-1.0',
+    );
+    expect(msg.usage).toEqual({
+      input_tokens: 100,
+      output_tokens: 5,
+      cache_read_input_tokens: 900,
+    });
+  });
+
   it('maps text and tool_calls into content blocks with usage and stop_reason', () => {
     const msg = openAIResponseToAnthropic(
       {

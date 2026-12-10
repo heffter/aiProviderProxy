@@ -127,6 +127,15 @@ Where the counts come from, per upstream protocol:
 - **Chat** — one trailing, choice-less chunk carrying `usage`.
 - **Responses** — the `usage` block on the terminal event's response snapshot.
 
+The usage event keeps these counts as the upstream reported them. What an
+Anthropic client sees from a chat upstream differs (Task 53): a chat prompt
+count includes cached tokens, while Anthropic `input_tokens` excludes them, so
+the client gets `input_tokens` = prompt minus cached, plus
+`cache_read_input_tokens`. The final `message_delta` carries the cache counts,
+since a chat upstream reports usage only at the end. Non-streamed translated
+responses follow the same rule. Before this, Claude Code counted cached tokens
+twice on streamed GLM answers and saw no cache reads on non-streamed ones.
+
 ## Transport contract
 
 `TransportResponse.stream` is present **only** when the caller passed

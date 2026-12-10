@@ -122,6 +122,15 @@ function deltaUsage(
   if (usage?.inputTokens !== undefined) {
     out.input_tokens = usage.inputTokens;
   }
+  // Like Anthropic's own message_delta, carry the cumulative cache counts: a
+  // translated upstream reports usage only at the end, so this is the only
+  // place the client can learn them (Task 53).
+  if (usage?.cacheReadTokens !== undefined) {
+    out.cache_read_input_tokens = usage.cacheReadTokens;
+  }
+  if (usage?.cacheWriteTokens !== undefined) {
+    out.cache_creation_input_tokens = usage.cacheWriteTokens;
+  }
   return out;
 }
 
