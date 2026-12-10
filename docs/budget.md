@@ -84,8 +84,10 @@ How it works:
 
 1. Immediately before a hop is sent, aipp estimates its worst-case cost.
    - Input: the request text at `budget.admission.charsPerToken` (default 3,
-     deliberately high), plus `imageTokens` (default 1600) per image or
-     document.
+     deliberately high). The same setting estimates the output of a stream cut
+     off before its final usage, even with budgets off (see
+     `architecture/streaming.md`). Each image or document adds `imageTokens`
+     (default 1600).
    - Output: the request's own maximum (`max_tokens`, `max_output_tokens` or
      `max_completion_tokens`), else `defaultMaxOutputTokens` (default 4096).
    - The estimate is priced from the Tokemetry snapshot. An unpriced model is

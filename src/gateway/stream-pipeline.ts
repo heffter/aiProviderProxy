@@ -88,15 +88,6 @@ export interface TranslatedStreamOptions {
 /** How a stream ended (Task 32.3). */
 export type StreamEnd = 'complete' | 'cancelled' | 'error';
 
-/**
- * Characters of relayed output per estimated token when a stream ends before
- * the provider's final usage. Deliberately low (so the estimate leans high):
- * hidden reasoning and unrelayed tokens are billed but never seen, so this is
- * an estimate, not a bound (errata E-01). Per-target calibration belongs to
- * the model registry (deferred task 46).
- */
-export const ABORT_ESTIMATE_CHARS_PER_TOKEN = 3;
-
 /** What a finished stream reports back to the gateway. */
 export interface StreamCompletion {
   usage: StreamUsage;

@@ -94,7 +94,8 @@ characters it relayed. A cancelled stream is recorded with outcome
 
 - provenance `abort-estimated` when the upstream had reported input tokens. The
   output count is the larger of the last reported value and the relayed
-  characters divided by `ABORT_ESTIMATE_CHARS_PER_TOKEN` (3). It is an
+  characters divided by `budget.admission.charsPerToken` (default 3; the same
+  setting admission uses, and it applies even with budgets off). It is an
   estimate, not a bound: the provider bills hidden reasoning and tokens it
   generated but never relayed.
 - provenance `uncertain` with null counts when nothing was reported, as with a

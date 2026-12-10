@@ -200,6 +200,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Changed
 
+- The output estimate for a stream cut off before its final usage now uses
+  `budget.admission.charsPerToken` instead of a separate fixed 3, so one setting
+  defines characters per token. The default is still 3, so nothing changes
+  unless you tune it.
 - A cross-provider fallback no longer silently drops signed thinking. A
   conversation carrying it stays on Anthropic and returns the provider's error
   instead of falling back. Set `routing.continuation.onBoundState` to

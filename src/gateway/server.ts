@@ -142,6 +142,7 @@ import {
 } from '../ops/dashboard/index.js';
 import { dataFile, DATA_FILES } from '../ops/trackers/paths.js';
 import { tapExchange } from '../fixtures/gateway-tap.js';
+import { DEFAULT_LIABILITY_SETTINGS } from '../ops/budget/liability.js';
 import { exporterHealth } from '../integrations/tokemetry/index.js';
 import { isLoopbackHost } from '../config/loader.js';
 import { resolveSecret } from '../config/credentials.js';
@@ -164,7 +165,6 @@ import {
   chatToAnthropicStream,
   chatToResponsesStream,
   observeVerbatimStream,
-  ABORT_ESTIMATE_CHARS_PER_TOKEN,
   type StreamCompletion,
 } from './stream-pipeline.js';
 import type { UsageProvenance } from '../lifecycle/usage-event.js';
@@ -1721,8 +1721,14 @@ export class Gateway {
           emit(undefined, { outcome, provenance: 'uncertain' });
           return;
         }
+        // One characters-per-token setting serves both admission and this
+        // estimate (owner decision Q6). Low on purpose, so it leans high:
+        // hidden reasoning and unrelayed tokens are billed but never seen.
+        const charsPerToken =
+          this.deps.config.budget.admission?.charsPerToken ??
+          DEFAULT_LIABILITY_SETTINGS.charsPerToken;
         const estimated = Math.ceil(
-          (relayedChars ?? 0) / ABORT_ESTIMATE_CHARS_PER_TOKEN,
+          (relayedChars ?? 0) / Math.max(1, charsPerToken),
         );
         emit(
           {

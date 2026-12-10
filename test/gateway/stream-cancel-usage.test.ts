@@ -19,7 +19,7 @@ import { defaultConfig } from '../../src/config/index.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
 import type { Transport } from '../../src/providers/types.js';
-import { ABORT_ESTIMATE_CHARS_PER_TOKEN } from '../../src/gateway/stream-pipeline.js';
+import { DEFAULT_LIABILITY_SETTINGS } from '../../src/ops/budget/liability.js';
 
 const env = { ANTHROPIC_API_KEY: 'sk-ant-api03-envkey' } as NodeJS.ProcessEnv;
 
@@ -64,7 +64,11 @@ function upstreamFrames(withStartUsage: boolean): string[] {
   ];
 }
 
-function harness(frames: string[], failAfter?: number) {
+function harness(
+  frames: string[],
+  failAfter?: number,
+  config = defaultConfig(),
+) {
   const events: CanonicalUsageEvent[] = [];
   const sinks = new EventSinkRegistry();
   sinks.register({
@@ -87,7 +91,7 @@ function harness(frames: string[], failAfter?: number) {
     })(),
   })) as Transport;
   const gateway = createGateway({
-    config: defaultConfig(),
+    config,
     registry: buildProviderRegistry({ env }),
     transport,
     sinks,
@@ -145,8 +149,25 @@ describe('client disconnect accounting', () => {
     expect(e.provenance).toBe('abort-estimated');
     expect(e.inputTokens).toBe(50); // reported on message_start
     expect(e.outputTokens).toBe(
-      Math.ceil(TEXT.length / ABORT_ESTIMATE_CHARS_PER_TOKEN),
+      Math.ceil(TEXT.length / DEFAULT_LIABILITY_SETTINGS.charsPerToken),
     );
+  });
+
+  it('estimates with the configured budget.admission.charsPerToken (Q6)', async () => {
+    // One characters-per-token setting serves admission and abort estimates.
+    const config = defaultConfig();
+    config.budget.admission.charsPerToken = 2;
+    const { gateway, events } = harness(
+      upstreamFrames(true),
+      undefined,
+      config,
+    );
+    const res = await gateway.handle(request);
+    await readThenDisconnect(res.stream!, 3);
+    const expected = Math.ceil(TEXT.length / 2);
+    expect(expected).not.toBe(Math.ceil(TEXT.length / 3)); // the test can fail
+    expect(events[0].provenance).toBe('abort-estimated');
+    expect(events[0].outputTokens).toBe(expected);
   });
 
   it('keeps usage uncertain when a cancelled stream reported nothing', async () => {
@@ -198,7 +219,7 @@ describe('upstream stream failure accounting (Task 32.6)', () => {
     expect(e.provenance).toBe('abort-estimated');
     expect(e.inputTokens).toBe(50);
     expect(e.outputTokens).toBe(
-      Math.ceil(TEXT.length / ABORT_ESTIMATE_CHARS_PER_TOKEN),
+      Math.ceil(TEXT.length / DEFAULT_LIABILITY_SETTINGS.charsPerToken),
     );
   });
 
