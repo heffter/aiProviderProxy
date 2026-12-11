@@ -76,6 +76,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- `aipp policy explain` now matches the live route: a subscription token
+  pins the Messages route, and a budget downgrade is applied to the primary
+  and shown (Task 58, review L4). Planning and the downgrade decision are
+  shared with the request path.
 - Startup recovery no longer clobbers another live process's in-flight
   reservations: each process holds a boot lease with a 30 s heartbeat, and
   only rows of dead boots are recovered, at start and on every heartbeat

@@ -67,6 +67,7 @@ import type { ContinuationSurface } from '../routing/continuation.js';
 import { PRODUCT_VERSION } from '../identity.js';
 import {
   doctorReport,
+  explainBudgetState,
   explainReport,
   quotaReport,
   type Report,
@@ -692,7 +693,27 @@ async function cmdPolicyExplain(
         throw new Error('policy explain never dispatches');
       },
     });
-    const explanation = gateway.explain({ surface, body, headers });
+    // Read-only: the ledger is not created when missing.
+    let totals: WindowTotals | undefined;
+    const ledgerFile = dataFile('budget.db');
+    if (existsSync(ledgerFile)) {
+      const db = openDb(ledgerFile);
+      try {
+        const now = Date.now();
+        totals = new SqliteLedgerStore(db).totals(
+          dailyWindow(now),
+          hourlyWindow(now),
+        );
+      } finally {
+        db.close();
+      }
+    }
+    const explanation = gateway.explain({
+      surface,
+      body,
+      headers,
+      budget: explainBudgetState(config.budget, totals),
+    });
     if (!explanation) {
       io.err(`error: unknown model "${String(body.model)}"`);
       return 1;
@@ -710,20 +731,6 @@ async function cmdPolicyExplain(
         settings,
       ),
     );
-    let totals: WindowTotals | undefined;
-    const ledgerFile = dataFile('budget.db');
-    if (existsSync(ledgerFile)) {
-      const db = openDb(ledgerFile);
-      try {
-        const now = Date.now();
-        totals = new SqliteLedgerStore(db).totals(
-          dailyWindow(now),
-          hourlyWindow(now),
-        );
-      } finally {
-        db.close();
-      }
-    }
     return printReport(
       io,
       explainReport(explanation, {

@@ -11,7 +11,10 @@ import { resolveCredential } from '../config/credentials.js';
 import { isLoopbackHost } from '../config/loader.js';
 import type { CredentialRef } from '../config/schema.js';
 import { DEFAULT_CREDENTIAL_MODE } from '../gateway/credential-policy.js';
-import type { RouteExplanation } from '../gateway/server.js';
+import type {
+  BudgetDowngradeState,
+  RouteExplanation,
+} from '../gateway/server.js';
 import {
   ceilingReached,
   overPerRequest,
@@ -280,6 +283,43 @@ export interface ExplainAdmission {
  * `aipp policy explain`: the candidate hops in order, why any is excluded,
  * what each would transform, and the admission math for each.
  */
+/**
+ * The budget state policy explain decides a downgrade on (Task 58), read
+ * from the ledger totals without opening a budget manager: the daily percent
+ * the live gateway uses, and a reached ceiling when onBreach is downgrade
+ * (hourly first, as at admission).
+ */
+export function explainBudgetState(
+  b: {
+    enabled: boolean;
+    dailyUsd: number;
+    hourlyUsd: number;
+    onBreach: string;
+    downgradeTo: string;
+  },
+  t: WindowTotals | undefined,
+): BudgetDowngradeState {
+  if (!b.enabled || !t) {
+    return { percent: 0 };
+  }
+  const daily = t.dailyCommitted + t.dailyLiability;
+  const percent = b.dailyUsd > 0 ? (daily / b.dailyUsd) * 100 : 0;
+  if (b.onBreach !== 'downgrade') {
+    return { percent };
+  }
+  const breachType = ceilingReached(
+    t.hourlyCommitted + t.hourlyLiability,
+    b.hourlyUsd,
+  )
+    ? 'hourly'
+    : ceilingReached(daily, b.dailyUsd)
+      ? 'daily'
+      : undefined;
+  return breachType
+    ? { percent, breach: { model: b.downgradeTo, breachType } }
+    : { percent };
+}
+
 export function explainReport(
   explanation: RouteExplanation,
   admission: ExplainAdmission,
@@ -290,6 +330,15 @@ export function explainReport(
     `requested ${explanation.requestedModel}: ${explanation.policy} (${explanation.reason})` +
       (explanation.complexity ? `, complexity ${explanation.complexity}` : ''),
   );
+  if (explanation.pinned) {
+    lines.push(
+      'pinned: subscription token (no rewrite, no fallback, no retry)',
+    );
+  }
+  if (explanation.downgrade) {
+    const d = explanation.downgrade;
+    lines.push(`downgrade: ${d.from} -> ${d.to} (${d.reason})`);
+  }
   if (explanation.boundState.length > 0) {
     lines.push(
       `provider-bound state: ${explanation.boundState.join(', ')} (policy: ${explanation.continuationPolicy})`,

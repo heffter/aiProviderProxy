@@ -61,6 +61,7 @@ import {
   type FallbackTrigger,
   type RetryPolicy,
   type RoutingPolicy,
+  type DowngradeResult,
 } from '../routing/index.js';
 import {
   checkContinuation,
@@ -812,9 +813,21 @@ export interface RouteExplanation {
   policy: string;
   reason: string;
   complexity?: string;
+  /** A subscription token pinned the route (Task 33, Task 58). */
+  pinned: boolean;
+  /** The budget downgrade applied to the primary (Task 58). */
+  downgrade?: { from: string; to: string; reason: string };
   boundState: BoundStateKind[];
   continuationPolicy: ContinuationPolicy;
   hops: ExplainedHop[];
+}
+
+/** The budget state a Messages downgrade is decided on (Task 58). */
+export interface BudgetDowngradeState {
+  /** Daily spend plus open liability as a percent of the ceiling. */
+  percent: number;
+  /** A reached ceiling under onBreach 'downgrade' (Task 60.2). */
+  breach?: { model: string; breachType: 'daily' | 'hourly' };
 }
 
 /** One request's provider-bound state (Task 38). */
@@ -1478,30 +1491,141 @@ export class Gateway {
   }
 
   /**
+   * The Messages route (Task 33): a subscription token pins it to the
+   * requested Anthropic model, with no rewrite and no fallback (D-012).
+   * Shared by the request path and policy explain (Task 58).
+   */
+  private planMessagesRoute(
+    model: string,
+    raw: unknown,
+    headers: Record<string, string>,
+    kind: ClientCredentialKind,
+  ): { route: RoutingDecision; pinned: boolean } | null {
+    if (kind === 'anthropic-subscription') {
+      const pinnedRoute = this.planRouteFor(
+        model,
+        raw,
+        undefined,
+        headers,
+        true,
+      );
+      if (pinnedRoute?.primary.provider === 'anthropic') {
+        return { route: pinnedRoute, pinned: true };
+      }
+    }
+    const route = this.planRouteFor(model, raw, undefined, headers);
+    return route ? { route, pinned: false } : null;
+  }
+
+  /** The live budget state a downgrade is decided on. */
+  private liveBudgetState(): BudgetDowngradeState {
+    const breach = this.deps.budget?.breachDowngrade();
+    return { percent: this.budgetPercent(), ...(breach ? { breach } : {}) };
+  }
+
+  /**
+   * Budget downgrade: swap the primary model for a cheaper one when the budget
+   * threshold is crossed. The swap is a distinct, header-marked routing event
+   * (fallbackTrigger 'downgrade'), not a post-failure hop. A policy that pins
+   * the model (neverDowngrade) suppresses it (FR-ROUTE-015). A reached budget
+   * ceiling under onBreach 'downgrade' routes to budget.downgradeTo (Task
+   * 60.2); the threshold downgrade wins.
+   */
+  private messagesDowngrade(
+    route: RoutingDecision,
+    budget: BudgetDowngradeState,
+  ): DowngradeResult {
+    const model = route.primary.model;
+    if (route.neverDowngrade) {
+      return checkDowngrade(model, 0, {
+        enabled: false,
+        thresholdPercent: 100,
+        mapping: {},
+      });
+    }
+    const dgCfg = this.deps.config.routing.downgrade;
+    const downgrade = checkDowngrade(model, budget.percent, {
+      enabled: dgCfg.enabled,
+      thresholdPercent: dgCfg.thresholdPercent,
+      mapping:
+        Object.keys(dgCfg.mapping).length > 0
+          ? dgCfg.mapping
+          : DEFAULT_DOWNGRADE_MAPPING,
+    });
+    const breach = budget.breach;
+    if (!downgrade.downgraded && breach && breach.model !== model) {
+      return {
+        downgraded: true,
+        originalModel: model,
+        newModel: breach.model,
+        reason: `budget ${breach.breachType} ceiling reached (onBreach: downgrade)`,
+      };
+    }
+    return downgrade;
+  }
+
+  /** The primary hop after a downgrade, marked as one. */
+  private downgradedPrimary(
+    resolved: { provider: string; model: string },
+    downgrade: DowngradeResult,
+  ): RoutingHop {
+    if (!downgrade.downgraded) {
+      return { provider: resolved.provider, model: resolved.model };
+    }
+    const re = resolveModel(downgrade.newModel, {
+      overrides: this.deps.config.models.overrides,
+    }) ?? { provider: resolved.provider, model: downgrade.newModel };
+    return {
+      provider: re.provider,
+      model: re.model,
+      fallbackFrom: downgrade.originalModel,
+      fallbackTrigger: 'downgrade',
+    };
+  }
+
+  /**
    * Explain how a request would be routed, without dispatching anything
    * (`aipp policy explain`, Task 41). Uses the same planning, credential,
    * eligibility, continuation and cooldown logic as a real request, so the
-   * explanation cannot drift from behaviour. Session pins are not applied:
-   * the CLI has no session.
+   * explanation cannot drift from behaviour: a subscription token pins a
+   * Messages route and a budget downgrade is applied to its primary (Task
+   * 58). Session pins are not applied: the CLI has no session.
    * @returns null when the requested model resolves to no provider.
    */
   explain(input: {
     surface: ContinuationSurface;
     body: Record<string, unknown>;
     headers?: Record<string, string>;
+    /** Budget state to decide a downgrade on; the live one by default. */
+    budget?: BudgetDowngradeState;
   }): RouteExplanation | null {
     const headers = input.headers ?? {};
     const requestedModel =
       typeof input.body.model === 'string' ? input.body.model : '';
-    const route = this.planRouteFor(
-      requestedModel,
-      input.body,
-      undefined,
-      headers,
-    );
-    if (!route) {
+    const kind = classifyClientCredential(headers);
+    const messages = input.surface === 'anthropic_messages';
+    const planned = messages
+      ? this.planMessagesRoute(requestedModel, input.body, headers, kind)
+      : (() => {
+          const r = this.planRouteFor(
+            requestedModel,
+            input.body,
+            undefined,
+            headers,
+          );
+          return r ? { route: r, pinned: false } : null;
+        })();
+    if (!planned) {
       return null;
     }
+    const route = planned.route;
+    // The budget downgrade exists on /v1/messages only, as on the live path.
+    const downgrade = messages
+      ? this.messagesDowngrade(route, input.budget ?? this.liveBudgetState())
+      : undefined;
+    const primary = downgrade?.downgraded
+      ? this.downgradedPrimary(route.primary, downgrade)
+      : route.primary;
     const clientProtocol =
       input.surface === 'anthropic_messages' ? 'anthropic' : input.surface;
     const native = (provider: string): boolean =>
@@ -1512,8 +1636,7 @@ export class Gateway {
       input.surface === 'openai_responses'
         ? this.responsesGuard(input.body, undefined, route.primary.provider)
         : this.continuationFor(input.surface, input.body, undefined);
-    const kind = classifyClientCredential(headers);
-    const candidates = [route.primary, ...route.fallbacks];
+    const candidates = [primary, ...route.fallbacks];
     const hops = candidates.map((c, i): ExplainedHop => {
       const hop: RoutingHop = { provider: c.provider, model: c.model };
       const accounts = this.accountsFor(c.provider);
@@ -1591,6 +1714,16 @@ export class Gateway {
       policy: route.policy,
       reason: route.reason,
       ...(route.complexity ? { complexity: route.complexity } : {}),
+      pinned: planned.pinned,
+      ...(downgrade?.downgraded
+        ? {
+            downgrade: {
+              from: downgrade.originalModel,
+              to: downgrade.newModel,
+              reason: downgrade.reason,
+            },
+          }
+        : {}),
       boundState: guard.kinds,
       continuationPolicy: guard.policy,
       hops,
@@ -2176,27 +2309,14 @@ export class Gateway {
     if (refusal) {
       return refusal;
     }
-    let pinned = false;
-    let route: RoutingDecision | null = null;
-    if (credentialKind === 'anthropic-subscription') {
-      const pinnedRoute = this.planRouteFor(
-        parsed.request.model,
-        parsed.request.raw,
-        undefined,
-        request.headers,
-        true,
-      );
-      if (pinnedRoute?.primary.provider === 'anthropic') {
-        pinned = true;
-        route = pinnedRoute;
-      }
-    }
-    route ??= this.planRouteFor(
+    const planned = this.planMessagesRoute(
       parsed.request.model,
       parsed.request.raw,
-      undefined,
       request.headers,
+      credentialKind,
     );
+    const route = planned?.route;
+    const pinned = planned?.pinned ?? false;
     if (!route) {
       return errorResponse(
         anthropicError(
@@ -2228,56 +2348,11 @@ export class Gateway {
       { clock: this.deps.clock, genId: this.deps.genId },
     );
 
-    // Budget downgrade: swap the primary model for a cheaper one when the budget
-    // threshold is crossed. The swap is a distinct, header-marked routing event
-    // (fallbackTrigger 'downgrade'), not a post-failure hop. A policy that pins
-    // the model (neverDowngrade) suppresses it (FR-ROUTE-015).
-    const dgCfg = this.deps.config.routing.downgrade;
-    let downgrade = route.neverDowngrade
-      ? checkDowngrade(resolved.model, 0, {
-          enabled: false,
-          thresholdPercent: 100,
-          mapping: {},
-        })
-      : checkDowngrade(resolved.model, this.budgetPercent(), {
-          enabled: dgCfg.enabled,
-          thresholdPercent: dgCfg.thresholdPercent,
-          mapping:
-            Object.keys(dgCfg.mapping).length > 0
-              ? dgCfg.mapping
-              : DEFAULT_DOWNGRADE_MAPPING,
-        });
-    // A reached budget ceiling under onBreach 'downgrade' routes to
-    // budget.downgradeTo (Task 60.2); the threshold downgrade above wins.
-    const breach =
-      route.neverDowngrade || downgrade.downgraded
-        ? undefined
-        : this.deps.budget?.breachDowngrade();
-    if (breach && breach.model !== resolved.model) {
-      downgrade = {
-        downgraded: true,
-        originalModel: resolved.model,
-        newModel: breach.model,
-        reason: `budget ${breach.breachType} ceiling reached (onBreach: downgrade)`,
-      };
-    }
-
+    // Budget downgrade (shared with policy explain, Task 58).
+    const downgrade = this.messagesDowngrade(route, this.liveBudgetState());
     // Ordered hop queue: the (possibly downgraded) primary, then the
     // capability-filtered cross-provider fallbacks from the routing decision.
-    let primaryHop: RoutingHop;
-    if (downgrade.downgraded) {
-      const re = resolveModel(downgrade.newModel, {
-        overrides: this.deps.config.models.overrides,
-      }) ?? { provider: resolved.provider, model: downgrade.newModel };
-      primaryHop = {
-        provider: re.provider,
-        model: re.model,
-        fallbackFrom: downgrade.originalModel,
-        fallbackTrigger: 'downgrade',
-      };
-    } else {
-      primaryHop = { provider: resolved.provider, model: resolved.model };
-    }
+    const primaryHop = this.downgradedPrimary(resolved, downgrade);
     const primaryAccounts = this.accountsFor(primaryHop.provider);
     if (primaryAccounts.length > 0) {
       primaryHop.accountLabel = primaryAccounts[0];

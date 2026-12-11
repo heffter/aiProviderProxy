@@ -13,6 +13,7 @@ import { defaultConfig, type Config } from '../../src/config/index.js';
 import {
   GUARANTEE_SCOPE,
   doctorReport,
+  explainBudgetState,
   explainReport,
   quotaReport,
   type DoctorContext,
@@ -186,6 +187,7 @@ describe('explainReport', () => {
     requestedModel: 'claude-sonnet-4-5',
     policy: 'cascade',
     reason: 'cascade:primary',
+    pinned: false,
     boundState: ['signed_thinking'],
     continuationPolicy: 'reject',
     hops: [
@@ -400,5 +402,40 @@ describe('operator commands against a test data dir', () => {
       await runCli(['policy', 'explain', 'no-such-model-xyz'], { io: c.io }),
     ).toBe(1);
     expect(c.err.join('\n')).toContain('unknown model');
+  });
+});
+
+describe('explainBudgetState (Task 58)', () => {
+  const b = {
+    enabled: true,
+    dailyUsd: 10,
+    hourlyUsd: 2,
+    onBreach: 'downgrade',
+    downgradeTo: 'claude-haiku-4-5',
+  };
+  const t = (hourly: number, daily: number) => ({
+    dailyCommitted: daily,
+    dailyLiability: 0,
+    hourlyCommitted: hourly,
+    hourlyLiability: 0,
+  });
+
+  it('reports the percent and a reached ceiling under downgrade', () => {
+    expect(explainBudgetState(b, t(1, 5))).toEqual({ percent: 50 });
+    expect(explainBudgetState(b, t(2, 5))).toEqual({
+      percent: 50,
+      breach: { model: 'claude-haiku-4-5', breachType: 'hourly' },
+    });
+    expect(explainBudgetState(b, t(1, 10)).breach?.breachType).toBe('daily');
+  });
+
+  it('reports nothing when the budget is off or the action is not downgrade', () => {
+    expect(explainBudgetState({ ...b, enabled: false }, t(5, 50))).toEqual({
+      percent: 0,
+    });
+    expect(
+      explainBudgetState({ ...b, onBreach: 'block' }, t(5, 5)).breach,
+    ).toBeUndefined();
+    expect(explainBudgetState(b, undefined)).toEqual({ percent: 0 });
   });
 });

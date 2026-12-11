@@ -64,6 +64,17 @@ report says the request would be refused and the command exits 1.
 Session pins are not applied, because the CLI has no session. The explanation
 shows how a session's first turn would be routed.
 
+It plans the route with the request path's own code (Task 58):
+
+- A subscription token (`--header "authorization=Bearer sk-ant-oat..."`) on
+  the Messages surface pins the route to the requested Anthropic model, as a
+  real request does. The output says `pinned:` and lists no fallbacks.
+- A budget downgrade is applied to the Messages primary and shown as
+  `downgrade: <from> -> <to> (<reason>)`. It is decided from the ledger's
+  current totals, read without creating `budget.db`: the daily percent for
+  `routing.downgrade`, and a reached ceiling when `budget.onBreach` is
+  `downgrade`.
+
 ## Troubleshooting: upstream connections that hang for 10 seconds
 
 Some requests fail as `provider_connection_error` after about 10 seconds,
