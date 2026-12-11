@@ -150,19 +150,40 @@ const TEXT_PART_TYPES: ReadonlySet<string> = new Set([
  */
 export function messageText(content: unknown): string {
   if (typeof content === 'string') {
-    return content;
+    return withoutInjectedContext(content);
   }
   if (Array.isArray(content)) {
     return content
       .map((part) => {
-        if (typeof part === 'string') return part;
+        if (typeof part === 'string') return withoutInjectedContext(part);
         const p = part as { type?: string; text?: string };
-        return p && TEXT_PART_TYPES.has(p.type ?? '') ? (p.text ?? '') : '';
+        return p && TEXT_PART_TYPES.has(p.type ?? '')
+          ? withoutInjectedContext(p.text ?? '')
+          : '';
       })
       .filter((s) => s.length > 0)
       .join(' ');
   }
   return '';
+}
+
+/**
+ * Context a client injects into the user turn, not written by the user:
+ * Claude Code wraps CLAUDE.md, memory and reminders in `<system-reminder>`
+ * blocks (observed live, 2026-12-11).
+ */
+const INJECTED_CONTEXT = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
+
+/**
+ * Text without client-injected context (Task 68.5). Scoring a one-line prompt
+ * together with 18,000 characters of injected CLAUDE.md rated it `complex`;
+ * a turn that is only injected context reads as empty, like a tool-result
+ * turn, so the instruction before it is scored.
+ */
+function withoutInjectedContext(text: string): string {
+  return text.includes('<system-reminder>')
+    ? text.replace(INJECTED_CONTEXT, '').trim()
+    : text;
 }
 
 /**

@@ -108,6 +108,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- The complexity classifier no longer scores client-injected context: Claude
+  Code's `<system-reminder>` blocks (CLAUDE.md, memory) inside the user turn
+  made a one-line prompt rate `complex`. A turn holding only injected context
+  is skipped like a tool-result turn (Task 68.5).
 - The complexity router rated every turn of an agent tool loop as simple when
   no session pin applied: a Messages turn that only returns tool results has
   no text, and that empty turn was scored. The last user message with text is

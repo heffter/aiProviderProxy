@@ -227,3 +227,59 @@ describe('Responses surface text (Task 65)', () => {
     expect(requestMessages(undefined)).toEqual([]);
   });
 });
+
+describe('client-injected context (Task 68.5)', () => {
+  // Claude Code puts CLAUDE.md, memory and reminders into the user message as
+  // <system-reminder> blocks; observed live 2026-12-11. They are context the
+  // client added, not the request, and must not be scored.
+  const reminder = (n: number) =>
+    `<system-reminder>\n${'Implement and refactor the architecture, then analyze. '.repeat(n)}\n</system-reminder>`;
+
+  it('scores the prompt, not the reminder blocks around it', () => {
+    const body = {
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: reminder(300) },
+            { type: 'text', text: reminder(20) },
+            { type: 'text', text: 'Reply with exactly: ok' },
+          ],
+        },
+      ],
+    };
+    const r = classifyComplexity(requestMessages(body));
+    expect(r.complexity).toBe('simple');
+    expect(r.lastUserTokens).toBeLessThan(10);
+  });
+
+  it('strips a reminder inside a single text part and keeps the rest', () => {
+    expect(
+      messageText(`${reminder(1)}\nplease refactor the parser`).trim(),
+    ).toBe('please refactor the parser');
+    expect(messageText('no reminder here')).toBe('no reminder here');
+  });
+
+  it('treats a message that is only reminders as having no text', () => {
+    const r = classifyComplexity(
+      requestMessages({
+        messages: [
+          { role: 'user', content: 'Design a distributed system architecture' },
+          { role: 'assistant', content: 'ok' },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: '<system-reminder>Today is Thursday.</system-reminder>',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    // The reminder-only turn is skipped like a tool-result turn; the real
+    // instruction before it is scored.
+    expect(r.complexity).toBe('complex');
+  });
+});
