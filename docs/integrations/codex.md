@@ -11,6 +11,11 @@ aipp start   # listens on http://127.0.0.1:4100 by default
 
 ## config.toml
 
+`aipp connect codex` writes the provider below and selects it, and `aipp
+disconnect codex` restores the file ([connect.md](../connect.md)). It refuses a
+Codex signed in with a ChatGPT account, whose traffic goes to the ChatGPT
+backend that aipp does not serve.
+
 Codex reads `~/.codex/config.toml`. Add the gateway as a `model_providers` entry
 and select it. The `base_url` must include the `/v1` suffix — Codex appends
 `/responses` to it, giving `http://127.0.0.1:4100/v1/responses`.

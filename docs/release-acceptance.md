@@ -67,9 +67,10 @@ machines.
 
 4. **Service registration** at a _stable_ install path — not the ephemeral
    worktree `dist`. Not registered on the primary Windows machine as of
-   2026-12-11 (no `aiproviderproxy` scheduled task). `aipp service template` prints the install command
-   (`schtasks /Create /TN aiproviderproxy /XML ...` on Windows; systemd/launchd
-   elsewhere).
+   2026-12-11 (no `aiproviderproxy` scheduled task). `aipp service install`
+   (Task 66) registers it without elevation (Startup-folder supervisor on
+   Windows, systemd/launchd user units elsewhere); `aipp connect claude` then
+   points Claude Code at it.
 
 5. **Other fleet machines**: `aipp migrate-from-relayplane`, then the service
    install, per machine. Keep `~/.relayplane` untouched as rollback. The primary

@@ -44,6 +44,6 @@ describe('aipp service template', () => {
     const { io, err } = capture();
     const code = await runCli(['service', 'bogus'], { io });
     expect(code).toBe(2);
-    expect(err.join('\n')).toContain('usage: aipp service template');
+    expect(err.join('\n')).toContain('aipp service template');
   });
 });

@@ -1,0 +1,268 @@
+/**
+ * Install the gateway as a per-user service that starts at logon (Task 66).
+ *
+ * - Windows: Scheduled Task registration needs elevation on many machines, so
+ *   the gateway is started from the user's Startup folder instead. A small
+ *   PowerShell supervisor in the aipp home probes `/health` every minute and
+ *   starts the gateway when it is down; a `.cmd` launcher in the Startup
+ *   folder runs the supervisor hidden at logon. Uninstalling deletes both;
+ *   the supervisor notices its script is gone and exits within a minute.
+ * - Linux: a systemd user unit, enabled with `systemctl --user`.
+ * - macOS: a launchd agent in ~/Library/LaunchAgents.
+ *
+ * File writes and process launches go through injected functions, so tests
+ * never touch the real Startup folder or service manager.
+ */
+
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import {
+  launchdPlist,
+  systemdUnit,
+  type ServicePlatform,
+} from './templates.js';
+
+/** Side effects the installer needs. */
+export interface ServiceHost {
+  /** Run a command and wait; returns its exit code. */
+  run: (command: string, args: string[]) => number;
+  /** Start a long-running process detached from this one. */
+  spawnDetached: (command: string, args: string[]) => void;
+}
+
+/** What the installer needs to know. */
+export interface ServiceInstallInput {
+  platform: ServicePlatform;
+  nodePath: string;
+  /** Absolute path to dist/cli/aipp.js. */
+  cliPath: string;
+  /** The aipp home (supervisor script and logs on Windows). */
+  aippHome: string;
+  /** The user's home directory. */
+  home: string;
+  /** Windows: %APPDATA%, the parent of the Startup folder. */
+  appData?: string;
+  /** The gateway port, for the supervisor's health probe. */
+  port: number;
+}
+
+/** One installed file. */
+export interface ServiceFiles {
+  /** Files written (install) or removed (uninstall). */
+  files: string[];
+  /** Commands run, for the report. */
+  commands: string[];
+}
+
+const NAME = 'aiproviderproxy';
+
+/** The Windows Startup folder under %APPDATA%. */
+export function startupFolder(appData: string): string {
+  return join(
+    appData,
+    'Microsoft',
+    'Windows',
+    'Start Menu',
+    'Programs',
+    'Startup',
+  );
+}
+
+/** Quote a value for a PowerShell single-quoted string. */
+const psQuote = (s: string): string => `'${s.replace(/'/g, "''")}'`;
+
+/** The PowerShell supervisor that keeps the gateway running. */
+export function windowsSupervisor(input: {
+  nodePath: string;
+  cliPath: string;
+  port: number;
+}): string {
+  return [
+    '# aiproviderproxy supervisor, written by `aipp service install`.',
+    '# Probes the gateway every minute and starts it when it is down.',
+    '# `aipp service uninstall` deletes this file, and the loop then exits.',
+    "$ErrorActionPreference = 'Continue'",
+    '',
+    '# One supervisor per user session.',
+    "$mutex = New-Object System.Threading.Mutex($false, 'Local\\aiproviderproxy-supervisor')",
+    'if (-not $mutex.WaitOne(0)) { exit 0 }',
+    '',
+    `$health = 'http://127.0.0.1:${input.port}/health'`,
+    `$node = ${psQuote(input.nodePath)}`,
+    `$cli = ${psQuote(input.cliPath)}`,
+    "$log = Join-Path $PSScriptRoot 'supervisor.log'",
+    "$out = Join-Path $PSScriptRoot 'gateway.log'",
+    "$err = Join-Path $PSScriptRoot 'gateway.err.log'",
+    '',
+    'function Write-Log([string]$message) {',
+    "  $line = '{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $message",
+    '  Add-Content -Path $log -Value $line -Encoding utf8',
+    '}',
+    '',
+    'while (Test-Path -LiteralPath $PSCommandPath) {',
+    '  $up = $false',
+    '  try { Invoke-RestMethod -Uri $health -TimeoutSec 5 | Out-Null; $up = $true } catch { }',
+    '  if (-not $up) {',
+    "    Write-Log 'gateway not answering; starting it'",
+    "    Start-Process -FilePath $node -ArgumentList @('\"' + $cli + '\"', 'start') `",
+    '      -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err',
+    '  }',
+    '  Start-Sleep -Seconds 60',
+    '}',
+    "Write-Log 'supervisor script removed; exiting'",
+    '',
+  ].join('\r\n');
+}
+
+/** The Startup-folder launcher that runs the supervisor hidden. */
+export function windowsLauncher(supervisorPath: string): string {
+  return [
+    '@echo off',
+    'rem aiproviderproxy: starts the gateway supervisor at logon (aipp service install).',
+    `start "" /min powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "${supervisorPath}"`,
+    '',
+  ].join('\r\n');
+}
+
+interface Layout {
+  files: Array<{ path: string; content: string }>;
+}
+
+function windowsLayout(input: ServiceInstallInput): Layout & {
+  supervisor: string;
+} {
+  if (!input.appData) {
+    throw new Error('APPDATA is not set; cannot find the Startup folder');
+  }
+  const supervisor = join(input.aippHome, `${NAME}-supervisor.ps1`);
+  return {
+    supervisor,
+    files: [
+      { path: supervisor, content: windowsSupervisor(input) },
+      {
+        path: join(startupFolder(input.appData), `${NAME}.cmd`),
+        content: windowsLauncher(supervisor),
+      },
+    ],
+  };
+}
+
+const systemdFile = (home: string) =>
+  join(home, '.config', 'systemd', 'user', `${NAME}.service`);
+const launchdFile = (home: string) =>
+  join(home, 'Library', 'LaunchAgents', `dev.${NAME}.plist`);
+
+function check(code: number, command: string): void {
+  if (code !== 0) {
+    throw new Error(`${command} exited with ${code}`);
+  }
+}
+
+/**
+ * Install and start the service. Re-running it rewrites the files with the
+ * current paths, which is how an upgrade or a moved install is picked up.
+ */
+export function installService(
+  input: ServiceInstallInput,
+  host: ServiceHost,
+): ServiceFiles {
+  const commands: string[] = [];
+  const write = (path: string, content: string) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, content);
+  };
+  const run = (command: string, args: string[]) => {
+    const line = [command, ...args].join(' ');
+    commands.push(line);
+    check(host.run(command, args), line);
+  };
+  switch (input.platform) {
+    case 'windows': {
+      const layout = windowsLayout(input);
+      layout.files.forEach((f) => write(f.path, f.content));
+      const args = [
+        '-NoProfile',
+        '-WindowStyle',
+        'Hidden',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        layout.supervisor,
+      ];
+      commands.push(['powershell', ...args].join(' '));
+      host.spawnDetached('powershell', args);
+      return { files: layout.files.map((f) => f.path), commands };
+    }
+    case 'systemd': {
+      const file = systemdFile(input.home);
+      write(file, systemdUnit(input));
+      run('systemctl', ['--user', 'daemon-reload']);
+      run('systemctl', ['--user', 'enable', '--now', `${NAME}.service`]);
+      return { files: [file], commands };
+    }
+    case 'launchd': {
+      const file = launchdFile(input.home);
+      write(file, launchdPlist(input));
+      run('launchctl', ['load', '-w', file]);
+      return { files: [file], commands };
+    }
+  }
+}
+
+/**
+ * Remove the service. A gateway that is running keeps running until it is
+ * stopped or the user logs off; on Windows the supervisor exits by itself.
+ */
+export function uninstallService(
+  input: ServiceInstallInput,
+  host: ServiceHost,
+): ServiceFiles {
+  const commands: string[] = [];
+  const removed: string[] = [];
+  const remove = (path: string) => {
+    if (existsSync(path)) {
+      rmSync(path);
+      removed.push(path);
+    }
+  };
+  const run = (command: string, args: string[]) => {
+    commands.push([command, ...args].join(' '));
+    // Best effort: the unit may already be stopped or unknown.
+    host.run(command, args);
+  };
+  switch (input.platform) {
+    case 'windows':
+      windowsLayout(input).files.forEach((f) => remove(f.path));
+      break;
+    case 'systemd': {
+      const file = systemdFile(input.home);
+      if (existsSync(file)) {
+        run('systemctl', ['--user', 'disable', '--now', `${NAME}.service`]);
+      }
+      remove(file);
+      run('systemctl', ['--user', 'daemon-reload']);
+      break;
+    }
+    case 'launchd': {
+      const file = launchdFile(input.home);
+      if (existsSync(file)) {
+        run('launchctl', ['unload', '-w', file]);
+      }
+      remove(file);
+      break;
+    }
+  }
+  return { files: removed, commands };
+}
+
+/** Whether the service files are present. */
+export function serviceInstalled(input: ServiceInstallInput): boolean {
+  switch (input.platform) {
+    case 'windows':
+      return windowsLayout(input).files.every((f) => existsSync(f.path));
+    case 'systemd':
+      return existsSync(systemdFile(input.home));
+    case 'launchd':
+      return existsSync(launchdFile(input.home));
+  }
+}

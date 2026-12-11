@@ -1,0 +1,451 @@
+/**
+ * Point AI coding tools at the gateway, reversibly (Task 66).
+ *
+ * `aipp connect claude` sets `env.ANTHROPIC_BASE_URL` in Claude Code's
+ * settings.json; `aipp connect codex` selects an `aipp` model provider in
+ * Codex's config.toml. What was there before is recorded in
+ * `connect-state.json` in the aipp home, and `aipp disconnect` puts it back.
+ * Only the keys aipp writes are touched; a value the user changed afterwards
+ * is left alone and reported.
+ *
+ * The functions here only read and write files. The CLI checks the gateway is
+ * up before connecting and decides the base URL; nothing in this module
+ * makes a network call or stores a credential.
+ */
+
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+
+/** A tool aipp can connect. */
+export type ConnectTool = 'claude' | 'codex';
+
+/** Where the tool configs and aipp's own state live. */
+export interface ConnectPaths {
+  /** The user's home directory. */
+  home: string;
+  /** The aipp home (connect-state.json is kept here). */
+  aippHome: string;
+  /** The working directory, for project-scoped Claude Code settings. */
+  cwd: string;
+}
+
+/** What aipp changed in one config file, to undo it. */
+export interface ConnectRecord {
+  tool: ConnectTool;
+  file: string;
+  /** The URL aipp wrote. */
+  url: string;
+  /** The value that was there before, or null when there was none. */
+  previous: string | null;
+  /** Claude Code: aipp created the `env` object. */
+  createdEnv?: boolean;
+  /** Codex: aipp added the `[model_providers.aipp]` table. */
+  addedProvider?: boolean;
+}
+
+/** The outcome of a connect or disconnect. */
+export interface ConnectResult {
+  tool: ConnectTool;
+  file: string;
+  /** `connected`, `already`, `disconnected`, `not-connected` or `changed`. */
+  outcome:
+    'connected' | 'already' | 'disconnected' | 'not-connected' | 'changed';
+  /** A note for the user, when there is something to say. */
+  note?: string;
+}
+
+/** A refusal the user can act on (bad config file, unsupported login). */
+export class ConnectError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ConnectError';
+  }
+}
+
+const STATE_FILE = 'connect-state.json';
+/** The Codex model provider id aipp adds. */
+export const CODEX_PROVIDER_ID = 'aipp';
+
+/** The Claude Code settings file, user scope or project scope. */
+export function claudeSettingsFile(
+  paths: ConnectPaths,
+  project = false,
+): string {
+  return project
+    ? join(paths.cwd, '.claude', 'settings.json')
+    : join(paths.home, '.claude', 'settings.json');
+}
+
+/** The Codex config file. */
+export function codexConfigFile(paths: ConnectPaths): string {
+  return join(paths.home, '.codex', 'config.toml');
+}
+
+type State = Record<string, ConnectRecord>;
+
+function readState(paths: ConnectPaths): State {
+  const file = join(paths.aippHome, STATE_FILE);
+  if (!existsSync(file)) {
+    return {};
+  }
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as State;
+  } catch {
+    throw new ConnectError(`${file} is not valid JSON; fix or remove it`);
+  }
+}
+
+function writeState(paths: ConnectPaths, state: State): void {
+  mkdirSync(paths.aippHome, { recursive: true });
+  writeFileSync(
+    join(paths.aippHome, STATE_FILE),
+    `${JSON.stringify(state, null, 2)}\n`,
+  );
+}
+
+const stateKey = (tool: ConnectTool, file: string) => `${tool}:${file}`;
+
+/** Keep one copy of the file as it was before aipp first touched it. */
+function backupOnce(file: string): void {
+  const backup = `${file}.aipp-backup`;
+  if (existsSync(file) && !existsSync(backup)) {
+    copyFileSync(file, backup);
+  }
+}
+
+// ---------------------------------------------------------------- Claude Code
+
+type JsonObject = Record<string, unknown>;
+
+function readSettings(file: string): JsonObject {
+  if (!existsSync(file)) {
+    return {};
+  }
+  const text = readFileSync(file, 'utf8');
+  if (text.trim() === '') {
+    return {};
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new ConnectError(
+      `${file} is not valid JSON; aipp will not rewrite it. Fix it first.`,
+    );
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new ConnectError(`${file} does not hold a JSON object`);
+  }
+  return parsed as JsonObject;
+}
+
+function writeSettings(file: string, settings: JsonObject): void {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
+}
+
+function envOf(settings: JsonObject): JsonObject | undefined {
+  const env = settings.env;
+  return typeof env === 'object' && env !== null && !Array.isArray(env)
+    ? (env as JsonObject)
+    : undefined;
+}
+
+/** The base URL Claude Code is pointed at in a settings file, if any. */
+export function claudeBaseUrl(file: string): string | undefined {
+  const value = envOf(readSettings(file))?.ANTHROPIC_BASE_URL;
+  return typeof value === 'string' ? value : undefined;
+}
+
+/**
+ * Point Claude Code at `url` by setting `env.ANTHROPIC_BASE_URL`. A
+ * subscription login keeps working: Claude Code sends its OAuth token to the
+ * gateway, which passes it through to Anthropic (D-012).
+ */
+export function connectClaude(
+  paths: ConnectPaths,
+  url: string,
+  project = false,
+): ConnectResult {
+  const file = claudeSettingsFile(paths, project);
+  const settings = readSettings(file);
+  const env = envOf(settings);
+  if (settings.env !== undefined && env === undefined) {
+    throw new ConnectError(`${file}: "env" is not an object`);
+  }
+  const current = env?.ANTHROPIC_BASE_URL;
+  if (current === url) {
+    return { tool: 'claude', file, outcome: 'already' };
+  }
+  const state = readState(paths);
+  const key = stateKey('claude', file);
+  // A reconnect to a new URL keeps the original pre-aipp value.
+  const prior = state[key];
+  state[key] = {
+    tool: 'claude',
+    file,
+    url,
+    previous: prior?.previous ?? (typeof current === 'string' ? current : null),
+    createdEnv: prior?.createdEnv ?? env === undefined,
+  };
+  backupOnce(file);
+  settings.env = { ...(env ?? {}), ANTHROPIC_BASE_URL: url };
+  writeSettings(file, settings);
+  writeState(paths, state);
+  return {
+    tool: 'claude',
+    file,
+    outcome: 'connected',
+    note: 'New Claude Code sessions use the gateway; running ones keep their connection.',
+  };
+}
+
+/** Undo {@link connectClaude}. */
+export function disconnectClaude(
+  paths: ConnectPaths,
+  project = false,
+): ConnectResult {
+  const file = claudeSettingsFile(paths, project);
+  const state = readState(paths);
+  const key = stateKey('claude', file);
+  const record = state[key];
+  if (!record) {
+    return { tool: 'claude', file, outcome: 'not-connected' };
+  }
+  const settings = readSettings(file);
+  const env = envOf(settings) ?? {};
+  if (env.ANTHROPIC_BASE_URL !== record.url) {
+    delete state[key];
+    writeState(paths, state);
+    return {
+      tool: 'claude',
+      file,
+      outcome: 'changed',
+      note: `ANTHROPIC_BASE_URL no longer points at ${record.url}; left as it is.`,
+    };
+  }
+  if (record.previous === null) {
+    delete env.ANTHROPIC_BASE_URL;
+  } else {
+    env.ANTHROPIC_BASE_URL = record.previous;
+  }
+  if (record.createdEnv && Object.keys(env).length === 0) {
+    delete settings.env;
+  } else {
+    settings.env = env;
+  }
+  writeSettings(file, settings);
+  delete state[key];
+  writeState(paths, state);
+  return { tool: 'claude', file, outcome: 'disconnected' };
+}
+
+// ---------------------------------------------------------------------- Codex
+
+/** Codex's login mode from its auth.json, or undefined when unknown. */
+export function codexAuthMode(paths: ConnectPaths): string | undefined {
+  const file = join(paths.home, '.codex', 'auth.json');
+  if (!existsSync(file)) {
+    return undefined;
+  }
+  try {
+    const auth = JSON.parse(readFileSync(file, 'utf8')) as {
+      auth_mode?: unknown;
+    };
+    return typeof auth.auth_mode === 'string' ? auth.auth_mode : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const TABLE_HEADER = /^\s*\[/;
+const PROVIDER_LINE = /^\s*model_provider\s*=\s*(.*?)\s*(#.*)?$/;
+const AIPP_TABLE = `[model_providers.${CODEX_PROVIDER_ID}]`;
+
+/** Index of the first table header line, or the line count. */
+function firstTable(lines: string[]): number {
+  const i = lines.findIndex((l) => TABLE_HEADER.test(l));
+  return i === -1 ? lines.length : i;
+}
+
+/** The top-level `model_provider` line index, or -1. */
+function providerLine(lines: string[]): number {
+  const end = firstTable(lines);
+  for (let i = 0; i < end; i++) {
+    if (PROVIDER_LINE.test(lines[i])) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** The [start, end) line range of the aipp provider table, or undefined. */
+function aippTable(lines: string[]): [number, number] | undefined {
+  const start = lines.findIndex((l) => l.trim() === AIPP_TABLE);
+  if (start === -1) {
+    return undefined;
+  }
+  let end = start + 1;
+  while (end < lines.length && !TABLE_HEADER.test(lines[end])) {
+    end++;
+  }
+  return [start, end];
+}
+
+function readLines(file: string): { lines: string[]; eol: string } {
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text === '' ? [] : text.split(/\r?\n/);
+  if (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+  return { lines, eol };
+}
+
+function writeLines(file: string, lines: string[], eol: string): void {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, lines.join(eol) + eol);
+}
+
+/** The base URL of the aipp provider in Codex's config, if selected. */
+export function codexBaseUrl(file: string): string | undefined {
+  const { lines } = readLines(file);
+  const p = providerLine(lines);
+  const selected =
+    p !== -1 && PROVIDER_LINE.exec(lines[p])?.[1] === `"${CODEX_PROVIDER_ID}"`;
+  const table = aippTable(lines);
+  if (!selected || !table) {
+    return undefined;
+  }
+  for (const line of lines.slice(table[0] + 1, table[1])) {
+    const m = /^\s*base_url\s*=\s*"([^"]*)"/.exec(line);
+    if (m) {
+      return m[1];
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Select an `aipp` model provider in Codex's config.toml, talking the
+ * Responses protocol to `<url>/v1`. Refuses a ChatGPT-login Codex: that
+ * traffic belongs to the ChatGPT backend, which the gateway does not serve,
+ * so every request would fail.
+ */
+export function connectCodex(paths: ConnectPaths, url: string): ConnectResult {
+  if (codexAuthMode(paths) === 'chatgpt') {
+    throw new ConnectError(
+      'Codex is signed in with a ChatGPT account. That traffic goes to the ' +
+        'ChatGPT backend, which aipp does not serve, so connecting would ' +
+        'break Codex. Sign Codex in with an API key (codex login --api-key) ' +
+        'to route it through aipp.',
+    );
+  }
+  const file = codexConfigFile(paths);
+  const baseUrl = `${url}/v1`;
+  if (codexBaseUrl(file) === baseUrl) {
+    return { tool: 'codex', file, outcome: 'already' };
+  }
+  const { lines, eol } = readLines(file);
+  const state = readState(paths);
+  const key = stateKey('codex', file);
+  const prior = state[key];
+  const p = providerLine(lines);
+  const previous =
+    prior?.previous ??
+    (p === -1 ? null : (PROVIDER_LINE.exec(lines[p])?.[1] ?? null));
+  const existing = aippTable(lines);
+  if (existing && !prior) {
+    throw new ConnectError(
+      `${file} already has a ${AIPP_TABLE} table that aipp did not write; ` +
+        'edit or remove it first.',
+    );
+  }
+  backupOnce(file);
+  const selectLine = `model_provider = "${CODEX_PROVIDER_ID}"`;
+  if (p === -1) {
+    lines.splice(firstTable(lines), 0, selectLine);
+  } else {
+    lines[p] = selectLine;
+  }
+  const table = [
+    AIPP_TABLE,
+    'name = "aiproviderproxy"',
+    `base_url = "${baseUrl}"`,
+    'wire_api = "responses"',
+    'env_key = "OPENAI_API_KEY"',
+  ];
+  const range = aippTable(lines);
+  if (range) {
+    lines.splice(range[0], range[1] - range[0], ...table);
+  } else {
+    if (lines.length > 0 && lines[lines.length - 1].trim() !== '') {
+      lines.push('');
+    }
+    lines.push(...table);
+  }
+  writeLines(file, lines, eol);
+  state[key] = {
+    tool: 'codex',
+    file,
+    url,
+    previous,
+    addedProvider: prior?.addedProvider ?? true,
+  };
+  writeState(paths, state);
+  return {
+    tool: 'codex',
+    file,
+    outcome: 'connected',
+    note: 'Codex sends OPENAI_API_KEY to the gateway; set it, or let the gateway use its own key.',
+  };
+}
+
+/** Undo {@link connectCodex}. */
+export function disconnectCodex(paths: ConnectPaths): ConnectResult {
+  const file = codexConfigFile(paths);
+  const state = readState(paths);
+  const key = stateKey('codex', file);
+  const record = state[key];
+  if (!record) {
+    return { tool: 'codex', file, outcome: 'not-connected' };
+  }
+  const { lines, eol } = readLines(file);
+  const p = providerLine(lines);
+  const selected =
+    p !== -1 && PROVIDER_LINE.exec(lines[p])?.[1] === `"${CODEX_PROVIDER_ID}"`;
+  if (!selected) {
+    delete state[key];
+    writeState(paths, state);
+    return {
+      tool: 'codex',
+      file,
+      outcome: 'changed',
+      note: 'model_provider no longer selects aipp; left as it is.',
+    };
+  }
+  if (record.previous === null) {
+    lines.splice(p, 1);
+  } else {
+    lines[p] = `model_provider = ${record.previous}`;
+  }
+  const range = aippTable(lines);
+  if (record.addedProvider && range) {
+    // Also drop the blank line aipp put before the table.
+    const start =
+      range[0] > 0 && lines[range[0] - 1].trim() === ''
+        ? range[0] - 1
+        : range[0];
+    lines.splice(start, range[1] - start);
+  }
+  writeLines(file, lines, eol);
+  delete state[key];
+  writeState(paths, state);
+  return { tool: 'codex', file, outcome: 'disconnected' };
+}

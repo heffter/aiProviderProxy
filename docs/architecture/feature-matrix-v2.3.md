@@ -194,15 +194,15 @@ Row ID convention: `<section>.<n>`. The same ID in the gap-audit order is kept s
 
 Current command set: `start, config, content-log, tokemetry, policy, alerts, cache, mesh, service, migrate-from-relayplane, version, help` (src/cli/cli.ts:55-66 and dispatch :545-567).
 
-| ID   | PRD command                 | Status  | Evidence                                                                                                                 |
-| ---- | --------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------ |
-| 14.1 | doctor                      | absent  | Not in src/cli/cli.ts:55-66.                                                                                             |
-| 14.2 | quota status                | absent  | Closest is `/api/budget` (src/gateway/server.ts:925) and `tokemetry status`.                                             |
-| 14.3 | policy explain              | absent  | Only `policy replay` is listed (src/cli/cli.ts:183, :313).                                                               |
-| 14.4 | policy activate / rollback  | absent  | Not in src/cli/cli.ts.                                                                                                   |
-| 14.5 | outcomes ingest             | absent  | Not in src/cli/cli.ts.                                                                                                   |
-| 14.6 | bench run / status / cancel | absent  | Not in src/cli/cli.ts.                                                                                                   |
-| 14.7 | service template / install  | partial | Template printing for systemd, launchd, windows (src/cli/cli.ts:187, :471-497). No install and no hardening (row 11.11). |
+| ID   | PRD command                 | Status | Evidence                                                                     |
+| ---- | --------------------------- | ------ | ---------------------------------------------------------------------------- |
+| 14.1 | doctor                      | absent | Not in src/cli/cli.ts:55-66.                                                 |
+| 14.2 | quota status                | absent | Closest is `/api/budget` (src/gateway/server.ts:925) and `tokemetry status`. |
+| 14.3 | policy explain              | absent | Only `policy replay` is listed (src/cli/cli.ts:183, :313).                   |
+| 14.4 | policy activate / rollback  | absent | Not in src/cli/cli.ts.                                                       |
+| 14.5 | outcomes ingest             | absent | Not in src/cli/cli.ts.                                                       |
+| 14.6 | bench run / status / cancel | absent | Not in src/cli/cli.ts.                                                       |
+| 14.7 | service template / install  | yes    | Template printing, plus `aipp service install                                | uninstall | status` (Task 66): Startup-folder supervisor on Windows, systemd/launchd user units. No hardening (row 11.11). |
 
 ## 15. Bedrock
 

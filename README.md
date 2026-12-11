@@ -65,6 +65,10 @@ aipp budget status|release     Spend, open reservations; release an uncertain on
 aipp quota status              Budget headroom and unresolved liability
 aipp doctor                    Check exposure, durability, credentials, guarantees
 aipp mesh status|on|off        Toggle the local mesh learning store
+aipp savings [--days n]        Naive routing savings, overall and per session
+aipp connect claude|codex      Point Claude Code or Codex at the gateway
+aipp disconnect claude|codex   Put back what the tool used before
+aipp service install|uninstall Start the gateway at logon (no elevation)
 aipp service template          Print a run-at-boot service definition
 aipp migrate-from-relayplane   Import an existing ~/.relayplane install
 ```
@@ -170,9 +174,12 @@ prints a warning: the log then holds content from every client on the network
 
 ## Run at boot
 
-`aipp service template` prints a service definition for your platform (systemd,
-launchd, or a Windows Scheduled Task) plus the exact install command. Installing
-is a one-line manual step (it needs elevation).
+`aipp service install` starts the gateway at logon and starts it now: a
+Startup-folder supervisor on Windows (no elevation), a systemd user unit on
+Linux, a launchd agent on macOS. `aipp connect claude` (or `codex`) then points
+the tool at it, and `aipp disconnect` puts the old setting back. See
+[docs/connect.md](docs/connect.md). `aipp service template` still prints a
+definition for a manual install.
 
 ## Documentation
 

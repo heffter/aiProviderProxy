@@ -74,6 +74,30 @@ import {
   type Report,
 } from './operator.js';
 import { buildSavingsReport } from '../ops/savings/report.js';
+import {
+  ConnectError,
+  claudeBaseUrl,
+  claudeSettingsFile,
+  codexAuthMode,
+  codexBaseUrl,
+  codexConfigFile,
+  connectClaude,
+  connectCodex,
+  disconnectClaude,
+  disconnectCodex,
+  type ConnectPaths,
+  type ConnectResult,
+  type ConnectTool,
+} from '../ops/connect/index.js';
+import {
+  installService,
+  serviceInstalled,
+  uninstallService,
+  type ServiceHost,
+} from '../ops/service/install.js';
+import { spawn, spawnSync } from 'node:child_process';
+import { homedir } from 'node:os';
+import { isLoopbackHost } from '../config/loader.js';
 import { readHistory } from '../ops/dashboard/data.js';
 import { resolveModel } from '../models/index.js';
 
@@ -120,6 +144,14 @@ export interface CliDeps {
   openTokemetryOutbox?: () => TokemetryOutbox;
   /** Boots the gateway for `start`; injected in tests. Resolves when it stops. */
   startGateway?: (io: CliIO, configFile?: string) => Promise<number>;
+  /** Whether the gateway answers at a base URL; injected in tests (Task 66). */
+  probeHealth?: (baseUrl: string) => Promise<boolean>;
+  /** Runs service-manager commands; injected in tests (Task 66). */
+  serviceHost?: ServiceHost;
+  /** The user's home, working directory and %APPDATA%; injected in tests. */
+  homeDir?: string;
+  cwd?: string;
+  appData?: string;
 }
 
 /**
@@ -217,7 +249,10 @@ function helpText(): string {
     '  savings [--days n]        Naive routing savings, overall and per session',
     '  doctor                    Check versions, exposure, durability and credentials',
     '  mesh status|on|off        Toggle the local mesh learning store',
-    '  service template          Print a run-at-boot service definition',
+    '  connect claude|codex      Point Claude Code or Codex at the gateway (--status, --project)',
+    '  disconnect claude|codex   Put back what the tool used before connect',
+    '  service install|uninstall Start the gateway at logon, or stop doing so',
+    '  service status|template   Show whether it is installed, or print a definition',
     '  migrate-from-relayplane   Import an existing ~/.relayplane install',
     '  version                   Print the version',
     '  help                      Show this help',
@@ -618,6 +653,143 @@ async function cmdQuota(
   }
 }
 
+const CONNECT_USAGE =
+  'usage: aipp connect claude [--project] | aipp connect codex | aipp connect --status\n' +
+  '       aipp disconnect claude [--project] | aipp disconnect codex';
+
+/** Probe the gateway's health endpoint (3 s timeout). */
+async function defaultProbe(baseUrl: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${baseUrl}/health`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+function connectPaths(deps: CliDeps): ConnectPaths {
+  return {
+    home: deps.homeDir ?? homedir(),
+    aippHome: configHome(),
+    cwd: deps.cwd ?? process.cwd(),
+  };
+}
+
+function printConnect(io: CliIO, r: ConnectResult): void {
+  const verb = {
+    connected: 'now uses the gateway',
+    already: 'already uses the gateway',
+    disconnected: 'restored',
+    'not-connected': 'was not connected by aipp; nothing to undo',
+    changed: 'was changed since aipp connected it; left as it is',
+  }[r.outcome];
+  io.out(`${r.tool}: ${verb} (${r.file})`);
+  if (r.note) {
+    io.out(`  ${r.note}`);
+  }
+}
+
+/**
+ * `aipp connect` / `aipp disconnect` (Task 66): point Claude Code or Codex at
+ * the local gateway, or put back what was there. Connecting needs a loopback
+ * bind (a LAN bind needs the gateway token, which aipp will not write into a
+ * tool's plain-text config) and a gateway that answers its health check.
+ */
+async function cmdConnect(
+  args: string[],
+  io: CliIO,
+  file: string,
+  deps: CliDeps,
+  connect: boolean,
+): Promise<number> {
+  const tool = args[0] as ConnectTool | '--status' | undefined;
+  const project = args.includes('--project');
+  const extra = args.slice(1).filter((a) => a !== '--project');
+  if (
+    (tool !== 'claude' &&
+      tool !== 'codex' &&
+      !(connect && tool === '--status')) ||
+    extra.length > 0 ||
+    (project && tool !== 'claude')
+  ) {
+    io.err(CONNECT_USAGE);
+    return 2;
+  }
+  const paths = connectPaths(deps);
+  try {
+    const { config } = loadConfig(file);
+    const url = `http://127.0.0.1:${config.server.port}`;
+    if (tool === '--status') {
+      const up = await (deps.probeHealth ?? defaultProbe)(url);
+      io.out(`gateway ${url}: ${up ? 'answering' : 'not answering'}`);
+      const user = claudeSettingsFile(paths);
+      const proj = claudeSettingsFile(paths, true);
+      io.out(`claude (user):    ${claudeBaseUrl(user) ?? 'direct'}  ${user}`);
+      if (proj !== user) {
+        io.out(`claude (project): ${claudeBaseUrl(proj) ?? 'direct'}  ${proj}`);
+      }
+      const mode = codexAuthMode(paths);
+      io.out(
+        `codex:            ${codexBaseUrl(codexConfigFile(paths)) ?? 'direct'}` +
+          (mode ? `  (login: ${mode})` : ''),
+      );
+      return 0;
+    }
+    if (!connect) {
+      printConnect(
+        io,
+        tool === 'claude'
+          ? disconnectClaude(paths, project)
+          : disconnectCodex(paths),
+      );
+      return 0;
+    }
+    if (!isLoopbackHost(config.server.host)) {
+      io.err(
+        `error: the gateway binds ${config.server.host}, so clients must send ` +
+          'its access token. aipp will not write the token into a plain-text ' +
+          'tool config: set it yourself (Claude Code: ANTHROPIC_CUSTOM_HEADERS ' +
+          '"x-aipp-token: <token>"; Codex: env_http_headers). See docs/connect.md.',
+      );
+      return 1;
+    }
+    if (!(await (deps.probeHealth ?? defaultProbe)(url))) {
+      io.err(
+        `error: no gateway answers at ${url}. Start it first (aipp start, or ` +
+          'aipp service install), so the tool is never pointed at a dead port.',
+      );
+      return 1;
+    }
+    printConnect(
+      io,
+      tool === 'claude'
+        ? connectClaude(paths, url, project)
+        : connectCodex(paths, url),
+    );
+    return 0;
+  } catch (err) {
+    io.err(
+      `error: ${err instanceof ConnectError ? err.message : redactError(err)}`,
+    );
+    return 1;
+  }
+}
+
+/** The real service host: runs commands and launches detached processes. */
+const defaultServiceHost: ServiceHost = {
+  run: (command, args) =>
+    spawnSync(command, args, { stdio: 'ignore' }).status ?? 1,
+  spawnDetached: (command, args) => {
+    spawn(command, args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    }).unref();
+  },
+};
+
 const SAVINGS_USAGE = 'usage: aipp savings [--days <n>] [--top <n>] [--json]';
 
 /** A positive integer flag value, or undefined when invalid. */
@@ -923,9 +1095,58 @@ function cmdMesh(args: string[], io: CliIO, file: string): number {
  * elevation and is a documented manual step, so this command only prints the
  * template and the exact install command; it performs no privileged action.
  */
-function cmdService(args: string[], io: CliIO): number {
-  if (args[0] !== 'template') {
-    io.err('usage: aipp service template [--platform systemd|launchd|windows]');
+const SERVICE_USAGE =
+  'usage: aipp service install|uninstall|status | aipp service template [--platform systemd|launchd|windows]';
+
+function cmdService(
+  args: string[],
+  io: CliIO,
+  file: string,
+  deps: CliDeps,
+): number {
+  const sub = args[0];
+  if (sub === 'install' || sub === 'uninstall' || sub === 'status') {
+    try {
+      const { config } = loadConfig(file);
+      const input = {
+        platform: detectPlatform(),
+        nodePath: process.execPath,
+        cliPath: join(__dirname, 'aipp.js'),
+        aippHome: configHome(),
+        home: deps.homeDir ?? homedir(),
+        appData: deps.appData ?? process.env.APPDATA,
+        port: config.server.port,
+      };
+      if (sub === 'status') {
+        io.out(
+          `service (${input.platform}): ${serviceInstalled(input) ? 'installed' : 'not installed'}`,
+        );
+        return 0;
+      }
+      const host = deps.serviceHost ?? defaultServiceHost;
+      const result =
+        sub === 'install'
+          ? installService(input, host)
+          : uninstallService(input, host);
+      for (const f of result.files) {
+        io.out(`${sub === 'install' ? 'wrote' : 'removed'} ${f}`);
+      }
+      for (const c of result.commands) {
+        io.out(`ran ${c}`);
+      }
+      io.out(
+        sub === 'install'
+          ? 'The gateway now starts at logon and is started now.'
+          : 'Removed. A running gateway keeps running until stopped or logoff.',
+      );
+      return 0;
+    } catch (err) {
+      io.err(`error: ${redactError(err)}`);
+      return 1;
+    }
+  }
+  if (sub !== 'template') {
+    io.err(SERVICE_USAGE);
     return 2;
   }
   const requested = flagValue(args, '--platform');
@@ -1023,7 +1244,11 @@ export async function runCli(
     case 'mesh':
       return cmdMesh(args, io, file);
     case 'service':
-      return cmdService(args, io);
+      return cmdService(args, io, file, deps);
+    case 'connect':
+      return cmdConnect(args, io, file, deps, true);
+    case 'disconnect':
+      return cmdConnect(args, io, file, deps, false);
     case 'migrate-from-relayplane':
       return cmdMigrate(args, io);
     default:

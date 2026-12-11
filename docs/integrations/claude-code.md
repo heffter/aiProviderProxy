@@ -10,6 +10,10 @@ aipp start                       # listens on http://127.0.0.1:4100 by default
 ANTHROPIC_BASE_URL=http://127.0.0.1:4100 claude
 ```
 
+To make it permanent, `aipp connect claude` writes the base URL into
+`~/.claude/settings.json` and `aipp disconnect claude` removes it again; see
+[connect.md](../connect.md).
+
 - **Anthropic models** (`claude-*`) take the fast path: the request and response
   are forwarded verbatim, so behavior is identical to talking to the Anthropic
   API directly.
@@ -86,6 +90,6 @@ Checklist:
 
 ### Run log
 
-| Date | Gateway version | Fast path | Translated | Notes |
-| ---- | --------------- | --------- | ---------- | ----- |
-| _(pending)_ | | | | Awaiting a run with live credentials |
+| Date        | Gateway version | Fast path | Translated | Notes                                |
+| ----------- | --------------- | --------- | ---------- | ------------------------------------ |
+| _(pending)_ |                 |           |            | Awaiting a run with live credentials |

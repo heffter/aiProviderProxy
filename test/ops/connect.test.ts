@@ -1,0 +1,212 @@
+/**
+ * `aipp connect` / `disconnect` file edits (Task 66). Every test runs in a
+ * temporary home; the real tool configs are never touched.
+ */
+
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  ConnectError,
+  claudeBaseUrl,
+  claudeSettingsFile,
+  codexBaseUrl,
+  codexConfigFile,
+  connectClaude,
+  connectCodex,
+  disconnectClaude,
+  disconnectCodex,
+  type ConnectPaths,
+} from '../../src/ops/connect/index.js';
+
+const URL = 'http://127.0.0.1:4100';
+let root: string;
+let paths: ConnectPaths;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'aipp-connect-'));
+  paths = {
+    home: join(root, 'home'),
+    aippHome: join(root, 'aipp'),
+    cwd: join(root, 'repo'),
+  };
+});
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+function write(file: string, text: string): void {
+  mkdirSync(join(file, '..'), { recursive: true });
+  writeFileSync(file, text);
+}
+
+describe('connect claude', () => {
+  it('adds the base URL and keeps every other setting', () => {
+    const file = claudeSettingsFile(paths);
+    write(
+      file,
+      JSON.stringify({ model: 'opus', env: { FOO: '1' }, hooks: { a: [] } }),
+    );
+    expect(connectClaude(paths, URL).outcome).toBe('connected');
+    const s = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    expect(s).toEqual({
+      model: 'opus',
+      env: { FOO: '1', ANTHROPIC_BASE_URL: URL },
+      hooks: { a: [] },
+    });
+    expect(existsSync(`${file}.aipp-backup`)).toBe(true);
+  });
+
+  it('restores exactly what was there on disconnect', () => {
+    const file = claudeSettingsFile(paths);
+    const before = { env: { ANTHROPIC_BASE_URL: 'https://other.example' } };
+    write(file, JSON.stringify(before));
+    connectClaude(paths, URL);
+    expect(claudeBaseUrl(file)).toBe(URL);
+    expect(disconnectClaude(paths).outcome).toBe('disconnected');
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(before);
+  });
+
+  it('removes the env object it created', () => {
+    const file = claudeSettingsFile(paths);
+    write(file, JSON.stringify({ model: 'opus' }));
+    connectClaude(paths, URL);
+    disconnectClaude(paths);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ model: 'opus' });
+  });
+
+  it('creates a missing settings file and is idempotent', () => {
+    expect(connectClaude(paths, URL).outcome).toBe('connected');
+    expect(connectClaude(paths, URL).outcome).toBe('already');
+    disconnectClaude(paths);
+    expect(JSON.parse(readFileSync(claudeSettingsFile(paths), 'utf8'))).toEqual(
+      {},
+    );
+  });
+
+  it('writes project scope under the working directory', () => {
+    connectClaude(paths, URL, true);
+    expect(claudeBaseUrl(join(paths.cwd, '.claude', 'settings.json'))).toBe(
+      URL,
+    );
+    expect(existsSync(claudeSettingsFile(paths))).toBe(false);
+  });
+
+  it('leaves a value the user changed afterwards alone', () => {
+    const file = claudeSettingsFile(paths);
+    connectClaude(paths, URL);
+    write(file, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://x' } }));
+    expect(disconnectClaude(paths).outcome).toBe('changed');
+    expect(claudeBaseUrl(file)).toBe('https://x');
+    expect(disconnectClaude(paths).outcome).toBe('not-connected');
+  });
+
+  it('refuses to rewrite an invalid settings file', () => {
+    const file = claudeSettingsFile(paths);
+    write(file, '{ not json');
+    expect(() => connectClaude(paths, URL)).toThrow(ConnectError);
+    expect(readFileSync(file, 'utf8')).toBe('{ not json');
+  });
+
+  it('keeps the original value across a reconnect to a new URL', () => {
+    const file = claudeSettingsFile(paths);
+    write(
+      file,
+      JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://orig' } }),
+    );
+    connectClaude(paths, URL);
+    connectClaude(paths, 'http://127.0.0.1:4200');
+    disconnectClaude(paths);
+    expect(claudeBaseUrl(file)).toBe('https://orig');
+  });
+});
+
+describe('connect codex', () => {
+  const config = [
+    'model = "gpt-5.5"',
+    'model_provider = "openai"',
+    '',
+    "[projects.'C:\\devel']",
+    'trust_level = "trusted"',
+    '',
+  ].join('\n');
+
+  it('selects the aipp provider and restores the config on disconnect', () => {
+    const file = codexConfigFile(paths);
+    write(file, config);
+    expect(connectCodex(paths, URL).outcome).toBe('connected');
+    const text = readFileSync(file, 'utf8');
+    expect(text).toContain('model_provider = "aipp"');
+    expect(text).toContain('[model_providers.aipp]');
+    expect(text).toContain('wire_api = "responses"');
+    // The selection stays a top-level key, before the first table.
+    expect(text.indexOf('model_provider = "aipp"')).toBeLessThan(
+      text.indexOf('[projects.'),
+    );
+    expect(codexBaseUrl(file)).toBe(`${URL}/v1`);
+    expect(connectCodex(paths, URL).outcome).toBe('already');
+    expect(disconnectCodex(paths).outcome).toBe('disconnected');
+    expect(readFileSync(file, 'utf8')).toBe(config);
+  });
+
+  it('adds and then removes a model_provider line that was not there', () => {
+    const file = codexConfigFile(paths);
+    const plain = 'model = "gpt-5.5"\n';
+    write(file, plain);
+    connectCodex(paths, URL);
+    expect(
+      readFileSync(file, 'utf8').startsWith(
+        'model = "gpt-5.5"\nmodel_provider = "aipp"',
+      ),
+    ).toBe(true);
+    disconnectCodex(paths);
+    expect(readFileSync(file, 'utf8')).toBe(plain);
+  });
+
+  it('keeps Windows line endings', () => {
+    const file = codexConfigFile(paths);
+    write(file, 'model = "gpt-5.5"\r\n');
+    connectCodex(paths, URL);
+    expect(readFileSync(file, 'utf8')).not.toMatch(/[^\r]\n/);
+    disconnectCodex(paths);
+    expect(readFileSync(file, 'utf8')).toBe('model = "gpt-5.5"\r\n');
+  });
+
+  it('refuses a ChatGPT-login Codex', () => {
+    write(join(paths.home, '.codex', 'auth.json'), '{"auth_mode":"chatgpt"}');
+    write(codexConfigFile(paths), config);
+    expect(() => connectCodex(paths, URL)).toThrow(/ChatGPT account/);
+    expect(readFileSync(codexConfigFile(paths), 'utf8')).toBe(config);
+  });
+
+  it('refuses to overwrite an aipp table it did not write', () => {
+    write(
+      codexConfigFile(paths),
+      '[model_providers.aipp]\nbase_url = "http://elsewhere/v1"\n',
+    );
+    expect(() => connectCodex(paths, URL)).toThrow(/did not write/);
+  });
+
+  it('leaves a provider the user switched afterwards alone', () => {
+    const file = codexConfigFile(paths);
+    write(file, config);
+    connectCodex(paths, URL);
+    write(
+      file,
+      readFileSync(file, 'utf8').replace(
+        'model_provider = "aipp"',
+        'model_provider = "openai"',
+      ),
+    );
+    expect(disconnectCodex(paths).outcome).toBe('changed');
+    expect(readFileSync(file, 'utf8')).toContain('model_provider = "openai"');
+  });
+});

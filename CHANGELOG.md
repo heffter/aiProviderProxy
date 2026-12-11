@@ -6,6 +6,14 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- `aipp connect claude|codex` and `aipp disconnect`: point Claude Code
+  (`env.ANTHROPIC_BASE_URL`) or Codex (an `aipp` model provider) at the local
+  gateway and restore the previous setting exactly. Connecting needs a
+  loopback bind and a gateway that answers its health check, and refuses a
+  ChatGPT-login Codex (Task 66).
+- `aipp service install|uninstall|status`: start the gateway at logon without
+  elevation (a Startup-folder supervisor on Windows; systemd and launchd user
+  units elsewhere) (Task 66).
 - `aipp savings`: the naive routing saving over the history log, overall and
   per session, priced at the served and at the requested model from the
   Tokemetry price snapshot. Subscription-served requests are kept out of the
