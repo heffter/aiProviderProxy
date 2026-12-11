@@ -244,3 +244,20 @@ describe('no retired models in the built-in tables (Task 60.4)', () => {
     expect(named.filter(isRetired)).toEqual([]);
   });
 });
+
+describe('current OpenAI models (Task 61.2)', () => {
+  it('resolves each to OpenAI under its own id', () => {
+    for (const id of [
+      'gpt-5.6-luna',
+      'gpt-5.6-sol',
+      'gpt-5.6-terra',
+      'gpt-5.5',
+      'gpt-5.5-pro',
+      'gpt-5.4-mini',
+      'gpt-5.4-nano',
+    ]) {
+      expect(MODEL_MAPPING[id]).toEqual({ provider: 'openai', model: id });
+      expect(resolveModel(id)).toEqual({ provider: 'openai', model: id });
+    }
+  });
+});

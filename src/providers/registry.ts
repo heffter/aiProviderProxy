@@ -35,6 +35,18 @@ export class ProviderRegistry {
   private readonly aliases = new Map<string, string>();
   /** Providers turned off in config (`providers.<id>.enabled: false`, Task 24). */
   private readonly disabled = new Set<string>();
+  /** Providers with a configured API key (Task 61.1). */
+  private readonly keyed = new Set<string>();
+
+  /** Record that a provider has a configured API key. */
+  markKeyed(idOrAlias: string): void {
+    this.keyed.add(normalizeProviderId(idOrAlias));
+  }
+
+  /** Whether a provider has a configured API key (not a client's own key). */
+  hasKey(idOrAlias: string): boolean {
+    return this.keyed.has(normalizeProviderId(idOrAlias));
+  }
 
   /** Register an adapter and optional aliases. Throws on a conflict. */
   register(adapter: ProviderAdapter, options: RegisterOptions = {}): void {

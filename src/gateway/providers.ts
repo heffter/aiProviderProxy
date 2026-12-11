@@ -150,6 +150,11 @@ export function buildProviderRegistry(
     createBedrockAdapter({ env, region: providers.bedrock?.region }),
   );
   registerOpenAICompatibleProviders(registry, { env });
+  for (const [id, keyEnv] of Object.entries(PROVIDER_KEY_ENV)) {
+    if (env[keyEnv]) {
+      registry.markKeyed(id);
+    }
+  }
 
   for (const [id, entry] of Object.entries(providers)) {
     if (!entry) {

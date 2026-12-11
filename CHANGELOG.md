@@ -6,6 +6,10 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Current OpenAI models in the catalog: `gpt-5.6-luna`, `gpt-5.6-sol`,
+  `gpt-5.6-terra`, `gpt-5.5`, `gpt-5.5-pro`, `gpt-5.4-mini` and
+  `gpt-5.4-nano`, as listed by the account's `/v1/models` on 2026-12-11
+  (Task 61.2). `gpt-5.5-pro` is Responses-only.
 - Claude Code can use Amazon Ergo (`model: "ergo"`) through the Chat
   Completions translation; a thinking budget maps to `reasoning_effort`
   (Task 53).
@@ -188,6 +192,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Security
 
+- Encrypted reasoning with an unknown origin (no session id, or after a
+  restart) is stripped and declared when Bedrock is usable besides OpenAI,
+  instead of being forwarded to whichever provider the request was routed
+  to (Task 61.1, owner decision).
 - The continuation guard recognises Codex's `session_id` header and keeps a
   session's origin across model switches, so a Codex conversation moved
   between OpenAI and Ergo no longer forwards one provider's encrypted

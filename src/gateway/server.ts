@@ -260,6 +260,10 @@ export interface GatewayDeps {
     has(id: string): boolean;
     /** Providers disabled in config, kept out of fallbacks (Task 24). */
     disabledIds?(): ReadonlySet<string>;
+    /** Every registered provider id. */
+    ids?(): string[];
+    /** Whether a provider has a configured API key (Task 61.1). */
+    hasKey?(id: string): boolean;
   };
   transport?: Transport;
   /** Local Tokemetry price snapshot (Task 25); used by /v1/estimate. */
@@ -1047,6 +1051,57 @@ export class Gateway {
     };
   }
 
+  /**
+   * The continuation guard for a Responses request. With a known origin the
+   * origin decides. Without one, encrypted reasoning is presumed to come from
+   * the Responses provider the request is routed to (OpenAI, or Bedrock for
+   * Ergo, Task 39) when OpenAI is the only possible issuer. When Bedrock is
+   * usable as well the issuer cannot be told, so the reasoning is stripped
+   * and declared on every hop, whatever onBoundState says: neither forwarded
+   * on a guess nor refused (owner decision, Task 61.1).
+   */
+  private responsesGuard(
+    body: unknown,
+    origin: ContinuationOrigin | undefined,
+    primaryProvider: string,
+  ): ContinuationGuard {
+    const native = this.speaks(primaryProvider, 'openai_responses');
+    const guard = this.continuationFor(
+      'openai_responses',
+      body,
+      origin,
+      native ? { encrypted_reasoning: primaryProvider } : {},
+    );
+    if (
+      origin === undefined &&
+      guard.kinds.includes('encrypted_reasoning') &&
+      this.reasoningIssuerAmbiguous()
+    ) {
+      return {
+        ...guard,
+        issuers: { encrypted_reasoning: UNKNOWN_ISSUER },
+        policy: 'transform',
+      };
+    }
+    return guard;
+  }
+
+  /**
+   * Whether more than one provider could have issued encrypted reasoning:
+   * OpenAI always can (a client may bring its own key), and any other
+   * enabled, keyed provider that speaks Responses natively (Bedrock).
+   */
+  private reasoningIssuerAmbiguous(): boolean {
+    const disabled = this.deps.registry.disabledIds?.();
+    return (this.deps.registry.ids?.() ?? []).some(
+      (id) =>
+        id !== 'openai' &&
+        !disabled?.has(id) &&
+        this.deps.registry.hasKey?.(id) === true &&
+        this.speaks(id, 'openai_responses'),
+    );
+  }
+
   /** The guard's verdict for one hop (Task 38). */
   private continuationCheck(
     guard: ContinuationGuard,
@@ -1435,14 +1490,10 @@ export class Gateway {
       input.surface === 'anthropic_messages'
         ? provider === 'anthropic'
         : this.speaks(provider, input.surface);
-    const guard = this.continuationFor(
-      input.surface,
-      input.body,
-      undefined,
-      input.surface === 'openai_responses' && native(route.primary.provider)
-        ? { encrypted_reasoning: route.primary.provider }
-        : {},
-    );
+    const guard =
+      input.surface === 'openai_responses'
+        ? this.responsesGuard(input.body, undefined, route.primary.provider)
+        : this.continuationFor(input.surface, input.body, undefined);
     const kind = classifyClientCredential(headers);
     const candidates = [route.primary, ...route.fallbacks];
     const hops = candidates.map((c, i): ExplainedHop => {
@@ -3121,16 +3172,10 @@ export class Gateway {
     const exclusions: string[] = [];
     const nativeFor = (provider: string): boolean =>
       this.speaks(provider, 'openai_responses');
-    // Without a session origin, a conversation's encrypted reasoning is
-    // presumed to come from the Responses provider it is routed to (Bedrock
-    // for Ergo, Task 39), not always OpenAI.
-    const guard = this.continuationFor(
-      'openai_responses',
+    const guard = this.responsesGuard(
       parsed.request.raw,
       session.origin,
-      nativeFor(route.primary.provider)
-        ? { encrypted_reasoning: route.primary.provider }
-        : {},
+      route.primary.provider,
     );
     const admissible = (h: RoutingHop): boolean => {
       const d = this.continuationCheck(guard, h, nativeFor(h.provider));
@@ -4470,6 +4515,9 @@ export class Gateway {
  * lingering close lets the client read the response first.
  */
 const OVERSIZE_LINGER_MS = 1000;
+
+/** An issuer no hop matches: the bound state is incompatible everywhere. */
+const UNKNOWN_ISSUER = '(unknown issuer)';
 
 /**
  * Answer an oversized request with 413 without buffering the rest of the body

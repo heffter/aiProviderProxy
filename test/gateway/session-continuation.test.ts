@@ -513,3 +513,39 @@ describe('a Codex session that switches provider (Task 55)', () => {
     expect(sent[1].body).toContain('gAAAA-secret');
   });
 });
+
+describe('encrypted reasoning with an unknown origin (Task 61.1)', () => {
+  // Owner decision 2026-12-11: with both OpenAI and Bedrock usable and no
+  // known origin, the reasoning is stripped and declared, not refused and
+  // not forwarded on a guess.
+  const reasoningInput = [
+    { type: 'reasoning', encrypted_content: 'gAAAA-secret', summary: [] },
+    { type: 'message', role: 'user', content: 'next' },
+  ];
+
+  it('strips it when Bedrock is usable too', async () => {
+    const { gateway, sent } = harness(ok, {
+      registry: buildProviderRegistry({
+        env: { ...env, AWS_BEARER_TOKEN_BEDROCK: 'ABSK-test-key' },
+      }),
+    });
+    for (const model of ['ergo', 'gpt-5-nano']) {
+      const res = await gateway.handle(
+        responses({ model, input: reasoningInput }),
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers['x-aipp-transform']).toContain('reasoning');
+    }
+    expect(sent).toHaveLength(2);
+    for (const s of sent) expect(s.body).not.toContain('gAAAA-secret');
+  });
+
+  it('forwards it as sent when OpenAI is the only issuer', async () => {
+    const { gateway, sent } = harness(ok);
+    const res = await gateway.handle(
+      responses({ model: 'gpt-5-nano', input: reasoningInput }),
+    );
+    expect(res.status).toBe(200);
+    expect(sent[0].body).toContain('gAAAA-secret');
+  });
+});

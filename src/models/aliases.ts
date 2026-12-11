@@ -28,6 +28,15 @@ export const MODEL_MAPPING: Record<string, ResolvedModel> = {
   'gpt-4.1': { provider: 'openai', model: 'gpt-4.1' },
   'gpt-5.4': { provider: 'openai', model: 'gpt-5.4' },
   'gpt-5.4-pro': { provider: 'openai', model: 'gpt-5.4-pro' },
+  // Listed by the account's /v1/models on 2026-12-11 (Task 61.2). The pro
+  // tiers are Responses-only: Chat Completions refuses them.
+  'gpt-5.6-luna': { provider: 'openai', model: 'gpt-5.6-luna' },
+  'gpt-5.6-sol': { provider: 'openai', model: 'gpt-5.6-sol' },
+  'gpt-5.6-terra': { provider: 'openai', model: 'gpt-5.6-terra' },
+  'gpt-5.5': { provider: 'openai', model: 'gpt-5.5' },
+  'gpt-5.5-pro': { provider: 'openai', model: 'gpt-5.5-pro' },
+  'gpt-5.4-mini': { provider: 'openai', model: 'gpt-5.4-mini' },
+  'gpt-5.4-nano': { provider: 'openai', model: 'gpt-5.4-nano' },
   'gpt-5.2': { provider: 'openai', model: 'gpt-5.2' },
   'gpt-5.1': { provider: 'openai', model: 'gpt-5.1' },
   'gpt-5': { provider: 'openai', model: 'gpt-5.4' },

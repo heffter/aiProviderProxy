@@ -94,11 +94,20 @@ compatible only when both of these hold:
   is known.
 
 When the session's origin is unknown (no session id, or after a restart), any
-account of the issuing provider is accepted. For encrypted reasoning the
-issuing provider is then presumed to be the Responses provider the request
-is routed to (OpenAI, or Bedrock for Ergo). A client that switches between
-OpenAI and Ergo without a session id is therefore not protected; send
-`x-aipp-session-id` if yours does not send one of the headers above.
+account of the issuing provider is accepted. For encrypted reasoning with an
+unknown origin (owner decision, Task 61.1):
+
+- When OpenAI is the only provider that can issue it (Bedrock has no key or
+  is disabled), it is forwarded to OpenAI as sent.
+- When Bedrock is usable too, aipp cannot tell OpenAI ciphertext from
+  Bedrock ciphertext. The reasoning items are stripped on every hop and
+  declared as `reasoning(dropped)` in `x-aipp-transform`, whatever
+  `onBoundState` says. Nothing is forwarded on a guess and nothing is
+  refused; the model loses its earlier reasoning for that turn.
+
+Codex sends `session_id`, so after its first turn the origin is known and
+its reasoning is replayed as usual. Other clients should send
+`x-aipp-session-id` to keep it.
 
 ### What happens to an incompatible hop
 

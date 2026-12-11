@@ -175,27 +175,37 @@ describe('Codex Responses to Ergo', () => {
   });
 
   it("replays Ergo's own encrypted reasoning on the next turn", async () => {
+    // Codex sends session_id, so the first turn records Ergo as the origin.
+    // Without a session the issuer is unknown while OpenAI is possible too,
+    // and the reasoning is stripped (Task 61.1, session-continuation tests).
     const { gateway, sent } = harness(() => ({
       status: 200,
       headers: {},
       body: ergoResponse,
     }));
+    const inSession = (r: ReturnType<typeof codex>) => ({
+      ...r,
+      headers: { ...r.headers, session_id: 'codex-sess-ergo' },
+    });
+    await gateway.handle(inSession(codex({})));
     const res = await gateway.handle(
-      codex({
-        input: [
-          { type: 'message', role: 'user', content: 'list files' },
-          {
-            type: 'reasoning',
-            id: 'rs_1',
-            summary: [],
-            encrypted_content: 'ergo-enc-1',
-          },
-          { type: 'message', role: 'user', content: 'now delete tmp' },
-        ],
-      }),
+      inSession(
+        codex({
+          input: [
+            { type: 'message', role: 'user', content: 'list files' },
+            {
+              type: 'reasoning',
+              id: 'rs_1',
+              summary: [],
+              encrypted_content: 'ergo-enc-1',
+            },
+            { type: 'message', role: 'user', content: 'now delete tmp' },
+          ],
+        }),
+      ),
     );
     expect(res.status).toBe(200);
-    expect(sent[0].body).toContain('ergo-enc-1');
+    expect(sent[1].body).toContain('ergo-enc-1');
   });
 
   it('streams the Responses events through unchanged', async () => {
