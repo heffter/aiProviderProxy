@@ -70,8 +70,9 @@ describe('windows service (Startup folder)', () => {
     );
     expect(result.files).toEqual([supervisor, launcher]);
     expect(readFileSync(launcher, 'utf8')).toContain(`-File "${supervisor}"`);
-    expect(host.spawns).toHaveLength(1);
-    expect(host.spawns[0]).toContain(supervisor);
+    // Started through the launcher, as at logon (a detached powershell.exe
+    // without a console exits at once).
+    expect(host.spawns).toEqual([`cmd.exe /d /c ${launcher}`]);
     expect(serviceInstalled(input('windows'))).toBe(true);
   });
 

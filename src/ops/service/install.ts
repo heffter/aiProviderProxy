@@ -180,17 +180,13 @@ export function installService(
     case 'windows': {
       const layout = windowsLayout(input);
       layout.files.forEach((f) => write(f.path, f.content));
-      const args = [
-        '-NoProfile',
-        '-WindowStyle',
-        'Hidden',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        layout.supervisor,
-      ];
-      commands.push(['powershell', ...args].join(' '));
-      host.spawnDetached('powershell', args);
+      // Start it the way logon does: through the launcher. Launching
+      // powershell.exe detached directly gives it no console, and it then
+      // exits at once with code 0; `start` in the launcher gives it its own.
+      const launcher = layout.files[1].path;
+      const args = ['/d', '/c', launcher];
+      commands.push(['cmd.exe', ...args].join(' '));
+      host.spawnDetached('cmd.exe', args);
       return { files: layout.files.map((f) => f.path), commands };
     }
     case 'systemd': {
