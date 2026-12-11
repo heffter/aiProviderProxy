@@ -271,6 +271,12 @@ export const budgetSchema = z
     downgradeTo: z.string().default('claude-sonnet-4-6'),
     alertThresholds: z.array(z.number()).default([50, 80, 95]),
     /**
+     * Ledger rows older than this are compacted: spend rolled up per hour,
+     * closed reservations deleted, stale uncertain ones written off with an
+     * audit row (Task 57).
+     */
+    retentionDays: z.number().int().positive().default(90),
+    /**
      * Price events from a local snapshot of Tokemetry's rate cards (Task 25,
      * D-013). Needs integrations.tokemetry.baseUrl and a credential with the
      * query:read scope. There is no built-in price table: without a snapshot

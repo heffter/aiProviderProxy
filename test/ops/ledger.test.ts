@@ -298,3 +298,129 @@ describe('busy database', () => {
     expect((await ledger.admit(hop('b'), POLICY)).admitted).toBe(true);
   });
 });
+
+describe('boot lease and retention (Task 57)', () => {
+  const cfg: BudgetConfig = {
+    enabled: true,
+    dailyUsd: 100,
+    hourlyUsd: 100,
+    perRequestUsd: 10,
+    onBreach: 'block',
+    downgradeTo: 'm',
+    alertThresholds: [],
+  };
+  const admitOne = (m: BudgetManager, id: string, dispatched = true) =>
+    m
+      .admit({
+        attemptId: id,
+        logicalRequestId: `l-${id}`,
+        provider: 'anthropic',
+        model: 'm',
+        liabilityUsd: 0.5,
+      })
+      .then(() => (dispatched ? m.markDispatched(id) : undefined));
+  const opts = (
+    path: string,
+    clock: { t: number },
+    bootId: string,
+    database = new Database(path),
+  ) => ({
+    database,
+    now: () => clock.t,
+    bootId,
+    heartbeatMs: 0,
+  });
+
+  it("leaves a live process's in-flight reservations alone", async () => {
+    const path = join(dir, 'two-procs.db');
+    const clock = { t: 10_000_000 };
+    const a = new BudgetManager(cfg, opts(path, clock, 'boot-a'));
+    await admitOne(a, 'a-live');
+    // Process B starts while A is still serving (overlapping restart).
+    const b = new BudgetManager(cfg, opts(path, clock, 'boot-b'));
+    expect(b.getStatus().recoveredAtStart).toEqual({
+      released: 0,
+      uncertain: 0,
+    });
+    const open = await b.ledger.listOpen();
+    expect(open.map((r) => [r.id, r.state])).toEqual([
+      ['a-live', 'dispatched'],
+    ]);
+    a.close();
+    b.close();
+  });
+
+  it('recovers a killed process once its heartbeat is stale', async () => {
+    const path = join(dir, 'killed.db');
+    const clock = { t: 10_000_000 };
+    const aDb = new Database(path);
+    const a = new BudgetManager(cfg, opts(path, clock, 'boot-a', aDb));
+    await admitOne(a, 'a-sent');
+    await admitOne(a, 'a-unsent', false);
+    // Killed: no close(), no further heartbeats.
+    const b = new BudgetManager(cfg, opts(path, clock, 'boot-b'));
+    expect((await b.ledger.listOpen()).map((r) => r.state)).toEqual([
+      'dispatched',
+      'reserved',
+    ]);
+    clock.t += 121_000;
+    b.maintain();
+    const open = await b.ledger.listOpen();
+    expect(open.map((r) => [r.id, r.state])).toEqual([['a-sent', 'uncertain']]);
+    expect(b.getStatus().recoveredAtStart).toEqual({
+      released: 1,
+      uncertain: 1,
+    });
+    b.close();
+    aDb.close(); // the file handle only; the boot stays dead
+  });
+
+  it('compacts rows past the retention window, keeping totals and audit', async () => {
+    const path = join(dir, 'compact.db');
+    const day = 24 * 60 * 60 * 1000;
+    const clock = { t: Date.UTC(2026, 0, 1, 10) };
+    const m = new BudgetManager(
+      { ...cfg, retentionDays: 30 },
+      opts(path, clock, 'boot-c'),
+    );
+    for (const id of ['x1', 'x2']) {
+      await admitOne(m, id);
+      await m.ledger.reconcile(
+        id,
+        { actualUsd: 0.25, usageKnown: true },
+        clock.t,
+      );
+    }
+    await m.recordSpend(0.25, 'm');
+    await admitOne(m, 'stuck'); // will be uncertain
+    await m.ledger.recoverInterrupted(clock.t);
+    const db = new Database(path);
+    const hourTotal = () =>
+      db
+        .prepare(
+          `SELECT SUM(amount) AS t, COUNT(*) AS n FROM spend_log WHERE hourly_window = '2026-01-01T10'`,
+        )
+        .get() as { t: number; n: number };
+    const before = hourTotal();
+    expect(before.n).toBeGreaterThan(1);
+
+    clock.t += 31 * day;
+    const r = m.ledger.compact(clock.t - 30 * day, clock.t);
+    expect(r.writtenOff).toBe(1);
+    const after = hourTotal();
+    expect(after.n).toBe(1);
+    expect(after.t).toBeCloseTo(before.t, 9);
+    expect(await m.ledger.listOpen()).toEqual([]);
+    expect(
+      m.ledger.adjustments().some((a) => a.kind === 'retention_write_off'),
+    ).toBe(true);
+    // A second run changes nothing.
+    expect(m.ledger.compact(clock.t - 30 * day, clock.t)).toEqual({
+      spendRows: 0,
+      reservations: 0,
+      writtenOff: 0,
+    });
+    db.close();
+    m.close();
+  });
+});

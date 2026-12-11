@@ -13,6 +13,7 @@
  * best-effort: liability is an estimate, so this is not a spend guarantee.
  */
 
+import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { applySqlitePragmas, openDb } from '../sqlite.js';
 import { dataFile } from '../trackers/paths.js';
@@ -124,7 +125,24 @@ export interface BudgetConfig {
   alertThresholds: number[];
   /** How admission estimates a hop's worst-case cost (Task 36). */
   admission?: LiabilitySettings;
+  /**
+   * Ledger rows older than this many days are compacted (Task 57). Default
+   * {@link DEFAULT_RETENTION_DAYS}.
+   */
+  retentionDays?: number;
 }
+
+/** Days of full ledger detail kept before compaction (owner decision, Task 57). */
+export const DEFAULT_RETENTION_DAYS = 90;
+/** How often this process renews its boot heartbeat (Task 57). */
+export const DEFAULT_HEARTBEAT_MS = 30_000;
+/**
+ * A boot whose heartbeat is older than this is dead and its open
+ * reservations are recovered. Four missed heartbeats.
+ */
+export const DEFAULT_BOOT_STALE_MS = 120_000;
+/** How often compaction runs (Task 57). */
+export const DEFAULT_COMPACT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 /** The default budget configuration (disabled). */
 export const DEFAULT_BUDGET_CONFIG: BudgetConfig = {
@@ -216,6 +234,17 @@ export interface BudgetManagerOptions {
   busyRetryDelayMs?: number;
   /** Delay function (injected for tests). */
   sleep?: (ms: number) => Promise<void>;
+  /** This process's boot id (Task 57); a random UUID by default. */
+  bootId?: string;
+  /**
+   * Heartbeat and maintenance interval. Default {@link DEFAULT_HEARTBEAT_MS};
+   * 0 runs no timer (tests call {@link BudgetManager.maintain}).
+   */
+  heartbeatMs?: number;
+  /** Default {@link DEFAULT_BOOT_STALE_MS}. */
+  bootStaleMs?: number;
+  /** Default {@link DEFAULT_COMPACT_INTERVAL_MS}. */
+  compactIntervalMs?: number;
 }
 
 /**
@@ -294,6 +323,10 @@ export class BudgetManager {
   private subscriptionEquivalentUsd = 0;
   private unpricedEvents = 0;
   private recovered = { released: 0, uncertain: 0 };
+  private readonly bootStaleMs: number;
+  private readonly compactIntervalMs: number;
+  private lastCompactAt = 0;
+  private readonly timer: ReturnType<typeof setInterval> | undefined;
   private readonly pricing: PriceSource | undefined;
   private readonly firedThresholds = new Set<string>();
   private readonly alerts: BudgetAlertTarget | undefined;
@@ -316,10 +349,67 @@ export class BudgetManager {
       ? applySqlitePragmas(options.database)
       : openDb(dataFile('budget.db', options.dir));
     this.ledgerStore = new SqliteLedgerStore(this.db);
+    this.bootStaleMs = options.bootStaleMs ?? DEFAULT_BOOT_STALE_MS;
+    this.compactIntervalMs =
+      options.compactIntervalMs ?? DEFAULT_COMPACT_INTERVAL_MS;
     // Reservations left open by a crash (Task 36): never sent -> released,
-    // possibly billed -> uncertain. Done before the first admission.
-    this.recovered = this.ledgerStore.recoverInterruptedSync(this.now());
+    // possibly billed -> uncertain. Only those of boots that stopped their
+    // heartbeat (Task 57): another live process keeps its own. Done before
+    // the first admission.
+    this.ledgerStore.registerBoot(
+      options.bootId ?? randomUUID(),
+      process.pid,
+      this.now(),
+    );
+    this.recovered = this.ledgerStore.recoverDeadBoots(
+      this.now(),
+      this.bootStaleMs,
+    );
+    this.compactIfDue();
     this.refreshWindows();
+    const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+    if (heartbeatMs > 0) {
+      this.timer = setInterval(() => this.maintain(), heartbeatMs);
+      // Maintenance never keeps the process alive.
+      this.timer.unref();
+    }
+  }
+
+  /**
+   * One maintenance tick (Task 57): renew this boot's heartbeat, recover
+   * the reservations of boots that died since, and compact once a day.
+   * Best-effort: a busy or closed ledger skips the tick.
+   */
+  maintain(): void {
+    try {
+      const now = this.now();
+      this.ledgerStore.heartbeat(now);
+      const r = this.ledgerStore.recoverDeadBoots(now, this.bootStaleMs);
+      if (r.released + r.uncertain > 0) {
+        this.recovered = {
+          released: this.recovered.released + r.released,
+          uncertain: this.recovered.uncertain + r.uncertain,
+        };
+        this.refreshWindows();
+      }
+      this.compactIfDue();
+    } catch {
+      // The next tick tries again.
+    }
+  }
+
+  /** Compact rows past the retention window, at most once per interval. */
+  private compactIfDue(): void {
+    const now = this.now();
+    if (
+      this.lastCompactAt !== 0 &&
+      now - this.lastCompactAt < this.compactIntervalMs
+    ) {
+      return;
+    }
+    this.lastCompactAt = now;
+    const days = this.config.retentionDays ?? DEFAULT_RETENTION_DAYS;
+    this.ledgerStore.compact(now - days * 24 * 60 * 60 * 1000, now);
   }
 
   /** Replace the active configuration. */
@@ -735,8 +825,9 @@ export class BudgetManager {
 
   /**
    * Clear today's booked spend (control-endpoint reset). Spend history is
-   * never deleted (PRD v2.3 s9.4: administrative adjustments are separate
-   * ledger events): for each hourly window of today an offsetting row
+   * not deleted (PRD v2.3 s9.4: administrative adjustments are separate
+   * ledger events; past the retention window it is kept as hourly totals,
+   * Task 57): for each hourly window of today an offsetting row
    * (`model = RESET_ADJUSTMENT_MODEL`, negative amount) brings that hour, and
    * therefore the day, back to zero. Open liability is untouched: those
    * requests are still in flight or uncertain.
@@ -772,6 +863,15 @@ export class BudgetManager {
   }
 
   close(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+    }
+    try {
+      // Graceful exit: anything still open is recoverable at once.
+      this.ledgerStore.endBoot();
+    } catch {
+      // Closing anyway.
+    }
     this.db.close();
   }
 }

@@ -142,6 +142,13 @@ Further rules:
 - After a crash or kill, reservations still waiting to be sent are released.
   Those that may have been sent become `uncertain`. The status reports both as
   `recoveredAtStart`.
+- Only a dead process's reservations are recovered (Task 57). Each process
+  registers a boot in `budget.db` and renews its heartbeat every 30 seconds;
+  reservations carry the boot that admitted them. Recovery runs at start and
+  on every heartbeat, and touches only rows of boots whose heartbeat is over
+  2 minutes old (a graceful shutdown marks its boot dead at once) and rows
+  from before Task 57. A second process on the same `budget.db`, or an old
+  process still draining during a restart, keeps its in-flight requests.
 - Subscription traffic is not admitted, because it is not API spend.
 - Spend events are not dropped by the queue: the budget sink's queue has no
   limit. A ledger write that finds the database busy is retried five times,
@@ -189,6 +196,23 @@ thresholds already crossed fire once more.
 
 Each admission is one durable commit on the event loop. See
 [performance-baseline.md](architecture/performance-baseline.md#spend-admission-task-36).
+
+### Retention (Task 57)
+
+Rows older than `budget.retentionDays` (default 90) are compacted at start and
+then once a day:
+
+- `spend_log` rows are rolled up into one row per hourly window (model
+  `(compacted)`), so every past day's and hour's total stays the same;
+- closed reservations (reconciled, released) are deleted;
+- `uncertain` reservations are written off: a `retention_write_off` row in
+  `ledger_adjustments` records the liability, then the reservation is
+  deleted, so `aipp budget status` no longer lists it;
+- open reservations and `ledger_adjustments` are never deleted.
+
+This bounds the file (about 1.5 MB a day at 5,000 requests) while keeping the
+totals and the audit trail (owner decision 2026-12-11, refining PRD v2.3
+s9.4: spend history is kept as hourly totals past the window).
 
 ## Pre-flight estimates
 

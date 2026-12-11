@@ -39,6 +39,9 @@ export type ReservationState =
   'reserved' | 'dispatched' | 'reconciled' | 'uncertain' | 'released';
 
 /** States whose liability still counts against the ceilings. */
+/** The model name of a spend_log row that rolls up an hour (Task 57). */
+export const COMPACTED_MODEL = '(compacted)';
+
 const OPEN_STATES: readonly ReservationState[] = [
   'reserved',
   'dispatched',
@@ -197,6 +200,12 @@ CREATE TABLE IF NOT EXISTS reservations (
 CREATE INDEX IF NOT EXISTS idx_res_state ON reservations(state);
 CREATE INDEX IF NOT EXISTS idx_res_daily ON reservations(daily_window);
 CREATE INDEX IF NOT EXISTS idx_res_hourly ON reservations(hourly_window);
+CREATE TABLE IF NOT EXISTS boots (
+  boot_id TEXT PRIMARY KEY,
+  pid INTEGER NOT NULL,
+  started_at INTEGER NOT NULL,
+  heartbeat_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ledger_adjustments (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   reservation_id TEXT,
@@ -259,8 +268,200 @@ function guarded<T>(op: () => T): T {
 
 /** The ledger over better-sqlite3 (the budget database). */
 export class SqliteLedgerStore implements LedgerStore {
+  /** The process boot that owns new reservations (Task 57); see setBoot. */
+  private bootId: string | null = null;
+
   constructor(private readonly db: Database.Database) {
     db.exec(SCHEMA);
+    // Task 57: reservations carry the boot that admitted them. Added to an
+    // existing ledger in place; old rows keep NULL and count as orphaned.
+    const columns = db
+      .prepare(`PRAGMA table_info(reservations)`)
+      .all() as Array<{ name: string }>;
+    if (!columns.some((c) => c.name === 'boot_id')) {
+      db.exec(`ALTER TABLE reservations ADD COLUMN boot_id TEXT`);
+    }
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_res_boot ON reservations(boot_id)`);
+  }
+
+  /**
+   * Register this process's boot (Task 57). New reservations are tagged
+   * with it, and its heartbeat tells other processes it is alive.
+   */
+  registerBoot(bootId: string, pid: number, now: number): void {
+    guarded(() =>
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO boots (boot_id, pid, started_at, heartbeat_at)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .run(bootId, pid, now, now),
+    );
+    this.bootId = bootId;
+  }
+
+  /** Renew this boot's heartbeat. */
+  heartbeat(now: number): void {
+    if (this.bootId === null) {
+      return;
+    }
+    guarded(() =>
+      this.db
+        .prepare(`UPDATE boots SET heartbeat_at = ? WHERE boot_id = ?`)
+        .run(now, this.bootId),
+    );
+  }
+
+  /**
+   * Mark this boot as ended (graceful shutdown): heartbeat 0 means dead
+   * whatever the clock says, so its open reservations become recoverable at
+   * once by any process.
+   */
+  endBoot(): void {
+    if (this.bootId === null) {
+      return;
+    }
+    guarded(() =>
+      this.db
+        .prepare(`UPDATE boots SET heartbeat_at = 0 WHERE boot_id = ?`)
+        .run(this.bootId),
+    );
+  }
+
+  /**
+   * Recover the open reservations of boots that are no longer alive (Task
+   * 57): reserved rows are released (never sent), dispatched ones become
+   * uncertain (possibly billed). A boot is dead when its heartbeat is older
+   * than `staleMs`; rows without a boot (from before Task 57) are orphans.
+   * This process's own rows and those of live boots are never touched, so a
+   * second process or an overlapping restart keeps its in-flight requests.
+   */
+  recoverDeadBoots(
+    now: number,
+    staleMs: number,
+  ): { released: number; uncertain: number } {
+    return guarded(() =>
+      this.db
+        .transaction(() => {
+          const dead = `(boot_id IS NULL OR boot_id NOT IN (
+              SELECT boot_id FROM boots WHERE heartbeat_at > 0 AND heartbeat_at >= ?
+            ))${this.bootId === null ? '' : ' AND (boot_id IS NULL OR boot_id <> ?)'}`;
+          const args: unknown[] = [now - staleMs];
+          if (this.bootId !== null) {
+            args.push(this.bootId);
+          }
+          const released = this.db
+            .prepare(
+              `UPDATE reservations SET state = 'released', updated_at = ?
+               WHERE state = 'reserved' AND ${dead}`,
+            )
+            .run(now, ...args).changes;
+          const uncertain = this.db
+            .prepare(
+              `UPDATE reservations SET state = 'uncertain', updated_at = ?
+               WHERE state = 'dispatched' AND ${dead}`,
+            )
+            .run(now, ...args).changes;
+          // A dead boot with nothing left open is forgotten.
+          this.db
+            .prepare(
+              `DELETE FROM boots WHERE (heartbeat_at = 0 OR heartbeat_at < ?) AND boot_id NOT IN (
+                 SELECT boot_id FROM reservations
+                 WHERE boot_id IS NOT NULL AND state IN ('reserved', 'dispatched'))`,
+            )
+            .run(now - staleMs);
+          return { released, uncertain };
+        })
+        .immediate(),
+    );
+  }
+
+  /**
+   * Compact everything older than `cutoff` (Task 57, owner decision: keep
+   * totals and the audit trail, bound the growth):
+   * - spend_log rows are rolled up into one row per hourly window, so every
+   *   day's and hour's total is unchanged;
+   * - closed reservations (reconciled, released) are deleted;
+   * - uncertain ones are written off: an audit row records the liability,
+   *   then the reservation is deleted.
+   * Open reservations (reserved, dispatched) are never touched.
+   */
+  compact(
+    cutoff: number,
+    now: number,
+  ): { spendRows: number; reservations: number; writtenOff: number } {
+    return guarded(() =>
+      this.db
+        .transaction(() => {
+          // Only hours with more than one row, or with a row not yet
+          // compacted, are rewritten, so a repeat run changes nothing.
+          const groups = this.db
+            .prepare(
+              `SELECT daily_window, hourly_window, SUM(amount) AS total,
+                      MAX(timestamp) AS ts, COUNT(*) AS n
+               FROM spend_log WHERE timestamp < ?
+               GROUP BY daily_window, hourly_window
+               HAVING n > 1 OR SUM(model <> ?) > 0`,
+            )
+            .all(cutoff, COMPACTED_MODEL) as Array<{
+            daily_window: string;
+            hourly_window: string;
+            total: number;
+            ts: number;
+            n: number;
+          }>;
+          let spendRows = 0;
+          const del = this.db.prepare(
+            `DELETE FROM spend_log WHERE timestamp < ? AND daily_window = ? AND hourly_window = ?`,
+          );
+          const ins = this.db.prepare(
+            `INSERT INTO spend_log (amount, model, daily_window, hourly_window, timestamp)
+             VALUES (?, ?, ?, ?, ?)`,
+          );
+          for (const g of groups) {
+            spendRows += del.run(
+              cutoff,
+              g.daily_window,
+              g.hourly_window,
+            ).changes;
+            ins.run(
+              g.total,
+              COMPACTED_MODEL,
+              g.daily_window,
+              g.hourly_window,
+              g.ts,
+            );
+          }
+          const stale = this.db
+            .prepare(
+              `SELECT id, liability_usd FROM reservations
+               WHERE state = 'uncertain' AND updated_at < ?`,
+            )
+            .all(cutoff) as Array<{ id: string; liability_usd: number }>;
+          const audit = this.db.prepare(
+            `INSERT INTO ledger_adjustments
+               (reservation_id, kind, amount_usd, reason, actor, timestamp)
+             VALUES (?, 'retention_write_off', ?, ?, 'aipp-retention', ?)`,
+          );
+          for (const r of stale) {
+            audit.run(
+              r.id,
+              r.liability_usd,
+              'uncertain reservation past the retention window',
+              now,
+            );
+          }
+          const reservations = this.db
+            .prepare(
+              `DELETE FROM reservations
+               WHERE state IN ('reconciled', 'released', 'uncertain')
+                 AND updated_at < ?`,
+            )
+            .run(cutoff).changes;
+          return { spendRows, reservations, writtenOff: stale.length };
+        })
+        .immediate(),
+    );
   }
 
   totals(dailyKey: string, hourlyKey: string): WindowTotals {
@@ -331,8 +532,8 @@ export class SqliteLedgerStore implements LedgerStore {
             .prepare(
               `INSERT INTO reservations (id, logical_request_id, provider, model,
                  state, liability_usd, actual_usd, daily_window, hourly_window,
-                 created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+                 created_at, updated_at, boot_id)
+               VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
             )
             .run(
               request.id,
@@ -345,6 +546,7 @@ export class SqliteLedgerStore implements LedgerStore {
               policy.hourlyKey,
               request.now,
               request.now,
+              this.bootId,
             );
           return {
             admitted: true,

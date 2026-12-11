@@ -6,6 +6,9 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Ledger retention: `budget.retentionDays` (default 90). Older spend is
+  rolled up per hour, closed reservations are deleted and stale uncertain
+  ones written off with an audit row (Task 57).
 - Current OpenAI models in the catalog: `gpt-5.6-luna`, `gpt-5.6-sol`,
   `gpt-5.6-terra`, `gpt-5.5`, `gpt-5.5-pro`, `gpt-5.4-mini` and
   `gpt-5.4-nano`, as listed by the account's `/v1/models` on 2026-12-11
@@ -73,6 +76,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Startup recovery no longer clobbers another live process's in-flight
+  reservations: each process holds a boot lease with a 30 s heartbeat, and
+  only rows of dead boots are recovered, at start and on every heartbeat
+  (Task 57).
 - A budget ceiling of 0 means no ceiling; it used to block every request
   (Task 60.1).
 - `onBreach: "downgrade"` now routes `/v1/messages` to `budget.downgradeTo`
