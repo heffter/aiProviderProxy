@@ -1,4 +1,4 @@
-# Release acceptance checklist — v2.1.0
+# Release acceptance checklist — v2.2.0
 
 Epic AIPP-13, subtask 13.5 (PRD Section 17). Every acceptance criterion with the
 evidence that demonstrates it. The full gate (`npm run gates`, which runs
@@ -30,24 +30,18 @@ evidence that demonstrates it. The full gate (`npm run gates`, which runs
 - ~~**Content logging for streamed responses**~~ — task #21, resolved. The
   response is now rebuilt from the deltas and recorded when the stream ends.
 
-## Since the v2.0.0 tag
+## Since the v2.1.0 tag
 
-`v2.0.0` is tagged **and pushed** at `1ba4a9e` (annotated tag object
-`9bec9087`). These landed after it and are therefore _not_ in that release:
+`v2.0.0` and `v2.1.0` are tagged and pushed; `v2.1.0` points at `8a70934`
+(2026-08-06). Neither may be re-pointed: that would rewrite a shared ref, and
+force-push is forbidden. `prd/aipp-epic1-baseline` is merged into `main`, and
+all later work landed on `main` directly.
 
-| Task | Commit               | Summary                                          |
-| ---- | -------------------- | ------------------------------------------------ |
-| 15   | `eafeb07`            | runtime composition root wired into `aipp start` |
-| 16   | `a7c79b7`            | request/response content capture for history     |
-| 20   | `114a56a`            | typecheck/lint gate fixes in the test suite      |
-| 17   | `f147a85`, `9d3956a` | incremental client-side SSE streaming            |
-| 18   | `54b792d`            | cross-source dedup overlap harness and tests     |
-
-Because `v2.0.0` is already published, it must **not** be re-pointed (that would
-rewrite a shared ref, and force-push is forbidden). Task 17 adds a user-visible
-feature plus two bug fixes, so the next release is a **minor** bump:
-`package.json` and `PRODUCT_VERSION` are now `2.1.0`, with a `2.1.0` section in
-the changelog.
+Since `v2.1.0`, 14 `feat` and 33 `fix` commits landed (PRD v2.3 work from Task 26
+on, and the code-review fixes; see the `2.2.0` changelog section). New features mean a **minor** bump, so the next
+release is **v2.2.0**; the changelog section is `2.2.0 (unreleased)`.
+`package.json` and `PRODUCT_VERSION` stay `2.1.0` until the release, because
+`PRODUCT_VERSION` is reported to Tokemetry and should match a tag.
 
 ## Release actions (owner)
 
@@ -55,22 +49,15 @@ The code is release-ready and the gate is green. The steps below are
 owner-initiated because they are outward-facing, irreversible, or touch other
 machines.
 
-1. **Merge to main.** `origin/main` has _not_ diverged — it is a strict ancestor
-   of `prd/aipp-epic1-baseline`, so this is a clean 86-commit fast-forward with
-   no conflicts to resolve:
+1. ~~**Merge to main**~~ and ~~**tag v2.1.0**~~: done.
+
+2. **Release v2.2.0.** Set the version in `package.json` and
+   `src/identity.ts` (`PRODUCT_VERSION`; a gate test keeps the two equal),
+   date the `2.2.0` changelog heading, commit, then tag and push:
 
    ```bash
-   git checkout main && git merge --ff-only prd/aipp-epic1-baseline
-   git push origin main
-   ```
-
-   (`main` is checked out in the primary worktree, so run this there.)
-
-2. **Tag v2.1.0** once merged, then push the tag:
-
-   ```bash
-   git tag -a v2.1.0 -m "v2.1.0: incremental client-side streaming"
-   git push origin v2.1.0
+   git tag -a v2.2.0 -m "v2.2.0: PRD v2.3 routing, budget and session work"
+   git push origin v2.2.0
    ```
 
 3. **Public npm publish — still contraindicated.** `package.json` keeps
@@ -79,7 +66,8 @@ machines.
    which means removing `private: true` and running `npm login` first.
 
 4. **Service registration** at a _stable_ install path — not the ephemeral
-   worktree `dist`. `aipp service template` prints the install command
+   worktree `dist`. Not registered on the primary Windows machine as of
+   2026-12-11 (no `aiproviderproxy` scheduled task). `aipp service template` prints the install command
    (`schtasks /Create /TN aiproviderproxy /XML ...` on Windows; systemd/launchd
    elsewhere).
 

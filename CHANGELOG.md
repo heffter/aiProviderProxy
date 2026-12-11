@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.1.1 (unreleased)
+## 2.2.0 (unreleased)
 
 Work that landed after the `v2.1.0` tag.
 
@@ -355,7 +355,7 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
   figure is a better measurement rather than a regression. Both sit well above
   the 80% line / 70% branch gate.
 
-## 2.1.0 (unreleased)
+## 2.1.0 (2026-08-06)
 
 Work that landed after the `v2.0.0` tag (`1ba4a9e`).
 
