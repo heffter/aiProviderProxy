@@ -80,6 +80,11 @@ dimensions from both observers.
 - **Proxy side: implemented and documented.** The exporter already emits the
   `event_id`, `provenance`, `source`, and `extra.gateway` fields the policy needs.
 - **Server side: OPEN.** The merge policy above must be confirmed and implemented
-  in the Tokemetry repo. Track under OQ-001. Until confirmed, the proxy makes no
+  in the Tokemetry repo. Observed on the local server on 2026-12-11 (live
+  overlap run, `docs/integrations/tokemetry.md`): keep-max collapses the two
+  reports to one row, but nothing is coalesced and no `sources` set exists.
+  The later collector report replaced the gateway's, so the row lost
+  `logical_request_id`, `requested_model`, `routed_model` and latency, and the
+  gateway's logical request (`/api/v2/requests/...`) lists no attempt. Track under OQ-001. Until confirmed, the proxy makes no
   assumption beyond keep-max selecting a single primary row; it never depends on
   server-side coalescing for correctness of its own reports.

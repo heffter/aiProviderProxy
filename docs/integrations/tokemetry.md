@@ -132,14 +132,19 @@ TOKEMETRY_URL=http://127.0.0.1:8787 TOKEMETRY_TOKEN=tkm_... \
   node test/live/tokemetry-overlap.mjs
 
 # Real collector (the AC-006 run): nothing is synthesized. Run a Claude Code
-# session through the gateway with the transcript collector up, then:
-TOKEMETRY_URL=http://127.0.0.1:8787 TOKEMETRY_TOKEN=tkm_... \
+# session through the gateway (export enabled, same machine name as the
+# collector) with the transcript collector up, wait one collector poll, then:
+AIPP_HOME=<the gateway home> \
+  TOKEMETRY_URL=http://127.0.0.1:8787 TOKEMETRY_TOKEN=tkm_... \
   TOKEMETRY_MACHINE=<the machine id the session reported under> \
   node test/live/tokemetry-overlap.mjs --real-collector
 ```
 
 Both modes assert the same invariant: **exactly one `usage_events` row per
-shared `event_id`**. The harness prints a ready-to-paste run-log row.
+shared `event_id`**. The real-collector mode takes the proxy's side from the
+gateway's own outbox (every exported `event_id`), reads the server's rows
+through `/api/v2/attempts`, and also requires that the collector reported at
+least one of those events. The harness prints a ready-to-paste run-log row.
 
 The parts that do not need a server are covered in the gate by
 `test/integrations/tokemetry/cross-source-overlap.test.ts`: that a provider
@@ -149,6 +154,6 @@ row, and that a fallback hash id cannot collide with a collector report.
 
 ### Overlap run log
 
-| Date | Mode | Result  | Notes                                                                                  |
-| ---- | ---- | ------- | -------------------------------------------------------------------------------------- |
-| —    | —    | not run | Blocked on a server credential (`TOKEMETRY_TOKEN`) and a running transcript collector. |
+| Date       | Mode           | Result | Notes                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------- | -------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-11 | real collector | PASS   | One `claude -p` request (Haiku 4.5, subscription passthrough) through the gateway. Gateway and collector both reported `event_id` `req_011Chv6q5GAJgd6YyAmEAwKi`; the server holds one row. The kept row is the collector's alone: the gateway's `logical_request_id`, `requested_model`, `routed_model` and latency are not coalesced in (OQ-001, server side open). |

@@ -29,13 +29,16 @@
  *   npm run build
  *   TOKEMETRY_URL=http://127.0.0.1:8787 TOKEMETRY_TOKEN=tkm_... \
  *     node test/live/tokemetry-overlap.mjs
- *   TOKEMETRY_URL=... TOKEMETRY_TOKEN=... TOKEMETRY_MACHINE=<host machine id> \
+ *   AIPP_HOME=<gateway home> TOKEMETRY_URL=... TOKEMETRY_TOKEN=... \
+ *     TOKEMETRY_MACHINE=<host machine id> \
  *     node test/live/tokemetry-overlap.mjs --real-collector
  *
  * NOT part of the quality gate: it needs a running server.
  */
 
 import Database from 'better-sqlite3';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { createGateway } from '../../dist/gateway/server.js';
 import { buildProviderRegistry } from '../../dist/gateway/providers.js';
 import {
@@ -43,7 +46,7 @@ import {
   TokemetryBatcher,
 } from '../../dist/integrations/tokemetry/index.js';
 import { httpTransport } from '../../dist/gateway/transport.js';
-import { defaultConfig } from '../../dist/config/index.js';
+import { configHome, defaultConfig } from '../../dist/config/index.js';
 
 const BASE = process.env.TOKEMETRY_URL ?? 'http://127.0.0.1:8787';
 const TOKEN = process.env.TOKEMETRY_TOKEN;
@@ -99,23 +102,38 @@ async function ingest(events) {
   return body;
 }
 
-/** Pull the usage rows the server holds for a machine. */
-async function usageRows(machine) {
-  const body = await get(
-    `/api/v2/usage?machine=${encodeURIComponent(machine)}`,
-  );
-  // The query API has returned rows under a few shapes across versions; accept
-  // the common ones rather than pinning to one and breaking on an upgrade.
-  const rows = Array.isArray(body)
-    ? body
-    : (body.events ?? body.rows ?? body.data ?? body.usage_events ?? []);
-  if (!Array.isArray(rows)) {
-    fail(
-      `unexpected /api/v2/usage shape: ${JSON.stringify(body).slice(0, 300)}`,
-    );
-  }
+/**
+ * Pull the per-event rows the server holds in a time window. `/api/v2/usage`
+ * returns aggregates and needs `from`/`to`; `/api/v2/attempts` lists one row
+ * per stored event_id and pages with `next_cursor` (checked 2026-12-11).
+ */
+async function attemptRows(from, to, machine) {
+  const rows = [];
+  let cursor;
+  do {
+    const q = new URLSearchParams({
+      from: from.toISOString(),
+      to: to.toISOString(),
+      ...(machine ? { machine } : {}),
+      ...(cursor ? { cursor } : {}),
+    });
+    const body = await get(`/api/v2/attempts?${q}`);
+    if (!Array.isArray(body.attempts)) {
+      fail(
+        `unexpected /api/v2/attempts shape: ${JSON.stringify(body).slice(0, 300)}`,
+      );
+    }
+    rows.push(...body.attempts);
+    cursor = body.next_cursor;
+  } while (cursor);
   return rows;
 }
+
+/** A window around now, wide enough for clock skew between the sources. */
+const recentWindow = () => ({
+  from: new Date(Date.now() - 15 * 60_000),
+  to: new Date(Date.now() + 60_000),
+});
 
 /** Read an event id off a usage row regardless of column naming. */
 const rowEventId = (row) => row.event_id ?? row.eventId ?? row.id;
@@ -227,7 +245,8 @@ async function runSynthetic() {
   const result = await ingest([collectorReport(eventId, MACHINE)]);
   log('collector ingest:', JSON.stringify(result));
 
-  const rows = await usageRows(MACHINE);
+  const w = recentWindow();
+  const rows = await attemptRows(w.from, w.to, MACHINE);
   const matching = rows.filter((r) => rowEventId(r) === eventId);
   log(
     `rows for this event_id: ${matching.length} (of ${rows.length} for the machine)`,
@@ -254,6 +273,29 @@ async function runSynthetic() {
   process.exit(pass ? 0 : 1);
 }
 
+/**
+ * The events the gateway itself exported, read from its outbox: the proxy side
+ * of every overlap. AIPP_HOME (or TOKEMETRY_OUTBOX) points at the gateway home
+ * the session ran through.
+ */
+function exportedEvents() {
+  const file =
+    process.env.TOKEMETRY_OUTBOX ?? join(configHome(), 'tokemetry-outbox.db');
+  if (!existsSync(file)) {
+    fail(`no gateway outbox at ${file}; set AIPP_HOME or TOKEMETRY_OUTBOX`);
+  }
+  const db = new Database(file, { readonly: true });
+  try {
+    return db
+      .prepare(
+        "SELECT event_id, created_at FROM outbox_events WHERE state = 'exported'",
+      )
+      .all();
+  } finally {
+    db.close();
+  }
+}
+
 async function runRealCollector() {
   log('mode: real transcript collector (AC-006)');
   log('machine', MACHINE);
@@ -261,58 +303,61 @@ async function runRealCollector() {
     'assumes a Claude Code session has already run through the gateway with the collector up',
   );
 
-  const rows = await usageRows(MACHINE);
-  log('rows returned for machine:', rows.length);
-  if (rows.length === 0) {
+  const exported = exportedEvents();
+  log('events the gateway exported:', exported.length);
+  if (exported.length === 0) {
     fail(
-      'no usage rows for this machine -- run a Claude Code session through the gateway first',
+      'the gateway exported nothing -- run a Claude Code session through it first',
     );
   }
+  const created = exported.map((e) => Number(e.created_at));
+  const from = new Date(Math.min(...created) - 15 * 60_000);
+  const to = new Date(Math.max(...created) + 15 * 60_000);
+  const rows = await attemptRows(from, to, MACHINE);
+  log('rows the server holds in that window:', rows.length);
 
-  // Any event_id appearing more than once means the collapse did NOT happen.
+  // Every event the proxy exported must be exactly one row. Zero means the
+  // export was lost; more than one means the two reports did not collapse.
   const counts = new Map();
   for (const row of rows) {
     const id = rowEventId(row);
     counts.set(id, (counts.get(id) ?? 0) + 1);
   }
-  const duplicated = [...counts.entries()].filter(([, n]) => n > 1);
-
-  // Rows naming both sources are the ones that actually overlapped.
-  const overlapped = rows.filter((r) => {
-    const sources = JSON.stringify(r.sources ?? r.source ?? '');
-    return (
-      sources.includes('aiproviderproxy') &&
-      /collector|transcript/i.test(sources)
+  const bad = exported.filter((e) => counts.get(e.event_id) !== 1);
+  // The overlap proper: rows the collector also reported. The server keeps one
+  // primary row and shows only its source (OQ-001: no sources set, no
+  // coalescing yet), so a collector-sourced row for a proxy event_id is the
+  // proof that both sources reported it.
+  const overlapped = exported.filter((e) =>
+    rows.some(
+      (r) =>
+        rowEventId(r) === e.event_id && /collector|transcript/i.test(r.source),
+    ),
+  );
+  for (const e of exported) {
+    const r = rows.find((x) => rowEventId(x) === e.event_id);
+    log(
+      `  ${e.event_id}: ${counts.get(e.event_id) ?? 0} row(s)` +
+        (r ? `, kept source ${r.source}` : ''),
     );
-  });
-
-  log('distinct event_ids:', counts.size);
-  log('event_ids with more than one row:', duplicated.length);
-  log('rows naming both sources:', overlapped.length);
-  if (duplicated.length > 0) {
-    log('DUPLICATED:', JSON.stringify(duplicated.slice(0, 10)));
   }
+
+  const pass = bad.length === 0 && overlapped.length > 0;
   if (overlapped.length === 0) {
     log(
-      'NOTE: no row names both sources. Either the collector was not running, or the',
+      'NOTE: the collector reported none of these events yet; wait one collector poll and rerun',
     );
-    log(
-      '      server does not expose a sources set -- inspect a row and confirm manually:',
-    );
-    log('     ', JSON.stringify(rows[0]).slice(0, 400));
   }
-
-  const pass = duplicated.length === 0;
   log(
     pass
-      ? 'RESULT: PASS (exactly one usage_events row per event_id)'
-      : 'RESULT: FAIL (an event_id has more than one row)',
+      ? 'RESULT: PASS (each exported event_id is exactly one row, and the collector reported it too)'
+      : 'RESULT: FAIL',
   );
   log(
     'run-log row:',
-    `| ${new Date().toISOString().slice(0, 10)} | ${BASE} | real collector | ` +
-      `${counts.size} event_ids, ${duplicated.length} duplicated | ` +
-      `${overlapped.length} rows naming both sources |`,
+    `| ${new Date().toISOString().slice(0, 10)} | real collector | ` +
+      `${pass ? 'PASS' : 'FAIL'} | ${exported.length} exported, ${bad.length} not exactly one row, ` +
+      `${overlapped.length} also reported by the collector |`,
   );
   process.exit(pass ? 0 : 1);
 }
