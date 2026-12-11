@@ -325,6 +325,17 @@ export const alertsSchema = z
   })
   .passthrough();
 
+/**
+ * Subscription-window awareness (Task 67): read the plan's rolling-window
+ * utilization from subscription responses and alert at these percentages.
+ */
+export const subscriptionWindowsSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    thresholds: z.array(z.number().gt(0).max(100)).min(1).default([80, 95]),
+  })
+  .passthrough();
+
 /** Anomaly detection (epic AIPP-11, subtask 11.3): sliding-window heuristics. */
 export const anomalySchema = z
   .object({
@@ -446,6 +457,7 @@ export const configSchema = z
     budget: budgetSchema.prefault({}),
     cache: cacheSchema.prefault({}),
     alerts: alertsSchema.prefault({}),
+    subscriptionWindows: subscriptionWindowsSchema.prefault({}),
     anomaly: anomalySchema.prefault({}),
     contentLog: contentLogSchema.prefault({}),
     mesh: meshSchema.prefault({}),

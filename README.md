@@ -62,7 +62,7 @@ aipp policy explain <model>    Explain one route: candidates, exclusions, admiss
 aipp alerts recent|counts      Recent alerts or counts by type
 aipp cache stats|clear         Response-cache stats / clear
 aipp budget status|release     Spend, open reservations; release an uncertain one
-aipp quota status              Budget headroom and unresolved liability
+aipp quota status              Budget headroom, liability, subscription windows
 aipp doctor                    Check exposure, durability, credentials, guarantees
 aipp mesh status|on|off        Toggle the local mesh learning store
 aipp savings [--days n]        Naive routing savings, overall and per session
@@ -93,6 +93,8 @@ sections:
   },
   "routing": { "mode": "standard", "cooldown": { "enabled": true } },
   "budget": { "enabled": false, "dailyUsd": 50, "onBreach": "downgrade" },
+  // Read the subscription's 5h/7d window use from responses; warn at these %.
+  "subscriptionWindows": { "enabled": true, "thresholds": [80, 95] },
   // Off by default. When on, only requests with an explicit temperature of 0
   // are cached, keyed on the whole body, the credential, the
   // anthropic-beta/version headers and the tool-policy decision.

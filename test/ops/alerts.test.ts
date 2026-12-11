@@ -47,8 +47,44 @@ describe('AlertManager', () => {
       severity: 'critical',
       data: {},
     });
-    expect(m.getCounts()).toEqual({ threshold: 1, anomaly: 1, breach: 1 });
+    expect(m.getCounts()).toEqual({
+      threshold: 1,
+      anomaly: 1,
+      breach: 1,
+      subscription: 0,
+    });
     expect(m.getRecent()[0].type).toBe('anomaly'); // newest first
+  });
+
+  it('records subscription-window alerts, one per window reset (Task 67)', () => {
+    const m = manager(config());
+    const a = {
+      account: 'acct',
+      window: '7d',
+      threshold: 95,
+      utilization: 0.96,
+      resetsAt: Date.parse('2026-12-14T09:00:00.000Z'),
+    };
+    const first = m.fireSubscriptionWindow(a);
+    expect(first?.severity).toBe('critical');
+    expect(first?.message).toBe(
+      'Subscription 7d window at 96% (threshold 95%); resets 2026-12-14T09:00:00.000Z',
+    );
+    // Same window: deduplicated. A new window (new reset) alerts again,
+    // even within the cooldown.
+    expect(m.fireSubscriptionWindow(a)).toBeNull();
+    expect(
+      m.fireSubscriptionWindow({ ...a, resetsAt: a.resetsAt + 604_800_000 }),
+    ).not.toBeNull();
+    expect(
+      m.fireSubscriptionWindow({
+        account: 'acct',
+        window: '5h',
+        threshold: 80,
+        utilization: 0.8,
+      })?.severity,
+    ).toBe('warning');
+    expect(m.getCounts().subscription).toBe(3);
   });
 
   it('deduplicates a repeat within the cooldown, then fires after it', () => {

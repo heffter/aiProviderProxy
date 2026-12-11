@@ -6,6 +6,13 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Subscription-window awareness: the gateway reads the
+  `anthropic-ratelimit-unified-*` headers of subscription responses (429s
+  included) and keeps the latest 5-hour and 7-day utilization per account.
+  `aipp quota status`, the dashboard and `GET /api/subscription-windows` show
+  them; crossing `subscriptionWindows.thresholds` (default 80 and 95%) prints a
+  warning and, with alerts on, raises a `subscription` alert once per window
+  and reset (Task 67).
 - `aipp connect claude|codex` and `aipp disconnect`: point Claude Code
   (`env.ANTHROPIC_BASE_URL`) or Codex (an `aipp` model provider) at the local
   gateway and restore the previous setting exactly. Connecting needs a

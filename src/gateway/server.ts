@@ -181,6 +181,7 @@ import {
   type EligibilityDecision,
 } from '../routing/eligibility.js';
 import { ratesFor } from '../ops/pricing/snapshot.js';
+import type { SubscriptionWindowTracker } from '../ops/subscription/windows.js';
 import {
   applyTransformHeader,
   nativeBody,
@@ -287,6 +288,11 @@ export interface GatewayDeps {
    * outcome; its daily percent also feeds the downgrade seam by default.
    */
   budget?: BudgetManager;
+  /**
+   * Subscription-window tracker (Task 67). Fed the unified rate-limit headers
+   * of every Messages response sent on a subscription credential.
+   */
+  subscriptionWindows?: SubscriptionWindowTracker;
   /**
    * Response cache. On a hit the cached body is returned and a local-only event
    * is emitted (excluded from Tokemetry export, since no provider tokens were
@@ -519,6 +525,17 @@ function cacheScopeFor(
     anthropicBeta: header(headers, 'anthropic-beta'),
     anthropicVersion: header(headers, 'anthropic-version'),
   };
+}
+
+/**
+ * The account a subscription response belongs to (Task 67): a one-way
+ * fingerprint of the client's credential, so readings from two accounts are
+ * kept apart without the credential ever being stored.
+ */
+function subscriptionAccount(headers: Record<string, string>): string {
+  const credential =
+    header(headers, 'authorization') ?? header(headers, 'x-api-key') ?? '';
+  return credentialFingerprint(`subscription:${credential}`).slice(0, 16);
 }
 
 /** A surface-shaped 401 for an inference request missing the gateway token. */
@@ -1850,6 +1867,13 @@ export class Gateway {
         : { pending: 0, exported: 0, dead: 0, healthy: true };
       return json(200, health);
     }
+    if (path === '/api/subscription-windows') {
+      return json(200, {
+        enabled: this.deps.config.subscriptionWindows.enabled,
+        thresholds: this.deps.config.subscriptionWindows.thresholds,
+        snapshots: this.deps.subscriptionWindows?.snapshots() ?? [],
+      });
+    }
     if (path === '/api/budget') {
       return json(200, this.deps.budget?.getStatus() ?? { enabled: false });
     }
@@ -2834,6 +2858,14 @@ export class Gateway {
       }
 
       const parsedResponse = adapter.parseResponse(transportResponse);
+      // Task 67: a refusal (429) carries the window readings too, and is the
+      // reading that matters most, so this runs before the status check.
+      if (hopAuth.credentialClass === 'subscription') {
+        this.deps.subscriptionWindows?.observe(
+          transportResponse.headers,
+          subscriptionAccount(request.headers),
+        );
+      }
 
       if (transportResponse.status < 200 || transportResponse.status >= 300) {
         const category = adapter.classifyError({

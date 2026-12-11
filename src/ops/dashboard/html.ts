@@ -28,12 +28,16 @@ export function dashboardHtml(): string {
 <body>
 <h1>aiproviderproxy &mdash; local dashboard</h1>
 <div class="grid" id="summary"></div>
+<h2>Subscription windows</h2>
+<div class="grid" id="windows"></div>
 <h2>Exporter health</h2>
 <div class="grid" id="exporter"></div>
 <h2>Recent requests</h2>
 <table id="runs"><thead><tr><th>time</th><th>provider</th><th>model</th><th>outcome</th><th>tokens</th><th>cost</th></tr></thead><tbody></tbody></table>
 <script>
 async function j(u){ const r = await fetch(u); if(!r.ok) throw new Error(u+': '+r.status); return r.json(); }
+// Window names come from upstream headers: escape them before display.
+function esc(v){ return String(v).replace(/[&<>"']/g,function(c){ return '&#'+c.charCodeAt(0)+';'; }); }
 function card(l,n){ return '<div class="card"><div class="n">'+n+'</div><div class="l">'+l+'</div></div>'; }
 async function refresh(){
   try {
@@ -44,6 +48,15 @@ async function refresh(){
       card('cost (USD)', s.totalCostUsd.toFixed(4)) +
       card('in tokens', s.totalInputTokens) +
       card('out tokens', s.totalOutputTokens);
+    const w = await j('/api/subscription-windows');
+    const warnAt = Math.min.apply(null, w.thresholds || [80]);
+    document.getElementById('windows').innerHTML = !w.enabled ? card('subscription windows', 'off') :
+      w.snapshots.length === 0 ? card('no reading yet', '&ndash;') :
+      w.snapshots.map(function(s){ return s.windows.map(function(x){
+        const p = Math.round(x.utilization*100);
+        const left = x.resetsAt ? Math.max(0, Math.round((x.resetsAt-Date.now())/3600000)) + 'h to reset' : 'reset unknown';
+        return '<div class="card"><div class="n '+(p>=warnAt?'bad':'ok')+'">'+p+'%</div><div class="l">'+esc(x.window)+' window, '+left+'</div></div>';
+      }).join(''); }).join('');
     const e = await j('/api/exporter');
     document.getElementById('exporter').innerHTML =
       card('queue depth', e.pending) +

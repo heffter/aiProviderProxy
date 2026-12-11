@@ -1,0 +1,258 @@
+/**
+ * Subscription-window tracker tests (Task 67). The header set is the one a
+ * live subscription response carried on 2026-12-11.
+ */
+
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  SubscriptionWindowTracker,
+  parseUnifiedHeaders,
+  readWindowSnapshots,
+  untilReset,
+  windowReportLines,
+  type WindowAlert,
+} from '../../src/ops/subscription/windows.js';
+
+/** Captured from a real Claude Code subscription response. */
+const LIVE = {
+  'anthropic-ratelimit-unified-5h-reset': '1797021600',
+  'anthropic-ratelimit-unified-5h-status': 'allowed',
+  'anthropic-ratelimit-unified-5h-utilization': '0.4',
+  'anthropic-ratelimit-unified-7d-pace': 'fast',
+  'anthropic-ratelimit-unified-7d-reset': '1797440400',
+  'anthropic-ratelimit-unified-7d-status': 'allowed',
+  'anthropic-ratelimit-unified-7d-utilization': '0.7',
+  'anthropic-ratelimit-unified-fallback-percentage': '0.5',
+  'anthropic-ratelimit-unified-overage-disabled-reason': 'org_level_disabled',
+  'anthropic-ratelimit-unified-overage-status': 'rejected',
+  'anthropic-ratelimit-unified-representative-claim': 'five_hour',
+  'anthropic-ratelimit-unified-reset': '1797021600',
+  'anthropic-ratelimit-unified-status': 'allowed',
+  'content-type': 'application/json',
+};
+
+function headers(u5: number, u7: number, reset5 = '1797021600') {
+  return {
+    ...LIVE,
+    'anthropic-ratelimit-unified-5h-utilization': String(u5),
+    'anthropic-ratelimit-unified-7d-utilization': String(u7),
+    'anthropic-ratelimit-unified-5h-reset': reset5,
+  };
+}
+
+describe('parseUnifiedHeaders', () => {
+  it('reads both windows and the overall state from a live header set', () => {
+    const s = parseUnifiedHeaders(LIVE, 'acct', 1000);
+    expect(s).toEqual({
+      account: 'acct',
+      observedAt: 1000,
+      status: 'allowed',
+      representativeClaim: 'five_hour',
+      overageStatus: 'rejected',
+      windows: [
+        {
+          window: '5h',
+          utilization: 0.4,
+          resetsAt: 1797021600000,
+          status: 'allowed',
+        },
+        {
+          window: '7d',
+          utilization: 0.7,
+          resetsAt: 1797440400000,
+          status: 'allowed',
+          pace: 'fast',
+        },
+      ],
+    });
+  });
+
+  it('matches header names case-insensitively and takes the first of a list', () => {
+    const s = parseUnifiedHeaders(
+      { 'Anthropic-RateLimit-Unified-5h-Utilization': ['0.25', '0.9'] },
+      'a',
+      0,
+    );
+    expect(s?.windows).toEqual([{ window: '5h', utilization: 0.25 }]);
+  });
+
+  it('returns undefined for a response without window utilization', () => {
+    expect(
+      parseUnifiedHeaders(
+        {
+          'anthropic-ratelimit-requests-limit': '50',
+          'anthropic-ratelimit-unified-overage-status': 'rejected',
+          'anthropic-ratelimit-unified-status': 'allowed',
+        },
+        'a',
+        0,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('skips a window whose utilization is not a number', () => {
+    const s = parseUnifiedHeaders(
+      {
+        'anthropic-ratelimit-unified-5h-utilization': 'n/a',
+        'anthropic-ratelimit-unified-7d-utilization': '0.5',
+        'anthropic-ratelimit-unified-7d-reset': 'soon',
+      },
+      'a',
+      0,
+    );
+    expect(s?.windows).toEqual([{ window: '7d', utilization: 0.5 }]);
+  });
+});
+
+describe('SubscriptionWindowTracker', () => {
+  let dir: string;
+  let file: string;
+  let now: number;
+  let alerts: WindowAlert[];
+  const make = () =>
+    new SubscriptionWindowTracker({
+      file,
+      thresholds: [80, 95],
+      now: () => now,
+      onThreshold: (a) => alerts.push(a),
+    });
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'aipp-windows-'));
+    file = join(dir, 'subscription-windows.json');
+    now = 1_797_000_000_000;
+    alerts = [];
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('alerts once per window and threshold, and again after a reset', () => {
+    const t = make();
+    t.observe(headers(0.5, 0.85), 'acct');
+    expect(alerts.map((a) => [a.window, a.threshold])).toEqual([['7d', 80]]);
+    t.observe(headers(0.5, 0.86), 'acct');
+    expect(alerts).toHaveLength(1);
+    t.observe(headers(0.5, 0.96), 'acct');
+    expect(alerts.map((a) => [a.window, a.threshold])).toEqual([
+      ['7d', 80],
+      ['7d', 95],
+    ]);
+    // The 5h window resets: a crossing in the new window is a new alert.
+    t.observe(headers(0.81, 0.96), 'acct');
+    t.observe(headers(0.82, 0.96, '1797039600'), 'acct');
+    expect(alerts.filter((a) => a.window === '5h')).toHaveLength(2);
+  });
+
+  it('raises only the highest threshold on a first reading past both', () => {
+    make().observe(headers(0.97, 0.1), 'acct');
+    expect(alerts.map((a) => a.threshold)).toEqual([95]);
+  });
+
+  it('keeps accounts apart', () => {
+    const t = make();
+    t.observe(headers(0.9, 0.1), 'one');
+    t.observe(headers(0.9, 0.1), 'two');
+    expect(alerts.map((a) => a.account)).toEqual(['one', 'two']);
+    expect(
+      t
+        .snapshots()
+        .map((s) => s.account)
+        .sort(),
+    ).toEqual(['one', 'two']);
+  });
+
+  it('persists readings and raised alerts across a restart', () => {
+    make().observe(headers(0.85, 0.1), 'acct');
+    expect(readWindowSnapshots(file)[0].windows[0]).toMatchObject({
+      window: '5h',
+      utilization: 0.85,
+    });
+    alerts = [];
+    const again = make();
+    expect(again.snapshots()).toHaveLength(1);
+    again.observe(headers(0.86, 0.1), 'acct');
+    expect(alerts).toEqual([]);
+  });
+
+  it('forgets a raised alert once its window has reset', () => {
+    const t = make();
+    t.observe(headers(0.85, 0.1), 'acct');
+    now = 1797021600000 + 1;
+    // Same reset value as before, but it now lies in the past.
+    t.observe(headers(0.85, 0.1), 'acct');
+    expect(alerts).toHaveLength(2);
+  });
+
+  it('does not rewrite unchanged readings on every response', () => {
+    const t = new SubscriptionWindowTracker({
+      file,
+      thresholds: [80],
+      now: () => now,
+      writeIntervalMs: 60_000,
+    });
+    t.observe(headers(0.1, 0.2), 'acct');
+    const first = readFileSync(file, 'utf8');
+    now += 1000;
+    t.observe(headers(0.1, 0.2), 'acct');
+    expect(readFileSync(file, 'utf8')).toBe(first);
+    now += 1000;
+    t.observe(headers(0.15, 0.2), 'acct');
+    expect(readFileSync(file, 'utf8')).not.toBe(first);
+  });
+
+  it('never throws, even when the file cannot be written', () => {
+    const t = new SubscriptionWindowTracker({
+      file: join(dir, 'missing', 'x.json'),
+      thresholds: [80],
+    });
+    expect(t.observe(headers(0.1, 0.2), 'acct')).toBeUndefined();
+    expect(existsSync(join(dir, 'missing'))).toBe(false);
+  });
+
+  it('ignores a response without readings', () => {
+    const t = make();
+    expect(t.observe({ 'content-type': 'x' }, 'acct')).toBeUndefined();
+    expect(t.snapshots()).toEqual([]);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it('reads a corrupt file as empty', () => {
+    writeFileSync(file, '{not json');
+    expect(readWindowSnapshots(file)).toEqual([]);
+    expect(make().snapshots()).toEqual([]);
+  });
+});
+
+describe('report lines', () => {
+  it('describes time to reset', () => {
+    expect(untilReset(undefined, 0)).toBe('reset unknown');
+    expect(untilReset(25 * 60_000, 0)).toBe('resets in 25m');
+    expect(untilReset(200 * 60_000, 0)).toBe('resets in 3h 20m');
+    expect(untilReset((2 * 1440 + 90) * 60_000, 0)).toBe('resets in 2d 1h');
+  });
+
+  it('marks windows at or past the lowest threshold', () => {
+    const s = parseUnifiedHeaders(headers(0.4, 0.82), 'abcdef0123456789', 0);
+    const lines = windowReportLines([s!], [80, 95], 1797000000000);
+    expect(lines[0]).toBe('Subscription windows:');
+    expect(lines[1]).toContain(
+      'account abcdef01  status allowed  binding five_hour',
+    );
+    expect(lines[2]).toBe('    5h    40%  resets in 6h 0m');
+    expect(lines[3]).toContain('82%');
+    expect(lines[3]).toContain('pace fast');
+    expect(lines[3]).toContain('<-- high');
+  });
+
+  it('says when nothing was read yet', () => {
+    expect(windowReportLines([], [80], 0)[0]).toContain('no reading yet');
+  });
+});

@@ -47,6 +47,11 @@ import {
 } from '../net/egress.js';
 import type { ProviderRegistry } from '../providers/registry.js';
 import type { Transport } from '../providers/types.js';
+import {
+  SubscriptionWindowTracker,
+  WINDOWS_FILE,
+} from '../ops/subscription/windows.js';
+import { dataFile } from '../ops/trackers/paths.js';
 import { EventSinkRegistry } from '../lifecycle/event-sinks.js';
 import {
   HistorySink,
@@ -277,7 +282,10 @@ export function createGatewayRuntime(
   // Built whenever alerts are on and something can raise one (Task 51:
   // budget alerts used to be computed and dropped).
   let alerts: AlertManager | undefined;
-  if (config.alerts.enabled && (anomalyOn || config.budget.enabled)) {
+  if (
+    config.alerts.enabled &&
+    (anomalyOn || config.budget.enabled || config.subscriptionWindows.enabled)
+  ) {
     alerts = new AlertManager(config.alerts, {
       dir: home,
       now,
@@ -291,6 +299,24 @@ export function createGatewayRuntime(
       },
     });
     closables.push(alerts);
+  }
+
+  // --- Subscription windows (Task 67, config-gated, on by default) ----------
+  // Readings come from responses the client receives anyway; nothing is sent.
+  let subscriptionWindows: SubscriptionWindowTracker | undefined;
+  if (config.subscriptionWindows.enabled) {
+    subscriptionWindows = new SubscriptionWindowTracker({
+      file: dataFile(WINDOWS_FILE, home),
+      thresholds: config.subscriptionWindows.thresholds,
+      now,
+      onThreshold: (a) => {
+        warn(
+          `subscription: ${a.window} window at ${Math.round(a.utilization * 100)}% ` +
+            `(threshold ${a.threshold}%)`,
+        );
+        alerts?.fireSubscriptionWindow(a);
+      },
+    });
   }
 
   // --- Budget: manager + gate + spend sink (config-gated) --------------------
@@ -391,6 +417,7 @@ export function createGatewayRuntime(
     sinks,
     outbox,
     budget,
+    subscriptionWindows,
     cache,
     mesh,
     pricing,

@@ -11,6 +11,10 @@ import { runCli, type CliIO } from '../../src/cli/cli.js';
 import { SqliteLedgerStore } from '../../src/ops/budget/ledger.js';
 import { dailyWindow, hourlyWindow } from '../../src/ops/budget/index.js';
 import { openDb } from '../../src/ops/sqlite.js';
+import {
+  SubscriptionWindowTracker,
+  WINDOWS_FILE,
+} from '../../src/ops/subscription/windows.js';
 
 function capture(): { io: CliIO; out: string[]; err: string[] } {
   const out: string[] = [];
@@ -118,6 +122,34 @@ describe('aipp budget', () => {
       expect(out.join('\n')).toContain('Spend admission is best-effort');
     }
     expect(existsSync(join(dir, 'budget.db'))).toBe(false);
+  });
+
+  it('shows the subscription windows in quota status (Task 67)', async () => {
+    const empty = capture();
+    expect(await runCli(['quota', 'status'], { io: empty.io })).toBe(0);
+    expect(empty.out.join('\n')).toContain(
+      'Subscription windows: no reading yet',
+    );
+
+    new SubscriptionWindowTracker({
+      file: join(dir, WINDOWS_FILE),
+      thresholds: [80, 95],
+    }).observe(
+      {
+        'anthropic-ratelimit-unified-7d-utilization': '0.91',
+        'anthropic-ratelimit-unified-7d-reset': String(
+          Math.floor(Date.now() / 1000) + 3 * 86_400,
+        ),
+        'anthropic-ratelimit-unified-status': 'allowed',
+      },
+      'abcdef0123456789',
+    );
+    const { io, out } = capture();
+    // Informational: a high window does not change the exit code.
+    expect(await runCli(['quota', 'status'], { io })).toBe(0);
+    const text = out.join('\n');
+    expect(text).toContain('account abcdef01  status allowed');
+    expect(text).toMatch(/7d {4}91% {2}resets in (2d 23h|3d 0h)\s+<-- high/);
   });
 
   it('refuses a release without a reason or with a bad amount', async () => {

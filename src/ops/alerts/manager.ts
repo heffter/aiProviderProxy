@@ -15,7 +15,7 @@ import { dataFile } from '../trackers/paths.js';
 import type { AnomalyDetail } from '../anomaly/detector.js';
 
 /** A kind of alert. */
-export type AlertType = 'threshold' | 'anomaly' | 'breach';
+export type AlertType = 'threshold' | 'anomaly' | 'breach' | 'subscription';
 
 /** Alert severity. */
 export type AlertSeverity = 'info' | 'warning' | 'critical';
@@ -152,6 +152,36 @@ export class AlertManager {
     );
   }
 
+  /**
+   * Fire a subscription-window alert (Task 67): a plan window crossed a
+   * threshold. The caller raises each window, threshold and reset once, so
+   * the dedup key includes the reset: a new window is a new alert.
+   */
+  fireSubscriptionWindow(a: {
+    account: string;
+    window: string;
+    threshold: number;
+    utilization: number;
+    resetsAt?: number;
+  }): Alert | null {
+    const key = `subscription:${a.account}:${a.window}:${a.threshold}:${a.resetsAt ?? 0}`;
+    if (!this.config.enabled || this.isDuplicate(key)) {
+      return null;
+    }
+    const severity: AlertSeverity =
+      a.threshold >= 95 ? 'critical' : a.threshold >= 80 ? 'warning' : 'info';
+    const reset =
+      a.resetsAt !== undefined
+        ? `; resets ${new Date(a.resetsAt).toISOString()}`
+        : '';
+    return this.createAlert(
+      'subscription',
+      `Subscription ${a.window} window at ${Math.round(a.utilization * 100)}% (threshold ${a.threshold}%)${reset}`,
+      severity,
+      { ...a },
+    );
+  }
+
   /** Fire a budget-breach alert (a limit was exceeded). */
   fireBreach(
     breachType: string,
@@ -202,6 +232,7 @@ export class AlertManager {
       threshold: 0,
       anomaly: 0,
       breach: 0,
+      subscription: 0,
     };
     const rows = this.db
       .prepare('SELECT type, COUNT(*) AS c FROM alerts GROUP BY type')

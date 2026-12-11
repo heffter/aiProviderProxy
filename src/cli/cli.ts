@@ -75,6 +75,11 @@ import {
 } from './operator.js';
 import { buildSavingsReport } from '../ops/savings/report.js';
 import {
+  WINDOWS_FILE,
+  readWindowSnapshots,
+  windowReportLines,
+} from '../ops/subscription/windows.js';
+import {
   ConnectError,
   claudeBaseUrl,
   claudeSettingsFile,
@@ -245,7 +250,7 @@ function helpText(): string {
     '  alerts recent|counts      Show recent alerts or counts by type',
     '  cache stats|clear         Show cache stats or clear the cache',
     '  budget status|release     Show spend and open reservations, or release one',
-    '  quota status              Show budget headroom and unresolved liability',
+    '  quota status              Budget headroom, liability, subscription windows',
     '  savings [--days n]        Naive routing savings, overall and per session',
     '  doctor                    Check versions, exposure, durability and credentials',
     '  mesh status|on|off        Toggle the local mesh learning store',
@@ -643,10 +648,23 @@ async function cmdQuota(
   try {
     const { config } = loadConfig(file);
     const { totals, open } = await readLedgerStatus();
-    return printReport(
+    const code = printReport(
       io,
       quotaReport({ budget: config.budget, totals, open }),
     );
+    // Task 67: the subscription plan's own windows, as last read from a
+    // subscription response. Informational: they do not change the exit code.
+    if (config.subscriptionWindows.enabled) {
+      io.out('');
+      for (const line of windowReportLines(
+        readWindowSnapshots(dataFile(WINDOWS_FILE)),
+        config.subscriptionWindows.thresholds,
+        Date.now(),
+      )) {
+        io.out(line);
+      }
+    }
+    return code;
   } catch (err) {
     io.err(`error: ${redactError(err)}`);
     return 1;
