@@ -2569,8 +2569,10 @@ export class Gateway {
       if (!isDispatchable(eligibility)) {
         exclusions.push(eligibility.reason);
         // A skipped account moves on to the provider's next account first,
-        // as an auth failure would.
-        if (hop.accountLabel !== undefined) {
+        // as an auth failure would. Not a pinned subscription request: on any
+        // other account its token is stripped and the operator's key would
+        // serve it (D-012; Task 59).
+        if (hop.accountLabel !== undefined && !pinned) {
           this.queueNextAccount(queue, hop, accountCursor, admissible);
         }
         if (queue.length > 0) {

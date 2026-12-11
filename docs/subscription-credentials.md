@@ -52,8 +52,11 @@ default when unset for this personal deployment:
 
 - The route is pinned to the requested Anthropic model.
 - There is no complexity, cascade or cross-provider routing, no policy
-  override, no budget downgrade, no fallback and no retry. A failure is
-  returned to the client as is.
+  override, no budget downgrade, no fallback, no retry and no account
+  rotation. A failure is returned to the client as is. If an eligibility
+  record disallows the request's account for subscription traffic, the
+  request is refused (403) rather than moved to another account, where the
+  operator's key would serve it (Task 59).
 - If the requested model is not an Anthropic model, the token is not used and
   the request is routed normally with configured keys.
 - The tool policy (`tools`) still applies.

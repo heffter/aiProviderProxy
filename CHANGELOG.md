@@ -203,6 +203,9 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Security
 
+- A subscription-pinned request whose account is not eligible is refused
+  instead of being rotated to another account, where the operator's
+  configured key would have served it (Task 59, review L3).
 - The continuation guard compares the credential class (client key,
   configured key, subscription) of the turn that issued bound state, so a
   retry on the operator's key no longer replays reasoning encrypted for the

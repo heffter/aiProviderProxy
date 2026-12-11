@@ -343,3 +343,45 @@ describe('routing-log v2 sink', () => {
     }
   });
 });
+
+describe('a subscription-pinned request is never rotated (Task 59)', () => {
+  // Review L3: when the pinned account was ineligible, the eligibility skip
+  // rotated to the next account, where the client's subscription token is
+  // stripped and the operator's configured key serves it (against D-012).
+  it('refuses instead of rotating to another account', async () => {
+    let calls = 0;
+    const config = defaultConfig();
+    config.routing.eligibility = [
+      {
+        provider: 'anthropic',
+        account: 'acct-a',
+        credential: 'subscription',
+        status: 'disallowed',
+      },
+    ];
+    const { gateway } = harness(
+      async (): Promise<TransportResponse> => {
+        calls += 1;
+        return {
+          status: 200,
+          headers: { 'request-id': 'r' },
+          body: anthropicOk,
+        };
+      },
+      {
+        config,
+        accountsFor: (p) => (p === 'anthropic' ? ['acct-a', 'acct-b'] : []),
+      },
+    );
+    const req = messages('claude-sonnet-4-5');
+    const res = await gateway.handle({
+      ...req,
+      headers: {
+        ...req.headers,
+        authorization: 'Bearer sk-ant-oat01-subscription',
+      },
+    });
+    expect(res.status).toBe(403);
+    expect(calls).toBe(0);
+  });
+});
