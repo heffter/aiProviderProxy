@@ -224,3 +224,23 @@ price is ever guessed; aipp has no built-in price table anywhere.
 Token counts here use the typical 4 characters per token, because this is an
 expected cost. Admission and cut-off stream estimates use
 `budget.admission.charsPerToken` (default 3), which leans high on purpose.
+
+### Built-in downgrade map (Task 62)
+
+When `routing.downgrade.mapping` is empty, the threshold downgrade uses the
+built-in map. It only pairs models that accept the same request parameters,
+so a request that is valid for the original model stays valid for the
+cheaper one:
+
+| Requested           | Downgraded to       |
+| ------------------- | ------------------- |
+| `claude-fable-5-2`  | `claude-opus-5-5`   |
+| `claude-opus-5-5`   | `claude-sonnet-5-5` |
+| `claude-opus-5`     | `claude-sonnet-5`   |
+| `claude-opus-4-6`   | `claude-sonnet-4-6` |
+| `claude-sonnet-4-6` | `claude-haiku-4-5`  |
+
+A model with no entry is never downgraded. Opus 4.7 and 4.8 have none
+because Sonnet 4.6 rejects effort `xhigh`, and Sonnet 5.5 has none because
+Haiku 5.5 does not accept its `between_tools` thinking mode. Add your own
+entries in `routing.downgrade.mapping` if your clients avoid those.

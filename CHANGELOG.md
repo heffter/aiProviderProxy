@@ -6,6 +6,12 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Current Claude models (Fable 5.2, 5.1 and 5, Opus 5.5, 5, 4.8 and 4.7,
+  Sonnet 5.5 and 5, Haiku 5.5) in the OpenRouter cross-provider map, and
+  built-in downgrade entries for the pairs that accept the same request
+  parameters (Task 62). The
+  friendly aliases `opus`, `sonnet` and `haiku` still point at the 4.x
+  models.
 - Ledger retention: `budget.retentionDays` (default 90). Older spend is
   rolled up per hour, closed reservations are deleted and stale uncertain
   ones written off with an audit row (Task 57).
@@ -76,6 +82,11 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- OpenRouter routes to Claude models used hyphenated ids
+  (`anthropic/claude-sonnet-4-6`) that OpenRouter does not list, so every such
+  fallback failed. They now use OpenRouter's dotted ids
+  (`anthropic/claude-sonnet-4.6`), checked against its public model list
+  (Task 62).
 - `aipp policy explain` now matches the live route: a subscription token
   pins the Messages route, and a budget downgrade is applied to the primary
   and shown (Task 58, review L4). Planning and the downgrade decision are

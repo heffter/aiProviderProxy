@@ -99,11 +99,11 @@ export function buildSmartAliases(env: NodeJS.ProcessEnv = process.env): {
       aliases: {
         'rp:best': {
           provider: 'openrouter',
-          model: 'anthropic/claude-sonnet-4-6',
+          model: 'anthropic/claude-sonnet-4.6',
         },
         'rp:fast': {
           provider: 'openrouter',
-          model: 'anthropic/claude-haiku-4-5',
+          model: 'anthropic/claude-haiku-4.5',
         },
         'rp:cheap': {
           provider: 'openrouter',
@@ -111,7 +111,7 @@ export function buildSmartAliases(env: NodeJS.ProcessEnv = process.env): {
         },
         'rp:balanced': {
           provider: 'openrouter',
-          model: 'anthropic/claude-haiku-4-5',
+          model: 'anthropic/claude-haiku-4.5',
         },
       },
     };

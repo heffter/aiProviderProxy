@@ -235,8 +235,8 @@ describe('cross-provider fallback candidates', () => {
     expect(d!.fallbacks).toEqual([
       {
         provider: 'openrouter',
-        model: 'anthropic/claude-sonnet-4-6',
-        routedModel: 'anthropic/claude-sonnet-4-6',
+        model: 'anthropic/claude-sonnet-4.6',
+        routedModel: 'anthropic/claude-sonnet-4.6',
       },
     ]);
   });

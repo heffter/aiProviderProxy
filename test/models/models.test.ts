@@ -261,3 +261,49 @@ describe('current OpenAI models (Task 61.2)', () => {
     }
   });
 });
+
+describe('OpenRouter ids and current Claude models (Task 62)', () => {
+  // OpenRouter writes Claude versions with dots (anthropic/claude-sonnet-4.6);
+  // its public /api/v1/models listed no hyphenated form on 2026-12-11.
+  const openrouterIds = (): string[] => {
+    const ids: string[] = [];
+    const mapping = BUILT_IN_MODEL_MAPPING as Record<
+      string,
+      Record<string, Record<string, string>>
+    >;
+    for (const [from, targets] of Object.entries(mapping)) {
+      for (const [to, pairs] of Object.entries(targets)) {
+        for (const [src, dst] of Object.entries(pairs)) {
+          if (to === 'openrouter') ids.push(dst);
+          if (from === 'openrouter') ids.push(src);
+        }
+      }
+    }
+    const smart = buildSmartAliases({ OPENROUTER_API_KEY: 'k' });
+    for (const a of Object.values(smart.aliases)) ids.push(a.model);
+    return ids;
+  };
+
+  it('names Claude models the way OpenRouter does', () => {
+    const claude = openrouterIds().filter((id) => id.startsWith('anthropic/'));
+    expect(claude.length).toBeGreaterThan(0);
+    for (const id of claude) {
+      expect(id).toMatch(/^anthropic\/claude-[a-z]+-\d+(\.\d+)?$/);
+    }
+  });
+
+  it('maps the current Claude models for fallback and downgrade', () => {
+    const toOpenRouter = BUILT_IN_MODEL_MAPPING.anthropic?.openrouter ?? {};
+    expect(toOpenRouter['claude-opus-5-5']).toBe('anthropic/claude-opus-5.5');
+    expect(toOpenRouter['claude-sonnet-5-5']).toBe(
+      'anthropic/claude-sonnet-5.5',
+    );
+    expect(toOpenRouter['claude-haiku-5-5']).toBe('anthropic/claude-haiku-5.5');
+    expect(DEFAULT_DOWNGRADE_MAPPING['claude-opus-5-5']).toBe(
+      'claude-sonnet-5-5',
+    );
+    // Pairs whose request surface differs are left out on purpose.
+    expect(DEFAULT_DOWNGRADE_MAPPING['claude-sonnet-5-5']).toBeUndefined();
+    expect(DEFAULT_DOWNGRADE_MAPPING['claude-opus-4-8']).toBeUndefined();
+  });
+});

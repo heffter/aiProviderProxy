@@ -26,10 +26,22 @@ export type ModelFamilyMapping = Record<
  */
 export const BUILT_IN_MODEL_MAPPING: ModelFamilyMapping = {
   anthropic: {
+    // OpenRouter writes the version with a dot (anthropic/claude-sonnet-4.6);
+    // ids checked against its public /api/v1/models on 2026-12-11 (Task 62).
     openrouter: {
-      'claude-opus-4-6': 'anthropic/claude-opus-4-6',
-      'claude-sonnet-4-6': 'anthropic/claude-sonnet-4-6',
-      'claude-haiku-4-5': 'anthropic/claude-haiku-4-5',
+      'claude-fable-5-2': 'anthropic/claude-fable-5.2',
+      'claude-fable-5-1': 'anthropic/claude-fable-5.1',
+      'claude-fable-5': 'anthropic/claude-fable-5',
+      'claude-opus-5-5': 'anthropic/claude-opus-5.5',
+      'claude-opus-5': 'anthropic/claude-opus-5',
+      'claude-opus-4-8': 'anthropic/claude-opus-4.8',
+      'claude-opus-4-7': 'anthropic/claude-opus-4.7',
+      'claude-opus-4-6': 'anthropic/claude-opus-4.6',
+      'claude-sonnet-5-5': 'anthropic/claude-sonnet-5.5',
+      'claude-sonnet-5': 'anthropic/claude-sonnet-5',
+      'claude-sonnet-4-6': 'anthropic/claude-sonnet-4.6',
+      'claude-haiku-5-5': 'anthropic/claude-haiku-5.5',
+      'claude-haiku-4-5': 'anthropic/claude-haiku-4.5',
     },
     google: {
       // gemini-2.0-flash(-lite) were shut down on 2026-06-01 (Task 60.4).
@@ -52,9 +64,19 @@ export const BUILT_IN_MODEL_MAPPING: ModelFamilyMapping = {
   },
   openrouter: {
     anthropic: {
-      'anthropic/claude-opus-4-6': 'claude-opus-4-6',
-      'anthropic/claude-sonnet-4-6': 'claude-sonnet-4-6',
-      'anthropic/claude-haiku-4-5': 'claude-haiku-4-5',
+      'anthropic/claude-fable-5.2': 'claude-fable-5-2',
+      'anthropic/claude-fable-5.1': 'claude-fable-5-1',
+      'anthropic/claude-fable-5': 'claude-fable-5',
+      'anthropic/claude-opus-5.5': 'claude-opus-5-5',
+      'anthropic/claude-opus-5': 'claude-opus-5',
+      'anthropic/claude-opus-4.8': 'claude-opus-4-8',
+      'anthropic/claude-opus-4.7': 'claude-opus-4-7',
+      'anthropic/claude-opus-4.6': 'claude-opus-4-6',
+      'anthropic/claude-sonnet-5.5': 'claude-sonnet-5-5',
+      'anthropic/claude-sonnet-5': 'claude-sonnet-5',
+      'anthropic/claude-sonnet-4.6': 'claude-sonnet-4-6',
+      'anthropic/claude-haiku-5.5': 'claude-haiku-5-5',
+      'anthropic/claude-haiku-4.5': 'claude-haiku-4-5',
       'openai/gpt-4o': 'claude-sonnet-4-6',
     },
   },

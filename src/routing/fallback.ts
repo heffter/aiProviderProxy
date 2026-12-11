@@ -51,6 +51,13 @@ export const DEFAULT_DOWNGRADE_MAPPING: Record<string, string> = {
   // to claude-3-5-haiku-20241022, retired 2026-02-19.
   'claude-opus-4-6': 'claude-sonnet-4-6',
   'claude-sonnet-4-6': 'claude-haiku-4-5',
+  // Current models (Task 62): only pairs whose request surface matches, so a
+  // request valid for the original stays valid for the cheaper model. Not
+  // Opus 4.7/4.8 -> Sonnet 4.6 (Sonnet 4.6 rejects effort xhigh) and not
+  // Sonnet 5.5 -> Haiku 5.5 (Haiku 5.5 has no between_tools thinking).
+  'claude-fable-5-2': 'claude-opus-5-5',
+  'claude-opus-5-5': 'claude-sonnet-5-5',
+  'claude-opus-5': 'claude-sonnet-5',
   // OpenAI
   'gpt-4o': 'gpt-4o-mini',
   // Google
