@@ -999,7 +999,11 @@ export class Gateway {
    * turn in a pinning mode also takes the pin: the model routing chose for
    * it, not a reliability fallback that happened to serve it.
    */
-  private recordServed(session: RequestSession, hop: RoutingHop): void {
+  private recordServed(
+    session: RequestSession,
+    hop: RoutingHop,
+    credential?: CredentialClass,
+  ): void {
     if (!session.key) {
       return;
     }
@@ -1013,6 +1017,7 @@ export class Gateway {
     const lastServed = {
       provider: hop.provider,
       ...(hop.accountLabel ? { account: hop.accountLabel } : {}),
+      ...(credential ? { credential } : {}),
     };
     this.sessions.set(session.key, {
       ...(pin ? { pin } : {}),
@@ -1107,13 +1112,19 @@ export class Gateway {
     guard: ContinuationGuard,
     hop: RoutingHop,
     native: boolean,
+    credential?: CredentialClass,
   ): ContinuationDecision {
     if (guard.kinds.length === 0) {
       return { action: 'allow', transforms: [], strip: [] };
     }
     return checkContinuation(
       guard.kinds,
-      { provider: hop.provider, account: hop.accountLabel, native },
+      {
+        provider: hop.provider,
+        account: hop.accountLabel,
+        native,
+        ...(credential ? { credential } : {}),
+      },
       guard.origin,
       guard.policy,
       guard.issuers,
@@ -1141,10 +1152,17 @@ export class Gateway {
     hops: RoutingHop[],
     native: (provider: string) => boolean,
     exclusions: string[],
+    credentialOf?: (hop: RoutingHop, primary: boolean) => CredentialClass,
   ): RoutingHop[] {
     const kept: RoutingHop[] = [];
-    for (const hop of hops) {
-      const decision = this.continuationCheck(guard, hop, native(hop.provider));
+    for (const [i, hop] of hops.entries()) {
+      // Only the first hop dispatched may carry the client's key (Task 33).
+      const decision = this.continuationCheck(
+        guard,
+        hop,
+        native(hop.provider),
+        credentialOf?.(hop, i === 0),
+      );
       if (decision.action === 'reject') {
         exclusions.push(decision.reason);
       } else {
@@ -1514,7 +1532,12 @@ export class Gateway {
         hop.accountLabel,
         auth.credentialClass,
       );
-      const continuation = this.continuationCheck(guard, hop, isNative);
+      const continuation = this.continuationCheck(
+        guard,
+        hop,
+        isNative,
+        auth.credentialClass,
+      );
       let upstream = 'unknown';
       // A native hop's own rewrites (model alias, Bedrock store:false) are
       // found the way the request path finds them: serialize and compare.
@@ -2007,16 +2030,21 @@ export class Gateway {
     ) {
       // Same-model retry: sleep the backoff, then re-queue this hop. Runs before
       // any client output, so it is always safe (post-stream retry is forbidden).
-      await this.sleep(
-        backoffDelayMs(retryCount, policy, this.deps.random ?? Math.random),
-      );
-      queue.unshift({
+      const retry: RoutingHop = {
         ...hop,
         retryCount: retryCount + 1,
         fallbackFrom: hop.model,
         fallbackTrigger: 'reliability',
-      });
-      return true;
+      };
+      // A retry is sent with the configured key, never the client's, so it
+      // must still be able to carry the request's bound state (Task 56).
+      if (!admissible || admissible(retry)) {
+        await this.sleep(
+          backoffDelayMs(retryCount, policy, this.deps.random ?? Math.random),
+        );
+        queue.unshift(retry);
+        return true;
+      }
     }
     return this.nextFallbackHop(
       category,
@@ -2263,8 +2291,22 @@ export class Gateway {
       parsed.request.raw,
       session.origin,
     );
+    // The credential class a hop would be sent with (Task 56): retries,
+    // rotations and fallbacks are never the primary.
+    const credentialOf = (h: RoutingHop, primary: boolean): CredentialClass =>
+      this.hopHeaders(request.headers, credentialKind, {
+        provider: h.provider,
+        native: h.provider === 'anthropic',
+        primary,
+        requestedProvider: this.requestedProvider(route),
+      }).credentialClass;
     const admissible = (h: RoutingHop): boolean => {
-      const d = this.continuationCheck(guard, h, h.provider === 'anthropic');
+      const d = this.continuationCheck(
+        guard,
+        h,
+        h.provider === 'anthropic',
+        credentialOf(h, false),
+      );
       if (d.action === 'reject') {
         exclusions.push(d.reason);
       }
@@ -2283,6 +2325,7 @@ export class Gateway {
       ],
       (provider) => provider === 'anthropic',
       exclusions,
+      credentialOf,
     );
     if (queue.length === 0) {
       const attempt = ctx.startAttempt({
@@ -2780,7 +2823,7 @@ export class Gateway {
 
       // Success: this hop wins the request.
       attempt.complete('success', transportResponse.status);
-      this.recordServed(session, hop);
+      this.recordServed(session, hop, hopAuth.credentialClass);
       ctx.complete('success');
       this.cooldown.recordSuccess(hop.provider);
       // A streamed response has no body here; its content is reconstructed from
@@ -3177,8 +3220,20 @@ export class Gateway {
       session.origin,
       route.primary.provider,
     );
+    const credentialOf = (h: RoutingHop, primary: boolean): CredentialClass =>
+      this.hopHeaders(request.headers, credentialKind, {
+        provider: h.provider,
+        native: nativeFor(h.provider),
+        primary,
+        requestedProvider: this.requestedProvider(route),
+      }).credentialClass;
     const admissible = (h: RoutingHop): boolean => {
-      const d = this.continuationCheck(guard, h, nativeFor(h.provider));
+      const d = this.continuationCheck(
+        guard,
+        h,
+        nativeFor(h.provider),
+        credentialOf(h, false),
+      );
       if (d.action === 'reject') {
         exclusions.push(d.reason);
       }
@@ -3195,6 +3250,7 @@ export class Gateway {
       ],
       nativeFor,
       exclusions,
+      credentialOf,
     ).filter((h, i) => {
       if (i === 0) {
         return true;
@@ -3602,7 +3658,7 @@ export class Gateway {
       attempt.complete('success', transportResponse.status);
       ctx.complete('success');
       this.cooldown.recordSuccess(resolved.provider);
-      this.recordServed(session, resolved);
+      this.recordServed(session, resolved, hopAuth.credentialClass);
       // A streamed response has no body here; its content is reconstructed from
       // the deltas and recorded when the stream ends (Task 21).
       const captureResponse = (response: unknown): void => {
@@ -4211,7 +4267,7 @@ export class Gateway {
       attempt.complete('success', transportResponse.status);
       ctx.complete('success');
       this.cooldown.recordSuccess(resolved.provider);
-      this.recordServed(session, resolved);
+      this.recordServed(session, resolved, hopAuth.credentialClass);
       // A streamed response has no body here; its content is reconstructed from
       // the deltas and recorded when the stream ends (Task 21).
       const captureResponse = (response: unknown): void => {

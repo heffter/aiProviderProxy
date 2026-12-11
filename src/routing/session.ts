@@ -39,6 +39,8 @@ export interface SessionPin {
 export interface ServedBy {
   provider: string;
   account?: string;
+  /** The credential class that served the turn (Task 56). */
+  credential?: string;
 }
 
 /** Everything the gateway remembers about one session. */

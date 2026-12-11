@@ -274,3 +274,39 @@ describe('continuationMessage', () => {
     expect(m).toContain('routing.continuation.onBoundState');
   });
 });
+
+describe('credential class (Task 56)', () => {
+  const origin = { provider: 'openai', credential: 'client' };
+  const target = (credential?: string) => ({
+    provider: 'openai',
+    native: true,
+    ...(credential ? { credential } : {}),
+  });
+
+  it('rejects state issued under another credential class', () => {
+    const d = checkContinuation(
+      ['encrypted_reasoning'],
+      target('configured'),
+      origin,
+      'reject',
+    );
+    expect(d).toMatchObject({ action: 'reject' });
+    expect(d.action === 'reject' && d.reason).toContain('client key');
+  });
+
+  it('allows the same class, or an unknown one', () => {
+    for (const t of [target('client'), target()]) {
+      expect(
+        checkContinuation(['encrypted_reasoning'], t, origin, 'reject').action,
+      ).toBe('allow');
+    }
+    expect(
+      checkContinuation(
+        ['encrypted_reasoning'],
+        target('configured'),
+        { provider: 'openai' },
+        'reject',
+      ).action,
+    ).toBe('allow');
+  });
+});

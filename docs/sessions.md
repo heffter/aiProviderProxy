@@ -92,6 +92,13 @@ compatible only when both of these hold:
 - It speaks the client's protocol natively, on the issuing provider.
 - It uses the account that served the session's last turn, when that account
   is known.
+- It uses the same kind of credential that served that turn: the client's
+  own key, the operator's configured key, or a subscription (Task 56). A
+  client's own OpenAI key belongs to another organization than the
+  operator's, and reasoning encrypted for one cannot be read by the other.
+  Only the first hop can carry the client's key, so a same-model retry after
+  a connection failure is not made when it would move such state onto the
+  configured key; the client gets the connection error instead.
 
 When the session's origin is unknown (no session id, or after a restart), any
 account of the issuing provider is accepted. For encrypted reasoning with an

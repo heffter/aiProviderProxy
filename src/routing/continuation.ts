@@ -34,6 +34,12 @@ export interface ContinuationOrigin {
   provider: string;
   /** The account label; undefined means the provider's only/default key. */
   account?: string;
+  /**
+   * The credential class that served it (client, configured, subscription;
+   * Task 56): a client's own key belongs to another organization than the
+   * operator's key. Undefined when not known.
+   */
+  credential?: string;
 }
 
 /** The hop the gateway is about to dispatch. */
@@ -42,6 +48,8 @@ export interface ContinuationTarget {
   account?: string;
   /** True when the hop speaks the client's protocol (body sent as-is). */
   native: boolean;
+  /** The credential class the hop is sent with (Task 56). */
+  credential?: string;
 }
 
 /** The guard's verdict for one hop. */
@@ -188,15 +196,23 @@ export function checkContinuation(
       target.native &&
       target.provider === issuer &&
       (origin === undefined ||
-        accountOf(origin.account) === accountOf(target.account));
+        (accountOf(origin.account) === accountOf(target.account) &&
+          (origin.credential === undefined ||
+            target.credential === undefined ||
+            origin.credential === target.credential)));
     if (compatible) {
       continue;
     }
     if (policy === 'reject') {
       const from = origin
-        ? `${origin.provider}${origin.account ? `/${origin.account}` : ''}`
+        ? `${origin.provider}${origin.account ? `/${origin.account}` : ''}` +
+          (origin.credential ? ` (${origin.credential} key)` : '')
         : issuer;
-      const to = `${target.provider}${target.account ? `/${target.account}` : ''}`;
+      const to =
+        `${target.provider}${target.account ? `/${target.account}` : ''}` +
+        (origin?.credential && target.credential
+          ? ` (${target.credential} key)`
+          : '');
       return {
         action: 'reject',
         reason:

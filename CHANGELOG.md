@@ -192,6 +192,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Security
 
+- The continuation guard compares the credential class (client key,
+  configured key, subscription) of the turn that issued bound state, so a
+  retry on the operator's key no longer replays reasoning encrypted for the
+  client's own organization (Task 56, review L1).
 - Encrypted reasoning with an unknown origin (no session id, or after a
   restart) is stripped and declared when Bedrock is usable besides OpenAI,
   instead of being forwarded to whichever provider the request was routed

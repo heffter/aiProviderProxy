@@ -549,3 +549,51 @@ describe('encrypted reasoning with an unknown origin (Task 61.1)', () => {
     expect(sent[0].body).toContain('gAAAA-secret');
   });
 });
+
+describe('encrypted reasoning stays with the key that issued it (Task 56)', () => {
+  // Review L1: a same-model retry after a connection failure runs on the
+  // operator's configured key, while the turn that issued the reasoning ran
+  // on the client's own key (another OpenAI organization). The guard
+  // compared provider and account only.
+  const reasoningInput = [
+    { type: 'reasoning', encrypted_content: 'gAAAA-client-org', summary: [] },
+    { type: 'message', role: 'user', content: 'next' },
+  ];
+  const clientTurn = (input: unknown): GatewayRequest => {
+    const r = responses({ model: 'gpt-5-nano', input });
+    return {
+      ...r,
+      headers: {
+        ...r.headers,
+        session_id: 'codex-own-key',
+        authorization: 'Bearer sk-proj-client-own-key',
+      },
+    };
+  };
+  const resetOnSecond = (_req: TransportRequest, n: number) => {
+    if (n === 2) {
+      throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+    }
+    return ok();
+  };
+
+  it('does not retry it on the operator key', async () => {
+    const { gateway, sent } = harness(resetOnSecond);
+    expect((await gateway.handle(clientTurn('hi'))).status).toBe(200);
+    const res = await gateway.handle(clientTurn(reasoningInput));
+    expect(res.status).toBeGreaterThanOrEqual(500);
+    // Turn 1, then turn 2 once: no retry carrying the client's reasoning.
+    expect(sent).toHaveLength(2);
+    for (const s of sent) {
+      expect(s.headers.authorization).toContain('sk-proj-client-own-key');
+    }
+  });
+
+  it('still retries a request without bound state', async () => {
+    const { gateway, sent } = harness(resetOnSecond);
+    await gateway.handle(clientTurn('hi'));
+    const res = await gateway.handle(clientTurn('plain'));
+    expect(res.status).toBe(200);
+    expect(sent).toHaveLength(3);
+  });
+});
