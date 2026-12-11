@@ -10,6 +10,7 @@ import {
   classifyComplexity,
   messageText,
   normalizeMessages,
+  requestMessages,
   type ClassifierMessage,
 } from '../../src/routing/complexity.js';
 
@@ -151,5 +152,78 @@ describe('messageText / normalizeMessages', () => {
       { role: 'user', text: 'hi' },
       { role: 'assistant', text: 'yo' },
     ]);
+  });
+});
+
+describe('agent tool loops (Task 65)', () => {
+  const task =
+    'Refactor the payment microservice architecture and migrate its schema';
+
+  it('scores the last user message with text, not a tool-result turn', () => {
+    // Anthropic sends tool results in a user message with no text part.
+    const toolTurn = normalizeMessages([
+      { role: 'user', content: task },
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 't1', name: 'read', input: {} }],
+      },
+      {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }],
+      },
+    ]);
+    const first = classifyComplexity([user(task)]);
+    const loop = classifyComplexity(toolTurn);
+    expect(first.complexity).toBe('complex');
+    expect(loop.complexity).toBe(first.complexity);
+    expect(loop.lastUserTokens).toBe(first.lastUserTokens);
+  });
+
+  it('still scores a fresh short instruction after a tool loop', () => {
+    const turns = normalizeMessages([
+      { role: 'user', content: task },
+      {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }],
+      },
+      { role: 'assistant', content: 'done' },
+      { role: 'user', content: 'thanks' },
+    ]);
+    expect(classifyComplexity(turns).lastUserTokens).toBe(
+      classifyComplexity([user('thanks')]).lastUserTokens,
+    );
+  });
+});
+
+describe('Responses surface text (Task 65)', () => {
+  it('extracts input_text and output_text parts', () => {
+    expect(
+      messageText([
+        { type: 'input_text', text: 'a' },
+        { type: 'input_image', image_url: 'x' },
+        { type: 'output_text', text: 'b' },
+      ]),
+    ).toBe('a b');
+  });
+
+  it('reads messages, Responses input items and a string input', () => {
+    expect(
+      requestMessages({ messages: [{ role: 'user', content: 'hi' }] }),
+    ).toEqual([{ role: 'user', text: 'hi' }]);
+    expect(
+      requestMessages({
+        input: [
+          { role: 'user', content: [{ type: 'input_text', text: 'fix it' }] },
+          { type: 'function_call_output', call_id: 'c', output: 'ok' },
+        ],
+      }),
+    ).toEqual([
+      { role: 'user', text: 'fix it' },
+      { role: '', text: '' },
+    ]);
+    expect(requestMessages({ input: 'fix it' })).toEqual([
+      { role: 'user', text: 'fix it' },
+    ]);
+    expect(requestMessages(undefined)).toEqual([]);
   });
 });

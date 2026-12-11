@@ -70,8 +70,12 @@ import {
   explainBudgetState,
   explainReport,
   quotaReport,
+  savingsReport,
   type Report,
 } from './operator.js';
+import { buildSavingsReport } from '../ops/savings/report.js';
+import { readHistory } from '../ops/dashboard/data.js';
+import { resolveModel } from '../models/index.js';
 
 /** Commands available on the new CLI surface. */
 export const COMMANDS = [
@@ -210,6 +214,7 @@ function helpText(): string {
     '  cache stats|clear         Show cache stats or clear the cache',
     '  budget status|release     Show spend and open reservations, or release one',
     '  quota status              Show budget headroom and unresolved liability',
+    '  savings [--days n]        Naive routing savings, overall and per session',
     '  doctor                    Check versions, exposure, durability and credentials',
     '  mesh status|on|off        Toggle the local mesh learning store',
     '  service template          Print a run-at-boot service definition',
@@ -613,6 +618,74 @@ async function cmdQuota(
   }
 }
 
+const SAVINGS_USAGE = 'usage: aipp savings [--days <n>] [--top <n>] [--json]';
+
+/** A positive integer flag value, or undefined when invalid. */
+function positiveInt(value: string | undefined): number | undefined {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+}
+
+/**
+ * `aipp savings` (Task 65): price the history log's requests at the served
+ * and at the requested model and report the naive routing saving, overall
+ * and per session. Reads local files only; no egress.
+ */
+function cmdSavings(args: string[], io: CliIO, file: string): number {
+  let days = 30;
+  let top = 10;
+  let json = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const value = a === '--days' || a === '--top' ? positiveInt(args[++i]) : 0;
+    if (a === '--json') {
+      json = true;
+    } else if (a === '--days' && value) {
+      days = value;
+    } else if (a === '--top' && value) {
+      top = value;
+    } else {
+      io.err(SAVINGS_USAGE);
+      return 2;
+    }
+  }
+  try {
+    const { config } = loadConfig(file);
+    const pricing = new PriceSnapshotStore({
+      path: dataFile('pricing-snapshot.json'),
+    });
+    pricing.load();
+    const snapshot = pricing.current();
+    const report = buildSavingsReport(
+      readHistory(dataFile(DATA_FILES.history), Number.POSITIVE_INFINITY),
+      snapshot,
+      {
+        since: new Date(Date.now() - days * 86_400_000),
+        resolveRequested: (model) =>
+          resolveModel(model, { overrides: config.models.overrides }) ??
+          undefined,
+      },
+    );
+    if (json) {
+      io.out(
+        JSON.stringify({
+          days,
+          pricesAvailable: snapshot !== undefined,
+          ...report,
+        }),
+      );
+      return 0;
+    }
+    return printReport(
+      io,
+      savingsReport(report, { days, top, priced: snapshot !== undefined }),
+    );
+  } catch (err) {
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  }
+}
+
 const EXPLAIN_USAGE =
   'usage: aipp policy explain <model> [--surface messages|responses|chat] ' +
   '[--prompt <text>] [--body <file.json>] [--header <name>=<value>]...';
@@ -937,6 +1010,8 @@ export async function runCli(
         : cmdPolicy(args, io);
     case 'quota':
       return cmdQuota(args, io, file);
+    case 'savings':
+      return cmdSavings(args, io, file);
     case 'doctor':
       return cmdDoctor(io, file);
     case 'alerts':

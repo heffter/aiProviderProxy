@@ -1,0 +1,174 @@
+/**
+ * Routing savings report (Task 65): served tokens priced at the served and
+ * at the requested model's rates, with subscription and unpriced requests
+ * kept out of the money totals.
+ */
+
+import { describe, it, expect } from 'vitest';
+import {
+  buildSavingsReport,
+  NO_SESSION,
+  type PricedModel,
+} from '../../src/ops/savings/report.js';
+import type { HistoryEntry } from '../../src/ops/trackers/history-sink.js';
+import { rateCard, inOut, snapshotOf } from './pricing-fixture.js';
+
+const snapshot = snapshotOf([
+  ...inOut('zai', 'glm-5.2', 1.4, 4.4),
+  rateCard('zai', 'glm-5.2', 'cache_read_token', 0.26),
+  ...inOut('anthropic', 'claude-opus-5-5', 4, 20),
+  rateCard('anthropic', 'claude-opus-5-5', 'cache_read_token', 0.4),
+  rateCard('anthropic', 'claude-opus-5-5', 'cache_write_short_token', 5),
+  rateCard('anthropic', 'claude-opus-5-5', 'cache_write_long_token', 8),
+]);
+
+const KNOWN: Record<string, PricedModel> = {
+  'claude-opus-5-5': { provider: 'anthropic', model: 'claude-opus-5-5' },
+  'glm-5.2': { provider: 'zai', model: 'glm-5.2' },
+};
+const resolveRequested = (m: string) => KNOWN[m];
+
+function entry(over: Partial<HistoryEntry> = {}): HistoryEntry {
+  return {
+    schemaVersion: 2,
+    id: 'lr',
+    timestamp: '2026-12-10T12:00:00.000Z',
+    provider: 'zai',
+    requestedModel: 'claude-opus-5-5',
+    routedModel: 'glm-5.2',
+    nativeModel: 'glm-5.2',
+    outcome: 'success',
+    success: true,
+    // Z.ai reports cache reads inside the input count.
+    inputTokens: 1000,
+    outputTokens: 500,
+    cacheReadTokens: 200,
+    latencyMs: 5,
+    sessionId: 's1',
+    ...over,
+  };
+}
+
+describe('buildSavingsReport (Task 65)', () => {
+  it('prices a switched request at both models with each one input semantics', () => {
+    const r = buildSavingsReport([entry()], snapshot, { resolveRequested });
+    // Served: 800 fresh * 1.4 + 500 * 4.4 + 200 * 0.26 per million.
+    expect(r.priced.actualUsd).toBeCloseTo(0.003372, 9);
+    // Requested (Anthropic excludes cache reads from input): 800 * 4 +
+    // 500 * 20 + 200 * 0.4 per million.
+    expect(r.priced.comparisonUsd).toBeCloseTo(0.01328, 9);
+    expect(r.priced.savingsUsd).toBeCloseTo(0.009908, 9);
+    expect(r.priced).toMatchObject({ requests: 1, switched: 1 });
+  });
+
+  it('counts an unswitched request with zero saving', () => {
+    const r = buildSavingsReport(
+      [
+        entry({
+          provider: 'anthropic',
+          routedModel: 'claude-opus-5-5',
+          nativeModel: 'claude-opus-5-5',
+          inputTokens: 800,
+        }),
+      ],
+      snapshot,
+      { resolveRequested },
+    );
+    expect(r.priced).toMatchObject({ requests: 1, switched: 0 });
+    expect(r.priced.savingsUsd).toBe(0);
+  });
+
+  it('keeps subscription requests out of the money totals', () => {
+    const r = buildSavingsReport(
+      [entry({ credentialClass: 'subscription' }), entry()],
+      snapshot,
+      { resolveRequested },
+    );
+    expect(r.considered).toBe(2);
+    expect(r.subscription).toBe(1);
+    expect(r.priced.requests).toBe(1);
+  });
+
+  it('skips failed requests and requests before the window', () => {
+    const r = buildSavingsReport(
+      [
+        entry({ success: false }),
+        entry({ timestamp: '2026-12-01T00:00:00.000Z' }),
+        entry(),
+      ],
+      snapshot,
+      { resolveRequested, since: new Date('2026-12-05T00:00:00.000Z') },
+    );
+    expect(r.considered).toBe(1);
+    expect(r.priced.requests).toBe(1);
+  });
+
+  it('reports what it cannot price instead of guessing', () => {
+    const r = buildSavingsReport(
+      [
+        entry({ requestedModel: 'auto' }),
+        entry({ inputTokens: null }),
+        entry({ provider: 'zai', nativeModel: 'glm-5-turbo' }),
+      ],
+      snapshot,
+      { resolveRequested },
+    );
+    expect(r.unpriced).toBe(3);
+    expect(r.priced.requests).toBe(0);
+    expect(r.unpricedModels).toEqual(['auto', 'zai/glm-5-turbo']);
+  });
+
+  it('prices nothing without a snapshot', () => {
+    const r = buildSavingsReport([entry()], undefined, { resolveRequested });
+    expect(r.unpriced).toBe(1);
+    expect(r.priced.requests).toBe(0);
+  });
+
+  it('prices 1-hour cache writes at their own rate', () => {
+    const base = {
+      provider: 'anthropic',
+      routedModel: 'claude-opus-5-5',
+      nativeModel: 'claude-opus-5-5',
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+    };
+    const split = buildSavingsReport(
+      [entry({ ...base, cacheWriteShortTokens: 0, cacheWriteLongTokens: 1e6 })],
+      snapshot,
+      { resolveRequested },
+    );
+    expect(split.priced.actualUsd).toBeCloseTo(8, 9);
+    // Entries from before Task 65 carry only the combined count.
+    const legacy = buildSavingsReport(
+      [entry({ ...base, cacheWriteTokens: 1e6 })],
+      snapshot,
+      { resolveRequested },
+    );
+    expect(legacy.priced.actualUsd).toBeCloseTo(5, 9);
+  });
+
+  it('groups by session, largest saving first', () => {
+    const same = {
+      provider: 'anthropic',
+      routedModel: 'claude-opus-5-5',
+      nativeModel: 'claude-opus-5-5',
+    };
+    const r = buildSavingsReport(
+      [
+        entry({ ...same, sessionId: 'small' }),
+        entry({ sessionId: 'big' }),
+        entry({ sessionId: 'big' }),
+        entry({ sessionId: undefined }),
+      ],
+      snapshot,
+      { resolveRequested },
+    );
+    expect(r.sessions.map((s) => [s.sessionId, s.requests])).toEqual([
+      ['big', 2],
+      [NO_SESSION, 1],
+      ['small', 1],
+    ]);
+    expect(r.sessions[0].savingsUsd).toBeCloseTo(2 * 0.009908, 9);
+  });
+});

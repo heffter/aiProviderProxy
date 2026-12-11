@@ -38,6 +38,19 @@ aipp quota status
 aipp budget release <id> --reason "provider console shows \$0.02" --actual 0.02
 ```
 
+## `aipp savings`
+
+```bash
+aipp savings [--days <n>] [--top <n>] [--json]
+```
+
+Prices the history log's successful requests of the last `n` days (default 30) at the served model and at the model the client asked for, and prints
+the naive routing saving overall and for the top sessions (default 10).
+Subscription-served requests are counted but left out of the money totals.
+It reads `history.jsonl` and `pricing-snapshot.json` only, and exits 1 when
+there is no price snapshot. See [savings.md](savings.md) for what the number
+does and does not mean.
+
 ## `aipp policy explain`
 
 ```bash

@@ -6,6 +6,11 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- `aipp savings`: the naive routing saving over the history log, overall and
+  per session, priced at the served and at the requested model from the
+  Tokemetry price snapshot. Subscription-served requests are kept out of the
+  money totals. History entries now record the 5-minute and 1-hour cache
+  writes separately and the serving credential class (Task 65).
 - Current Claude models (Fable 5.2, 5.1 and 5, Opus 5.5, 5, 4.8 and 4.7,
   Sonnet 5.5 and 5, Haiku 5.5) in the OpenRouter cross-provider map, and
   built-in downgrade entries for the pairs that accept the same request
@@ -82,6 +87,12 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- The complexity router rated every turn of an agent tool loop as simple when
+  no session pin applied: a Messages turn that only returns tool results has
+  no text, and that empty turn was scored. The last user message with text is
+  scored now. Responses requests were scored as empty too, since their
+  `input_text` parts and string `input` were dropped; both are read now
+  (Task 65).
 - OpenRouter routes to Claude models used hyphenated ids
   (`anthropic/claude-sonnet-4-6`) that OpenRouter does not list, so every such
   fallback failed. They now use OpenRouter's dotted ids

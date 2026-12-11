@@ -166,6 +166,13 @@ reliability fallbacks.
 ## Prompt-cache behaviour
 
 Pinning and sticky accounts exist to keep the provider's prompt cache warm.
+They are aipp's cache-aware no-switch rule: a session with a session id never
+changes model mid-conversation in a model-switching mode, however its turns
+classify. A request without a session id, the first turn after a restart, and
+the first turn after a routing-configuration change are routed afresh; for
+those the complexity classifier scores the last user message that carries
+text, so a turn that only returns tool results is routed like the instruction
+that started the tool loop (Task 65).
 aipp makes no universal promise about hit rates. Measure them per workload
 from Tokemetry data: compare `cache_read_input_tokens` over input tokens for
 sessions through aipp against the same client talking to the provider

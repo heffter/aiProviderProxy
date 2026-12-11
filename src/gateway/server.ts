@@ -44,7 +44,7 @@ import { buildModelRegistry } from '../models/builtin.js';
 import type { ModelRegistry } from '../models/registry.js';
 import {
   planRoute,
-  normalizeMessages,
+  requestMessages,
   requiredCapabilitiesFor,
   checkDowngrade,
   applyDowngradeHeaders,
@@ -1395,14 +1395,7 @@ export class Gateway {
     pin = false,
   ): RoutingDecision | null {
     const body = (raw ?? {}) as Record<string, unknown>;
-    const source = Array.isArray(body.messages)
-      ? body.messages
-      : Array.isArray(body.input)
-        ? body.input
-        : [];
-    const messages = normalizeMessages(
-      source as Array<{ role?: string; content?: unknown }>,
-    );
+    const messages = requestMessages(body);
     const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
     const hasReasoning =
       body.thinking != null ||

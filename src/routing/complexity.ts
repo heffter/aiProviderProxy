@@ -49,7 +49,13 @@ function estimateTokens(text: string): number {
 export function classifyComplexity(
   messages: ClassifierMessage[],
 ): ComplexityResult {
-  const userMessages = messages.filter((m) => m.role === 'user');
+  // A user message with no text is an agent tool-result turn (Anthropic sends
+  // tool results as user content blocks). Scoring it would rate every turn of
+  // a tool loop as trivial, so the instruction that started the loop -- the
+  // last user message that carries text -- is scored instead (Task 65).
+  const userMessages = messages.filter(
+    (m) => m.role === 'user' && m.text.trim().length > 0,
+  );
   const scored =
     userMessages.length > 0
       ? [userMessages[userMessages.length - 1]]
@@ -127,6 +133,16 @@ export function classifyComplexity(
 }
 
 /**
+ * Content part types that carry text: Anthropic and Chat Completions `text`,
+ * and the Responses API's `input_text` / `output_text` (Task 65).
+ */
+const TEXT_PART_TYPES: ReadonlySet<string> = new Set([
+  'text',
+  'input_text',
+  'output_text',
+]);
+
+/**
  * Reduce arbitrary message content (a string, or an array of content parts) to
  * the plain text the classifier scores. Non-text parts (images, tool blocks)
  * contribute nothing. Handlers use this to build {@link ClassifierMessage}s from
@@ -141,7 +157,7 @@ export function messageText(content: unknown): string {
       .map((part) => {
         if (typeof part === 'string') return part;
         const p = part as { type?: string; text?: string };
-        return p && p.type === 'text' ? (p.text ?? '') : '';
+        return p && TEXT_PART_TYPES.has(p.type ?? '') ? (p.text ?? '') : '';
       })
       .filter((s) => s.length > 0)
       .join(' ');
@@ -160,4 +176,29 @@ export function normalizeMessages(
     role: m.role ?? '',
     text: messageText(m.content),
   }));
+}
+
+/**
+ * The classifier messages of a request body on any surface: `messages`
+ * (Messages, Chat Completions) or `input` (Responses), where a string `input`
+ * is a single user message. Input items without a role, such as function-call
+ * outputs, become empty non-user entries: they count toward the message-count
+ * signal but carry no text to score.
+ */
+export function requestMessages(body: unknown): ClassifierMessage[] {
+  const b = (body ?? {}) as { messages?: unknown; input?: unknown };
+  if (Array.isArray(b.messages)) {
+    return normalizeMessages(
+      b.messages as Array<{ role?: string; content?: unknown }>,
+    );
+  }
+  if (typeof b.input === 'string') {
+    return [{ role: 'user', text: b.input }];
+  }
+  if (Array.isArray(b.input)) {
+    return normalizeMessages(
+      b.input as Array<{ role?: string; content?: unknown }>,
+    );
+  }
+  return [];
 }

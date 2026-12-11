@@ -15,6 +15,7 @@ export {
   classifyComplexity,
   messageText,
   normalizeMessages,
+  requestMessages,
   type Complexity,
   type ClassifierMessage,
   type ComplexityResult,

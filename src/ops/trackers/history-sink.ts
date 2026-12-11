@@ -43,6 +43,18 @@ export interface HistoryEntry {
    * written before it existed.
    */
   cacheWriteTokens?: number | null;
+  /**
+   * The 5-minute and 1-hour cache writes separately (Task 65): they are
+   * priced at different rates. Absent in entries written before Task 65.
+   */
+  cacheWriteShortTokens?: number | null;
+  cacheWriteLongTokens?: number | null;
+  /**
+   * Which credential served the request (Task 65). A subscription-served
+   * request costs nothing per token, so the savings report leaves it out of
+   * the money totals. Absent when unknown.
+   */
+  credentialClass?: 'subscription' | 'client' | 'configured';
   provenance?: string;
   latencyMs: number;
   sessionId?: string;
@@ -92,6 +104,11 @@ export class HistorySink implements UsageEventSink {
           ? null
           : (event.cacheWriteShortTokens ?? 0) +
             (event.cacheWriteLongTokens ?? 0),
+      cacheWriteShortTokens: event.cacheWriteShortTokens,
+      cacheWriteLongTokens: event.cacheWriteLongTokens,
+      ...(event.routing?.credentialClass
+        ? { credentialClass: event.routing.credentialClass }
+        : {}),
       provenance: event.provenance,
       latencyMs: event.latencyMs,
       sessionId: event.sessionId,

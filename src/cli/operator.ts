@@ -23,6 +23,7 @@ import {
 } from '../ops/budget/ledger.js';
 import type { PricingStats } from '../ops/pricing/store.js';
 import { PINNING_MODES } from '../routing/session.js';
+import type { SavingsReport } from '../ops/savings/report.js';
 
 /** The scope statement every spend-related report carries. */
 export const GUARANTEE_SCOPE =
@@ -415,5 +416,63 @@ export function explainReport(
     );
   }
   lines.push('', GUARANTEE_SCOPE);
+  return { lines, warnings };
+}
+
+/** Display options for {@link savingsReport}. */
+export interface SavingsDisplay {
+  /** The window, in days, the report covers. */
+  days: number;
+  /** How many sessions to list. */
+  top: number;
+  /** Whether a price snapshot was available. */
+  priced: boolean;
+}
+
+/**
+ * `aipp savings` (Task 65): naive routing savings, overall and per session.
+ * Warns (exit 1) when there is no price snapshot, since then nothing can be
+ * priced.
+ */
+export function savingsReport(r: SavingsReport, d: SavingsDisplay): Report {
+  const lines: string[] = [];
+  let warnings = 0;
+  if (!d.priced) {
+    warnings += 1;
+    lines.push(
+      'WARNING: no price snapshot. Run the gateway with Tokemetry pricing ' +
+        'configured to write pricing-snapshot.json, then retry.',
+    );
+  }
+  const p = r.priced;
+  lines.push(
+    `Routing savings, last ${d.days} day(s): ${r.considered} successful request(s).`,
+    `  priced:        ${p.requests} (${p.switched} served by another model than requested)`,
+    `  subscription:  ${r.subscription} (no per-token cost; not in the totals)`,
+    `  unpriced:      ${r.unpriced}`,
+    `  actual cost:   ${usd(p.actualUsd)}`,
+    `  at requested:  ${usd(p.comparisonUsd)}`,
+    `  naive saving:  ${usd(p.savingsUsd)}` +
+      (p.comparisonUsd > 0
+        ? ` (${((p.savingsUsd / p.comparisonUsd) * 100).toFixed(1)}%)`
+        : ''),
+    'Naive: the requested model is assumed to use the same tokens and to',
+    'solve the same tasks. It is an upper bound; see docs/savings.md.',
+  );
+  if (r.unpricedModels.length > 0) {
+    lines.push(`No price for: ${r.unpricedModels.join(', ')}`);
+  }
+  if (r.sessions.length > 0) {
+    lines.push(
+      '',
+      `Top sessions by saving (${Math.min(d.top, r.sessions.length)} of ${r.sessions.length}):`,
+    );
+    for (const s of r.sessions.slice(0, d.top)) {
+      lines.push(
+        `  ${s.sessionId}  ${s.requests} req, ${s.switched} switched, ` +
+          `actual ${usd(s.actualUsd)}, saving ${usd(s.savingsUsd)}`,
+      );
+    }
+  }
   return { lines, warnings };
 }

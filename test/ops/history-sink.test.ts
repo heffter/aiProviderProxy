@@ -59,3 +59,23 @@ describe('history cache writes (Task 54.8)', () => {
     expect(e.cacheWriteTokens).toBeNull();
   });
 });
+
+describe('history fields for the savings report (Task 65)', () => {
+  it('records the cache writes split and the serving credential', () => {
+    const e = recorded({
+      cacheWriteShortTokens: 9000,
+      cacheWriteLongTokens: 1000,
+      routing: { attemptIndex: 0, credentialClass: 'subscription' },
+    } as Partial<CanonicalUsageEvent>);
+    expect(e.cacheWriteShortTokens).toBe(9000);
+    expect(e.cacheWriteLongTokens).toBe(1000);
+    expect(e.credentialClass).toBe('subscription');
+  });
+
+  it('leaves the credential out when it is unknown', () => {
+    const e = recorded({
+      routing: { attemptIndex: 0 },
+    } as Partial<CanonicalUsageEvent>);
+    expect('credentialClass' in e).toBe(false);
+  });
+});
