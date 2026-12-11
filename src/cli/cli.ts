@@ -71,9 +71,15 @@ import {
   explainReport,
   quotaReport,
   savingsReport,
+  shadowLines,
   type Report,
 } from './operator.js';
-import { buildSavingsReport } from '../ops/savings/report.js';
+import {
+  buildSavingsReport,
+  buildShadowReport,
+  type ShadowDecision,
+} from '../ops/savings/report.js';
+import { SHADOW_FILE } from '../routing/dynamic-shadow.js';
 import {
   WINDOWS_FILE,
   readWindowSnapshots,
@@ -808,6 +814,35 @@ const defaultServiceHost: ServiceHost = {
   },
 };
 
+/** Shadow decisions from the log; unreadable lines are skipped. */
+function readShadowDecisions(file: string): ShadowDecision[] {
+  const out: ShadowDecision[] = [];
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const d = JSON.parse(line) as Partial<ShadowDecision>;
+      if (
+        typeof d.sessionId === 'string' &&
+        typeof d.ts === 'string' &&
+        typeof d.requested === 'string' &&
+        typeof d.choice === 'string'
+      ) {
+        out.push({
+          ts: d.ts,
+          sessionId: d.sessionId,
+          requested: d.requested,
+          choice: d.choice,
+          stay: d.stay === true,
+          subscription: d.subscription === true,
+        });
+      }
+    } catch {
+      // A torn last line from a crash; the rest is still good.
+    }
+  }
+  return out;
+}
+
 const SAVINGS_USAGE = 'usage: aipp savings [--days <n>] [--top <n>] [--json]';
 
 /** A positive integer flag value, or undefined when invalid. */
@@ -856,20 +891,36 @@ function cmdSavings(args: string[], io: CliIO, file: string): number {
           undefined,
       },
     );
+    // Task 68.3: dynamic routing's shadow decisions, when any were logged.
+    const shadowFile = dataFile(SHADOW_FILE);
+    const shadow = existsSync(shadowFile)
+      ? buildShadowReport(
+          readShadowDecisions(shadowFile),
+          readHistory(dataFile(DATA_FILES.history), Number.POSITIVE_INFINITY),
+          snapshot,
+          { since: new Date(Date.now() - days * 86_400_000) },
+        )
+      : undefined;
     if (json) {
       io.out(
         JSON.stringify({
           days,
           pricesAvailable: snapshot !== undefined,
           ...report,
+          ...(shadow ? { shadow } : {}),
         }),
       );
       return 0;
     }
-    return printReport(
-      io,
-      savingsReport(report, { days, top, priced: snapshot !== undefined }),
-    );
+    const printed = savingsReport(report, {
+      days,
+      top,
+      priced: snapshot !== undefined,
+    });
+    if (shadow) {
+      printed.lines.push(...shadowLines(shadow));
+    }
+    return printReport(io, printed);
   } catch (err) {
     io.err(`error: ${redactError(err)}`);
     return 1;

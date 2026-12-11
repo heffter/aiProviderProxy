@@ -91,7 +91,12 @@ sections:
       "allowPrivateNetwork": true,
     },
   },
-  "routing": { "mode": "standard", "cooldown": { "enabled": true } },
+  "routing": {
+    "mode": "standard",
+    "cooldown": { "enabled": true },
+    // Off by default. "shadow" logs where each session would go; moves nothing.
+    "dynamic": { "mode": "off" },
+  },
   "budget": { "enabled": false, "dailyUsd": 50, "onBreach": "downgrade" },
   // Read the subscription's 5h/7d window use from responses; warn at these %.
   "subscriptionWindows": { "enabled": true, "thresholds": [80, 95] },

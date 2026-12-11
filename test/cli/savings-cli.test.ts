@@ -113,4 +113,55 @@ describe('aipp savings', () => {
     expect(await runCli(['savings', '--days', '0'], { io })).toBe(2);
     expect(err.join('\n')).toContain('usage: aipp savings');
   });
+
+  it('adds dynamic routing shadow results when a shadow log exists (Task 68.3)', async () => {
+    seed(true);
+    writeFileSync(
+      join(dir, 'history.jsonl'),
+      historyLine({
+        provider: 'anthropic',
+        routedModel: 'claude-opus-5-5',
+        nativeModel: 'claude-opus-5-5',
+        credentialClass: 'subscription',
+        sessionId: 'sub-1',
+      }) + '\n',
+    );
+    writeFileSync(
+      join(dir, 'dynamic-shadow.jsonl'),
+      [
+        JSON.stringify({
+          ts: recent,
+          sessionId: 'sub-1',
+          requested: 'anthropic/claude-opus-5-5',
+          choice: 'zai/glm-5.2',
+          stay: false,
+          subscription: true,
+        }),
+        '{"torn',
+      ].join('\n'),
+    );
+    const { io, out } = capture();
+    expect(await runCli(['savings'], { io })).toBe(0);
+    const text = out.join('\n');
+    expect(text).toContain(
+      'Dynamic routing (shadow): 1 session(s) decided, 1 would move.',
+    );
+    expect(text).toContain('  -> zai/glm-5.2: 1');
+    // 1M input tokens: $4.00 at Opus list price, $1.00 on GLM.
+    expect(text).toContain(
+      'off the subscription: 1000000 token(s) of window use freed ($4.0000 at list price) for $1.0000 of API spend',
+    );
+
+    const json = capture();
+    await runCli(['savings', '--json'], { io: json.io });
+    const parsed = JSON.parse(json.out[0]) as { shadow?: { sessions: number } };
+    expect(parsed.shadow?.sessions).toBe(1);
+  });
+
+  it('prints no shadow section without a shadow log', async () => {
+    seed(true);
+    const { io, out } = capture();
+    await runCli(['savings'], { io });
+    expect(out.join('\n')).not.toContain('Dynamic routing');
+  });
 });

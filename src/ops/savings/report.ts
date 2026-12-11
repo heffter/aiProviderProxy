@@ -99,6 +99,40 @@ function reportedInput(
   return provider === 'anthropic' ? fresh : fresh + cacheRead;
 }
 
+/**
+ * The cost of one history entry's tokens at `m`'s rates, or undefined when
+ * the entry has no token counts or `m` has no price.
+ */
+export function priceEntryAt(
+  e: HistoryEntry,
+  m: PricedModel,
+  snapshot: PriceSnapshot | undefined,
+): number | undefined {
+  if (e.inputTokens === null || e.outputTokens === null) {
+    return undefined;
+  }
+  const cacheRead = e.cacheReadTokens ?? 0;
+  const fresh = uncachedInputTokens(e.provider, e.inputTokens, cacheRead);
+  // Entries written before Task 65 carry only the combined cache writes;
+  // they are priced as 5-minute writes, the common case.
+  const split =
+    e.cacheWriteShortTokens !== undefined ||
+    e.cacheWriteLongTokens !== undefined;
+  const writeShort = split
+    ? (e.cacheWriteShortTokens ?? 0)
+    : (e.cacheWriteTokens ?? 0);
+  const writeLong = split ? (e.cacheWriteLongTokens ?? 0) : 0;
+  return priceUsage(snapshot, {
+    provider: m.provider,
+    model: m.model,
+    inputTokens: reportedInput(m.provider, fresh, cacheRead),
+    outputTokens: e.outputTokens,
+    cacheReadTokens: cacheRead,
+    cacheWriteShortTokens: writeShort,
+    cacheWriteLongTokens: writeLong,
+  });
+}
+
 function add(t: SavingsTotals, switched: boolean, actual: number, cmp: number) {
   t.requests += 1;
   t.switched += switched ? 1 : 0;
@@ -143,27 +177,7 @@ export function buildSavingsReport(
       unpriced += 1;
       continue;
     }
-    const cacheRead = e.cacheReadTokens ?? 0;
-    const fresh = uncachedInputTokens(e.provider, e.inputTokens, cacheRead);
-    // Entries written before Task 65 carry only the combined cache writes;
-    // they are priced as 5-minute writes, the common case.
-    const split =
-      e.cacheWriteShortTokens !== undefined ||
-      e.cacheWriteLongTokens !== undefined;
-    const writeShort = split
-      ? (e.cacheWriteShortTokens ?? 0)
-      : (e.cacheWriteTokens ?? 0);
-    const writeLong = split ? (e.cacheWriteLongTokens ?? 0) : 0;
-    const price = (m: PricedModel) =>
-      priceUsage(snapshot, {
-        provider: m.provider,
-        model: m.model,
-        inputTokens: reportedInput(m.provider, fresh, cacheRead),
-        outputTokens: e.outputTokens ?? 0,
-        cacheReadTokens: cacheRead,
-        cacheWriteShortTokens: writeShort,
-        cacheWriteLongTokens: writeLong,
-      });
+    const price = (m: PricedModel) => priceEntryAt(e, m, snapshot);
 
     const served = { provider: e.provider, model: e.nativeModel };
     const requested = options.resolveRequested(e.requestedModel);
@@ -204,4 +218,137 @@ export function buildSavingsReport(
       (a, b) => b.savingsUsd - a.savingsUsd,
     ),
   };
+}
+
+/** A shadow decision as the report reads it (Task 68.3). */
+export interface ShadowDecision {
+  ts: string;
+  sessionId: string;
+  /** `provider/model` the client asked for. */
+  requested: string;
+  /** `provider/model` dynamic routing would have chosen. */
+  choice: string;
+  stay: boolean;
+  subscription: boolean;
+}
+
+/** What dynamic routing would have done to the recorded sessions. */
+export interface ShadowReport {
+  /** Sessions with a shadow decision in the window. */
+  sessions: number;
+  /** Of those, sessions it would have kept where they were. */
+  stayed: number;
+  /** Sessions it would have moved, per chosen model. */
+  movedTo: Record<string, number>;
+  /** Moved subscription sessions: API spend they would have added, USD. */
+  subscriptionApiUsd: number;
+  /** Their tokens at the requested model's list price: window use freed, USD. */
+  subscriptionListUsd: number;
+  /** Their tokens (input, output, cache): the window use they would free. */
+  subscriptionTokens: number;
+  /** Moved API-key sessions: what they cost, USD. */
+  apiActualUsd: number;
+  /** The same tokens on the chosen model, USD. */
+  apiWouldBeUsd: number;
+  /** Moved sessions whose requests could not all be priced. */
+  unpriced: number;
+}
+
+function split(id: string): PricedModel {
+  const slash = id.indexOf('/');
+  return { provider: id.slice(0, slash), model: id.slice(slash + 1) };
+}
+
+/**
+ * What dynamic routing in shadow mode would have changed (Task 68.3): each
+ * session's first shadow decision, joined with that session's successful
+ * requests in the history log. Moved subscription sessions are reported as
+ * the API spend they would add against the window use they would free;
+ * moved API-key sessions as actual cost against the chosen model's cost.
+ *
+ * Naive in the same way as {@link buildSavingsReport}: the chosen model is
+ * assumed to need the same tokens and to finish the same work.
+ */
+export function buildShadowReport(
+  decisions: readonly ShadowDecision[],
+  entries: readonly HistoryEntry[],
+  snapshot: PriceSnapshot | undefined,
+  options: { since?: Date },
+): ShadowReport {
+  const since = options.since?.getTime();
+  const first = new Map<string, ShadowDecision>();
+  for (const d of decisions) {
+    if (since !== undefined && !(Date.parse(d.ts) >= since)) {
+      continue;
+    }
+    const seen = first.get(d.sessionId);
+    if (!seen || Date.parse(d.ts) < Date.parse(seen.ts)) {
+      first.set(d.sessionId, d);
+    }
+  }
+  const bySession = new Map<string, HistoryEntry[]>();
+  for (const e of entries) {
+    if (e.success && e.sessionId && first.has(e.sessionId)) {
+      const list = bySession.get(e.sessionId) ?? [];
+      list.push(e);
+      bySession.set(e.sessionId, list);
+    }
+  }
+  const r: ShadowReport = {
+    sessions: first.size,
+    stayed: 0,
+    movedTo: {},
+    subscriptionApiUsd: 0,
+    subscriptionListUsd: 0,
+    subscriptionTokens: 0,
+    apiActualUsd: 0,
+    apiWouldBeUsd: 0,
+    unpriced: 0,
+  };
+  for (const d of first.values()) {
+    if (d.stay) {
+      r.stayed += 1;
+      continue;
+    }
+    r.movedTo[d.choice] = (r.movedTo[d.choice] ?? 0) + 1;
+    const requested = split(d.requested);
+    const choice = split(d.choice);
+    let wouldBe = 0;
+    let actual = 0;
+    let tokens = 0;
+    let complete = true;
+    for (const e of bySession.get(d.sessionId) ?? []) {
+      const at = priceEntryAt(e, choice, snapshot);
+      const now = d.subscription
+        ? priceEntryAt(e, requested, snapshot)
+        : priceEntryAt(
+            e,
+            { provider: e.provider, model: e.nativeModel },
+            snapshot,
+          );
+      if (at === undefined || now === undefined) {
+        complete = false;
+        continue;
+      }
+      wouldBe += at;
+      actual += now;
+      tokens +=
+        (e.inputTokens ?? 0) +
+        (e.outputTokens ?? 0) +
+        (e.cacheReadTokens ?? 0) +
+        (e.cacheWriteTokens ?? 0);
+    }
+    if (!complete) {
+      r.unpriced += 1;
+    }
+    if (d.subscription) {
+      r.subscriptionApiUsd += wouldBe;
+      r.subscriptionListUsd += actual;
+      r.subscriptionTokens += tokens;
+    } else {
+      r.apiActualUsd += actual;
+      r.apiWouldBeUsd += wouldBe;
+    }
+  }
+  return r;
 }

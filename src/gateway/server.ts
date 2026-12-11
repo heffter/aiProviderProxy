@@ -147,7 +147,10 @@ import {
 } from '../ops/dashboard/index.js';
 import { dataFile, DATA_FILES } from '../ops/trackers/paths.js';
 import { tapExchange } from '../fixtures/gateway-tap.js';
-import { DEFAULT_LIABILITY_SETTINGS } from '../ops/budget/liability.js';
+import {
+  DEFAULT_LIABILITY_SETTINGS,
+  estimateInputTokens,
+} from '../ops/budget/liability.js';
 import { exporterHealth } from '../integrations/tokemetry/index.js';
 import { isLoopbackHost } from '../config/loader.js';
 import { resolveSecret } from '../config/credentials.js';
@@ -182,6 +185,16 @@ import {
 } from '../routing/eligibility.js';
 import { ratesFor } from '../ops/pricing/snapshot.js';
 import type { SubscriptionWindowTracker } from '../ops/subscription/windows.js';
+import {
+  chooseDynamic,
+  qualityTable,
+  windowPressure,
+  type Candidate,
+} from '../routing/dynamic.js';
+import {
+  finiteOrNull,
+  type ShadowRecorder,
+} from '../routing/dynamic-shadow.js';
 import {
   applyTransformHeader,
   nativeBody,
@@ -293,6 +306,8 @@ export interface GatewayDeps {
    * of every Messages response sent on a subscription credential.
    */
   subscriptionWindows?: SubscriptionWindowTracker;
+  /** Dynamic-routing shadow log (Task 68.2); present in shadow mode only. */
+  dynamicShadow?: ShadowRecorder;
   /**
    * Response cache. On a hit the cached body is returned and a local-only event
    * is emitted (excluded from Tokemetry export, since no provider tokens were
@@ -1527,6 +1542,101 @@ export class Gateway {
     return route ? { route, pinned: false } : null;
   }
 
+  /**
+   * Shadow mode (Task 68.2): on a session's first Messages request, work out
+   * where dynamic routing would send it and append that to the shadow log.
+   * Never changes the route and never throws.
+   *
+   * @param requested The planned `provider/model`.
+   * @param subscription Whether it is pinned to the client's subscription.
+   */
+  private recordDynamicShadow(
+    raw: unknown,
+    headers: Record<string, string>,
+    requested: string,
+    subscription: boolean,
+  ): void {
+    const recorder = this.deps.dynamicShadow;
+    const sessionId = Gateway.sessionIdOf(headers);
+    if (!recorder || !sessionId || recorder.has(sessionId)) {
+      return;
+    }
+    try {
+      const cfg = this.deps.config.routing.dynamic;
+      const snapshot = this.deps.pricing?.current();
+      const body = (raw ?? {}) as Record<string, unknown>;
+      const messages = requestMessages(body);
+      const priced = (id: string) => {
+        const slash = id.indexOf('/');
+        return snapshot
+          ? ratesFor(snapshot, id.slice(0, slash), id.slice(slash + 1))
+          : undefined;
+      };
+      const candidates: Candidate[] = [];
+      for (const [id, quality] of Object.entries(
+        qualityTable(cfg.qualityTiers),
+      )) {
+        const provider = id.slice(0, id.indexOf('/'));
+        const rates = priced(id);
+        if (
+          rates &&
+          this.deps.registry.has(provider) &&
+          !this.deps.registry.disabledIds?.().has(provider) &&
+          (this.deps.registry.hasKey?.(provider) ?? false)
+        ) {
+          candidates.push({ id, quality, rates });
+        }
+      }
+      const account = subscriptionAccount(headers);
+      const reading = this.deps.subscriptionWindows
+        ?.snapshots()
+        .find((s) => s.account === account);
+      const pressure = subscription
+        ? windowPressure(reading, cfg, Date.now())
+        : { factor: 0 };
+      const complexity = classifyComplexity(messages).complexity;
+      const inputTokens = estimateInputTokens(body);
+      const decision = chooseDynamic(
+        {
+          complexity,
+          requested,
+          subscription,
+          needsTools: Array.isArray(body.tools) && body.tools.length > 0,
+          needsVision: JSON.stringify(body.messages ?? '').includes(
+            '"type":"image"',
+          ),
+          inputTokens,
+          outputTokens: cfg.expectedOutputTokens,
+        },
+        priced(requested),
+        candidates,
+        pressure,
+      );
+      recorder.record({
+        ts: new Date().toISOString(),
+        sessionId,
+        surface: 'anthropic_messages',
+        complexity,
+        requested,
+        subscription,
+        choice: decision.choice,
+        stay: decision.stay,
+        floor: decision.floor,
+        pressure: finiteOrNull(decision.pressure.factor),
+        ...(decision.pressure.window
+          ? { window: decision.pressure.window }
+          : {}),
+        reason: decision.reason,
+        options: decision.options
+          .slice(0, 5)
+          .map((o) => ({ id: o.id, usd: finiteOrNull(o.usd) })),
+        inputTokens,
+      });
+    } catch {
+      // Shadow mode is an observation; it must never fail a request.
+    }
+  }
+
   /** The live budget state a downgrade is decided on. */
   private liveBudgetState(): BudgetDowngradeState {
     const breach = this.deps.budget?.breachDowngrade();
@@ -2354,6 +2464,13 @@ export class Gateway {
       !pinned,
     );
     const resolved = route.primary;
+    // Task 68: shadow mode only observes; the route above is unchanged.
+    this.recordDynamicShadow(
+      parsed.request.raw,
+      request.headers,
+      `${resolved.provider}/${resolved.model}`,
+      pinned,
+    );
 
     const ctx = new RequestContext(
       {

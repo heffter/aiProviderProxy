@@ -171,6 +171,43 @@ export const routingSchema = z
       })
       .passthrough()
       .prefault({}),
+    /**
+     * Dynamic cheapest-adequate routing (Task 68). `shadow` records, once per
+     * session, where it would route without moving traffic. Prices come from
+     * the Tokemetry snapshot.
+     */
+    dynamic: z
+      .object({
+        mode: z.enum(['off', 'shadow']).default('off'),
+        /** Projected end-of-window use (0..1) where the shadow price starts. */
+        softLimit: z.number().min(0).max(1).default(0.8),
+        /** Projected use where the subscription costs its full list price. */
+        hardLimit: z.number().gt(0).max(1).default(1.0),
+        /** Output tokens assumed per request when estimating cost. */
+        expectedOutputTokens: z.number().int().positive().default(1000),
+        /**
+         * Owner ratings, keyed `provider/model`, overlaid on the built-in
+         * ones; `null` removes a built-in rating.
+         */
+        qualityTiers: z
+          .record(
+            z.string(),
+            z
+              .object({
+                tier: z.enum(['fast', 'strong', 'frontier']),
+                tools: z.boolean().default(true),
+                vision: z.boolean().default(false),
+                contextTokens: z.number().int().positive(),
+              })
+              .nullable(),
+          )
+          .prefault({}),
+      })
+      .passthrough()
+      .refine((d) => d.softLimit < d.hardLimit, {
+        message: 'routing.dynamic.softLimit must be below hardLimit',
+      })
+      .prefault({}),
     /** Per-provider cooldown circuit breaker (epic AIPP-10, 10.4). */
     cooldown: z
       .object({

@@ -68,8 +68,9 @@ the warnings and the quota section.
 
 ## What it does not do
 
-It does not move traffic. Sending new sessions elsewhere once a window is
-full (overflow) is a separate, opt-in step that is not built yet. Tokemetry
+It does not move traffic. The readings feed dynamic routing's shadow price
+for the subscription ([dynamic-routing.md](dynamic-routing.md)), which
+records where sessions would go as the windows fill. Tokemetry
 keeps its own window history from the collector, which reads Anthropic's
 usage endpoint for all of your devices; aipp's readings cover only the
 traffic through this gateway.

@@ -52,6 +52,7 @@ import {
   WINDOWS_FILE,
 } from '../ops/subscription/windows.js';
 import { dataFile } from '../ops/trackers/paths.js';
+import { SHADOW_FILE, ShadowRecorder } from '../routing/dynamic-shadow.js';
 import { EventSinkRegistry } from '../lifecycle/event-sinks.js';
 import {
   HistorySink,
@@ -233,7 +234,9 @@ export function createGatewayRuntime(
   let pricing: PriceSnapshotStore | undefined;
   if (
     config.budget.useTokemetryPricing &&
-    (config.budget.enabled || anomalyOn)
+    (config.budget.enabled ||
+      anomalyOn ||
+      config.routing.dynamic.mode !== 'off')
   ) {
     const tk = config.integrations.tokemetry;
     const pricingToken = resolveCredential(tk.credential);
@@ -418,6 +421,13 @@ export function createGatewayRuntime(
     outbox,
     budget,
     subscriptionWindows,
+    ...(config.routing.dynamic.mode === 'shadow'
+      ? {
+          dynamicShadow: new ShadowRecorder({
+            file: dataFile(SHADOW_FILE, home),
+          }),
+        }
+      : {}),
     cache,
     mesh,
     pricing,

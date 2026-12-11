@@ -6,6 +6,12 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Dynamic cheapest-adequate routing in shadow mode (`routing.dynamic.mode:
+"shadow"`): per new session, the request's difficulty sets a quality floor
+  and the cheapest rated, keyed and priced model that meets it is chosen; the
+  subscription carries a shadow price that rises as its windows fill. Shadow
+  mode only logs the decision to `dynamic-shadow.jsonl`, and `aipp savings`
+  reports what would have moved (Task 68).
 - Subscription-window awareness: the gateway reads the
   `anthropic-ratelimit-unified-*` headers of subscription responses (429s
   included) and keeps the latest 5-hour and 7-day utilization per account.

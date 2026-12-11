@@ -23,7 +23,7 @@ import {
 } from '../ops/budget/ledger.js';
 import type { PricingStats } from '../ops/pricing/store.js';
 import { PINNING_MODES } from '../routing/session.js';
-import type { SavingsReport } from '../ops/savings/report.js';
+import type { SavingsReport, ShadowReport } from '../ops/savings/report.js';
 
 /** The scope statement every spend-related report carries. */
 export const GUARANTEE_SCOPE =
@@ -434,6 +434,41 @@ export interface SavingsDisplay {
  * Warns (exit 1) when there is no price snapshot, since then nothing can be
  * priced.
  */
+/**
+ * Lines for dynamic routing's shadow results (Task 68.3), printed under the
+ * savings report.
+ */
+export function shadowLines(r: ShadowReport): string[] {
+  const moved = r.sessions - r.stayed;
+  const lines = [
+    '',
+    `Dynamic routing (shadow): ${r.sessions} session(s) decided, ${moved} would move.`,
+  ];
+  for (const [id, n] of Object.entries(r.movedTo).sort((a, b) => b[1] - a[1])) {
+    lines.push(`  -> ${id}: ${n}`);
+  }
+  if (r.subscriptionTokens > 0 || r.subscriptionApiUsd > 0) {
+    lines.push(
+      `  off the subscription: ${r.subscriptionTokens} token(s) of window use freed ` +
+        `(${usd(r.subscriptionListUsd)} at list price) for ${usd(r.subscriptionApiUsd)} of API spend`,
+    );
+  }
+  if (r.apiActualUsd > 0 || r.apiWouldBeUsd > 0) {
+    lines.push(
+      `  API-key sessions: actual ${usd(r.apiActualUsd)}, would be ${usd(r.apiWouldBeUsd)}, ` +
+        `saving ${usd(r.apiActualUsd - r.apiWouldBeUsd)}`,
+    );
+  }
+  if (r.unpriced > 0) {
+    lines.push(`  ${r.unpriced} moved session(s) not fully priced`);
+  }
+  lines.push(
+    'Shadow mode moves nothing. The chosen model is assumed to finish the',
+    'same work with the same tokens; see docs/dynamic-routing.md.',
+  );
+  return lines;
+}
+
 export function savingsReport(r: SavingsReport, d: SavingsDisplay): Report {
   const lines: string[] = [];
   let warnings = 0;

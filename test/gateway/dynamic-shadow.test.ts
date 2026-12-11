@@ -1,0 +1,160 @@
+/**
+ * Dynamic routing shadow mode through the real gateway (Task 68.2): one
+ * record per session, the real route never changes.
+ */
+
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createGateway } from '../../src/gateway/server.js';
+import { buildProviderRegistry } from '../../src/gateway/providers.js';
+import { defaultConfig } from '../../src/config/index.js';
+import type { Transport, TransportRequest } from '../../src/providers/types.js';
+import type { PriceSource } from '../../src/ops/pricing/store.js';
+import type { PriceSnapshot } from '../../src/ops/pricing/snapshot.js';
+import { SubscriptionWindowTracker } from '../../src/ops/subscription/windows.js';
+import {
+  ShadowRecorder,
+  type ShadowRecord,
+} from '../../src/routing/dynamic-shadow.js';
+
+const OAT = 'sk-ant-oat01-subscription-token';
+const per = (i: number, o: number) => ({ input: i / 1e6, output: o / 1e6 });
+
+const snapshot: PriceSnapshot = {
+  schemaVersion: 1,
+  source: 'tokemetry',
+  fetchedAt: '2026-12-11T00:00:00Z',
+  expiresAt: '2099-01-01T00:00:00Z',
+  activeOn: '2026-12-11',
+  models: {
+    'anthropic/claude-opus-5-5': per(4, 20),
+    'openai/gpt-5-mini': per(0.25, 2),
+    'openai/gpt-5': per(1.25, 10),
+    'google/gemini-2.5-flash': per(0.3, 2.5),
+  },
+};
+const pricing: PriceSource = {
+  current: () => snapshot,
+  stats: () => ({}) as ReturnType<PriceSource['stats']>,
+  refreshIfExpired: () => undefined,
+};
+
+const okBody = JSON.stringify({
+  id: 'msg_1',
+  type: 'message',
+  role: 'assistant',
+  model: 'claude-opus-5-5',
+  content: [{ type: 'text', text: 'ok' }],
+  stop_reason: 'end_turn',
+  usage: { input_tokens: 3, output_tokens: 1 },
+});
+
+let dir: string;
+let file: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'aipp-shadow-'));
+  file = join(dir, 'dynamic-shadow.jsonl');
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+function setup(windowHeaders: Record<string, string> = {}) {
+  const config = defaultConfig();
+  config.routing.dynamic.mode = 'shadow';
+  const sent: TransportRequest[] = [];
+  const transport: Transport = async (req) => {
+    sent.push(req);
+    return {
+      status: 200,
+      headers: { 'content-type': 'application/json', ...windowHeaders },
+      body: okBody,
+    };
+  };
+  const gateway = createGateway({
+    config,
+    // OpenAI has a key, Google does not: only OpenAI models are candidates.
+    registry: buildProviderRegistry({
+      env: { OPENAI_API_KEY: 'sk-openai' } as NodeJS.ProcessEnv,
+      providers: config.providers as Record<string, never>,
+    }),
+    transport,
+    pricing,
+    subscriptionWindows: new SubscriptionWindowTracker({ thresholds: [80] }),
+    dynamicShadow: new ShadowRecorder({ file }),
+    sleep: async () => undefined,
+  });
+  const send = (session: string | undefined, text = 'fix the typo in README') =>
+    gateway.handle({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${OAT}`,
+        ...(session ? { 'x-claude-code-session-id': session } : {}),
+      },
+      body: JSON.stringify({
+        model: 'claude-opus-5-5',
+        max_tokens: 64,
+        tools: [{ name: 'Edit', input_schema: { type: 'object' } }],
+        messages: [{ role: 'user', content: text }],
+      }),
+    });
+  const records = (): ShadowRecord[] =>
+    existsSync(file)
+      ? readFileSync(file, 'utf8')
+          .trim()
+          .split('\n')
+          .map((l) => JSON.parse(l) as ShadowRecord)
+      : [];
+  return { send, sent, records };
+}
+
+describe('dynamic routing shadow mode', () => {
+  it('records one decision per session and never changes the route', async () => {
+    const { send, sent, records } = setup();
+    expect((await send('s1')).status).toBe(200);
+    await send('s1');
+    await send('s2');
+    expect(sent.every((r) => r.url.includes('anthropic.com'))).toBe(true);
+    const recs = records();
+    expect(recs.map((r) => r.sessionId)).toEqual(['s1', 's2']);
+    expect(recs[0]).toMatchObject({
+      surface: 'anthropic_messages',
+      requested: 'anthropic/claude-opus-5-5',
+      subscription: true,
+      complexity: 'simple',
+      stay: true,
+      pressure: 0,
+      reason: 'subscription window has room',
+    });
+  });
+
+  it('would move simple work off an exhausted subscription to a keyed model', async () => {
+    const { send, records } = setup({
+      'anthropic-ratelimit-unified-5h-utilization': '1.0',
+      'anthropic-ratelimit-unified-5h-status': 'rejected',
+    });
+    await send('warm'); // first response delivers the readings
+    await send('next');
+    const rec = records().find((r) => r.sessionId === 'next');
+    expect(rec).toMatchObject({
+      choice: 'openai/gpt-5-mini',
+      stay: false,
+      pressure: null,
+      window: '5h',
+    });
+    // Google has no key, so it was never an option.
+    expect(rec?.options.some((o) => o.id.startsWith('google/'))).toBe(false);
+    expect(rec?.options.at(-1)).toEqual({
+      id: 'anthropic/claude-opus-5-5',
+      usd: null,
+    });
+  });
+
+  it('records nothing without a session id', async () => {
+    const { send, records } = setup();
+    await send(undefined);
+    expect(records()).toEqual([]);
+  });
+});

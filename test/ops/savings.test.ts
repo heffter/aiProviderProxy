@@ -7,8 +7,10 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildSavingsReport,
+  buildShadowReport,
   NO_SESSION,
   type PricedModel,
+  type ShadowDecision,
 } from '../../src/ops/savings/report.js';
 import type { HistoryEntry } from '../../src/ops/trackers/history-sink.js';
 import { rateCard, inOut, snapshotOf } from './pricing-fixture.js';
@@ -170,5 +172,87 @@ describe('buildSavingsReport (Task 65)', () => {
       ['small', 1],
     ]);
     expect(r.sessions[0].savingsUsd).toBeCloseTo(2 * 0.009908, 9);
+  });
+});
+
+describe('buildShadowReport (Task 68.3)', () => {
+  const decision = (over: Partial<ShadowDecision> = {}): ShadowDecision => ({
+    ts: '2026-12-10T11:59:00.000Z',
+    sessionId: 's1',
+    requested: 'anthropic/claude-opus-5-5',
+    choice: 'zai/glm-5.2',
+    stay: false,
+    subscription: true,
+    ...over,
+  });
+  // A subscription request served on Opus: 1000 fresh input, 500 output.
+  const opus = (session: string) =>
+    entry({
+      provider: 'anthropic',
+      routedModel: 'claude-opus-5-5',
+      nativeModel: 'claude-opus-5-5',
+      inputTokens: 1000,
+      cacheReadTokens: 0,
+      credentialClass: 'subscription',
+      sessionId: session,
+    });
+
+  it('reports window use freed against API spend added for a subscription session', () => {
+    const r = buildShadowReport(
+      [decision()],
+      [opus('s1'), opus('s1')],
+      snapshot,
+      {},
+    );
+    expect(r).toMatchObject({
+      sessions: 1,
+      stayed: 0,
+      movedTo: { 'zai/glm-5.2': 1 },
+    });
+    // On GLM: 2 x (1000 * 1.4 + 500 * 4.4) per million.
+    expect(r.subscriptionApiUsd).toBeCloseTo(0.0072, 9);
+    // At Opus list price: 2 x (1000 * 4 + 500 * 20) per million.
+    expect(r.subscriptionListUsd).toBeCloseTo(0.028, 9);
+    expect(r.subscriptionTokens).toBe(3000);
+  });
+
+  it('compares actual and would-be cost for an API-key session', () => {
+    const apiOpus = { ...opus('s2'), credentialClass: undefined };
+    const r = buildShadowReport(
+      [decision({ sessionId: 's2', subscription: false })],
+      [apiOpus],
+      snapshot,
+      {},
+    );
+    expect(r.apiActualUsd).toBeCloseTo(0.014, 9);
+    expect(r.apiWouldBeUsd).toBeCloseTo(0.0036, 9);
+  });
+
+  it('keeps the first decision per session, counts stays, and honours the window', () => {
+    const r = buildShadowReport(
+      [
+        decision({ ts: '2026-12-10T12:30:00.000Z', choice: 'x/later' }),
+        decision(),
+        decision({ sessionId: 's3', stay: true }),
+        decision({ sessionId: 'old', ts: '2026-11-01T00:00:00.000Z' }),
+      ],
+      [opus('s1')],
+      snapshot,
+      { since: new Date('2026-12-01T00:00:00Z') },
+    );
+    expect(r.sessions).toBe(2);
+    expect(r.stayed).toBe(1);
+    expect(r.movedTo).toEqual({ 'zai/glm-5.2': 1 });
+  });
+
+  it('counts a moved session it cannot fully price', () => {
+    const r = buildShadowReport(
+      [decision({ choice: 'nobody/unpriced' })],
+      [opus('s1')],
+      snapshot,
+      {},
+    );
+    expect(r.unpriced).toBe(1);
+    expect(r.subscriptionApiUsd).toBe(0);
   });
 });
