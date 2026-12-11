@@ -14,10 +14,15 @@ order:
 
 1. `x-aipp-session-id`
 2. `x-claude-code-session-id` (Claude Code sends this one)
+3. `session_id` (Codex CLI sends this one; observed with 0.114.0, Task 55)
 
 Each binding belongs to one session, one API surface and one requested model.
 If the client switches models itself (for example `/model` in Claude Code),
-that starts a new binding.
+that starts a new binding. The origin of the session's bound state (below)
+is kept per session and surface, not per model, so a model switch does not
+forget which provider issued the state the conversation carries (Task 55).
+Before, a Codex conversation switched from `gpt-5` to `ergo` had its
+OpenAI-issued reasoning forwarded to Bedrock.
 
 | Routing mode                    | Pinned? | Behaviour                                                                                 |
 | ------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
@@ -63,7 +68,8 @@ context compaction looks like:
 
 Bindings are kept in memory and expire after `routing.session.ttlMinutes`
 (default 120) without a served turn. At most `routing.session.maxSessions`
-(default 2000) are kept; the least recently used goes first.
+(default 2000) are kept; the least recently used goes first. Each session
+takes two entries in the store, its binding and its origin record.
 
 A restart forgets all bindings. The next turn is routed afresh and pinned
 again. The continuation guard still protects any bound state, but now with
@@ -88,7 +94,11 @@ compatible only when both of these hold:
   is known.
 
 When the session's origin is unknown (no session id, or after a restart), any
-account of the issuing provider is accepted.
+account of the issuing provider is accepted. For encrypted reasoning the
+issuing provider is then presumed to be the Responses provider the request
+is routed to (OpenAI, or Bedrock for Ergo). A client that switches between
+OpenAI and Ergo without a session id is therefore not protected; send
+`x-aipp-session-id` if yours does not send one of the headers above.
 
 ### What happens to an incompatible hop
 

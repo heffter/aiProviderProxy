@@ -188,6 +188,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Security
 
+- The continuation guard recognises Codex's `session_id` header and keeps a
+  session's origin across model switches, so a Codex conversation moved
+  between OpenAI and Ergo no longer forwards one provider's encrypted
+  reasoning to the other (Task 55, review M1).
 - Response cache (when enabled): the key covers the whole request body, so
   requests that differ only in `output_format`, `mcp_servers` or similar no
   longer share an answer, and the lookup runs after tool authorization with

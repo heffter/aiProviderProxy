@@ -457,3 +457,59 @@ describe('continuation guard on /v1/responses', () => {
     expect(sent).toHaveLength(0);
   });
 });
+
+describe('a Codex session that switches provider (Task 55)', () => {
+  // Review M1: Codex sends `session_id`, which the gateway did not read, and
+  // the origin was kept per requested model, so after a switch the issuer
+  // was presumed to be the new route and the ciphertext was forwarded.
+  const withBedrock = () =>
+    harness(ok, {
+      registry: buildProviderRegistry({
+        env: { ...env, AWS_BEARER_TOKEN_BEDROCK: 'ABSK-test-key' },
+      }),
+    });
+  const codex = (body: Record<string, unknown>): GatewayRequest => {
+    const r = responses(body);
+    return { ...r, headers: { ...r.headers, session_id: 'codex-sess-1' } };
+  };
+  const reasoningInput = [
+    { type: 'reasoning', encrypted_content: 'gAAAA-secret', summary: [] },
+    { type: 'message', role: 'user', content: 'next' },
+  ];
+
+  it('refuses OpenAI-issued reasoning on Ergo', async () => {
+    const { gateway, sent } = withBedrock();
+    expect(
+      (await gateway.handle(codex({ model: 'gpt-5-nano', input: 'hi' })))
+        .status,
+    ).toBe(200);
+    const res = await gateway.handle(
+      codex({ model: 'ergo', input: reasoningInput }),
+    );
+    expect(res.status).toBe(400);
+    expect(JSON.parse(res.body)).toMatchObject({
+      error: { code: 'continuation_state_bound' },
+    });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('refuses Ergo-issued reasoning on OpenAI', async () => {
+    const { gateway, sent } = withBedrock();
+    await gateway.handle(codex({ model: 'ergo', input: 'hi' }));
+    const res = await gateway.handle(
+      codex({ model: 'gpt-5-nano', input: reasoningInput }),
+    );
+    expect(res.status).toBe(400);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('forwards reasoning back to the provider that issued it', async () => {
+    const { gateway, sent } = withBedrock();
+    await gateway.handle(codex({ model: 'ergo', input: 'hi' }));
+    const res = await gateway.handle(
+      codex({ model: 'ergo', input: reasoningInput }),
+    );
+    expect(res.status).toBe(200);
+    expect(sent[1].body).toContain('gAAAA-secret');
+  });
+});

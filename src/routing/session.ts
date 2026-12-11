@@ -77,6 +77,15 @@ export function sessionKey(
 }
 
 /**
+ * The key of a session's origin record: where its last turn was served,
+ * whatever model it asked for (Task 55). Bound state follows the provider
+ * that served the turn, so a model switch must not forget it.
+ */
+export function originKey(sessionId: string, surface: string): string {
+  return `${surface}\u0000\u0001origin\u0000${sessionId}`;
+}
+
+/**
  * A short, stable version of the routing configuration. A pin taken under a
  * different configuration is discarded, so editing routing rules takes
  * effect on running sessions at their next turn.

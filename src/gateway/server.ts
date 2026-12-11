@@ -76,6 +76,7 @@ import {
 import {
   PINNING_MODES,
   SessionBindingStore,
+  originKey,
   policyVersion,
   sessionKey,
   type SessionBinding,
@@ -769,6 +770,8 @@ interface RoutingHop {
 interface RequestSession {
   /** The binding key; absent when the client sent no session id. */
   key?: string;
+  /** The model-independent origin record's key (Task 55). */
+  originKey?: string;
   binding?: SessionBinding;
   /** Where the session's last turn was served: the bound state's origin. */
   origin?: ContinuationOrigin;
@@ -881,7 +884,8 @@ export class Gateway {
     const sessionCfg = deps.config.routing.session;
     this.sessions = new SessionBindingStore({
       ttlMs: (sessionCfg?.ttlMinutes ?? 120) * 60_000,
-      maxEntries: sessionCfg?.maxSessions ?? 2000,
+      // A session holds a binding plus its origin record (Task 55).
+      maxEntries: 2 * (sessionCfg?.maxSessions ?? 2000),
       now: deps.now,
     });
     this.accessToken = resolveSecret(deps.config.server.accessToken);
@@ -893,7 +897,9 @@ export class Gateway {
   ): string | undefined {
     return (
       header(headers, 'x-aipp-session-id') ??
-      header(headers, 'x-claude-code-session-id')
+      header(headers, 'x-claude-code-session-id') ??
+      // Codex CLI (observed with 0.114.0); Task 55.
+      header(headers, 'session_id')
     );
   }
 
@@ -951,11 +957,15 @@ export class Gateway {
       this.sessions.delete(key);
       binding = undefined;
     }
+    // The session's last served hop, whatever model it asked for: a model
+    // switch keeps the origin of the state it carries (Task 55).
+    const oKey = originKey(sessionId, surface);
     const session: RequestSession = {
       ...base,
       key,
+      originKey: oKey,
       binding,
-      origin: binding?.lastServed,
+      origin: this.sessions.get(oKey)?.lastServed ?? binding?.lastServed,
     };
     const pin = binding?.pin;
     const disabled = this.deps.registry.disabledIds?.();
@@ -996,18 +1006,29 @@ export class Gateway {
       (session.canPin
         ? { ...session.planned, reason: session.routeReason }
         : undefined);
+    const lastServed = {
+      provider: hop.provider,
+      ...(hop.accountLabel ? { account: hop.accountLabel } : {}),
+    };
     this.sessions.set(session.key, {
       ...(pin ? { pin } : {}),
-      lastServed: {
-        provider: hop.provider,
-        ...(hop.accountLabel ? { account: hop.accountLabel } : {}),
-      },
+      lastServed,
       surface: session.surface,
       policyVersion: this.policyVersion(),
       messageCount: session.messageCount,
       createdAt: existing?.createdAt ?? now,
       lastUsedAt: now,
     });
+    if (session.originKey) {
+      this.sessions.set(session.originKey, {
+        lastServed,
+        surface: session.surface,
+        policyVersion: this.policyVersion(),
+        messageCount: session.messageCount,
+        createdAt: existing?.createdAt ?? now,
+        lastUsedAt: now,
+      });
+    }
   }
 
   /** The request's provider-bound state and how the guard treats it. */
@@ -3029,7 +3050,7 @@ export class Gateway {
       true,
     );
 
-    const sessionId = header(request.headers, 'x-claude-code-session-id');
+    const sessionId = Gateway.sessionIdOf(request.headers);
     const ctx = new RequestContext(
       {
         clientProtocol: 'openai_responses',
