@@ -102,8 +102,20 @@ How it works:
    - A window is breached once booked spend plus open liability reaches its
      ceiling. At most one admission crosses a ceiling, even with concurrent
      requests.
-3. On a breach, `onBreach` decides what happens. The default is now `block`
-   (OD-6): HTTP 429 with code `budget_exceeded`, and nothing is sent.
+   - A ceiling of `0` means no ceiling for that window or for one request
+     (Task 60.1). Before, `0` breached every admission.
+3. On a breach, `onBreach` decides what happens:
+   - `block` (the default, OD-6): HTTP 429 with code `budget_exceeded`, and
+     nothing is sent;
+   - `downgrade`: while the daily or hourly ceiling is reached, a
+     `/v1/messages` request is routed to `downgradeTo` instead of its model
+     (Task 60.2). The response carries `x-aipp-downgraded`,
+     `x-aipp-original-model` and `x-aipp-downgrade-reason`. A policy rule
+     with `neverDowngrade` keeps its model, `routing.downgrade` (the
+     percent-threshold downgrade) takes precedence, and Responses and Chat
+     requests are admitted unchanged;
+   - `warn` and `alert`: the request is admitted unchanged. The breach is
+     reported only as a breach alert, which needs `alerts.enabled`.
 4. When the hop's usage event arrives, the reservation is settled:
    - known usage books the actual cost and drops the liability;
    - a complete upstream error (status and body received, for example a 429
@@ -111,9 +123,15 @@ How it works:
      `estimated`, and its liability is dropped (owner decision Q12). Otherwise
      a burst of rate limits would hold the hourly window with spend that never
      happened;
-   - unknown usage (a connection failure, or a stream cut off before its final
-     usage report) becomes `uncertain` and **keeps** its liability. It is
-     never released as $0.
+   - a hop that provably never reached the provider (connection refused, name
+     lookup failure, connect timeout, TLS certificate failure, or an egress
+     guard refusal) cannot have been billed. It is recorded as a known zero
+     and its liability is dropped (Task 60.3). Before, every failed connect
+     during a provider outage held one hop of liability, until the window
+     filled and `block` refused healthy traffic too;
+   - unknown usage (a connection that broke after the request was written,
+     or a stream cut off before its final usage report) becomes `uncertain`
+     and **keeps** its liability. It is never released as $0.
 
 Further rules:
 

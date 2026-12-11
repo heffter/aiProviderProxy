@@ -55,8 +55,28 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
   fallback hop loop of `/v1/messages`, with a distinct attempt id and budget
   admission per hop.
 
+### Removed
+
+- Retired and unavailable models are gone from the built-in tables
+  (Task 60.4). OpenAI: `gpt-4.1-nano`, `o3-mini`, `o4-mini`, `o3-pro`,
+  `gpt-5.3` (`gpt-5.3-chat`), `o1` and `gpt-4-turbo`, none of which the
+  account's `/v1/models` lists. Anthropic: the Claude 3 and 3.5 ids and the
+  `claude-*-4-latest` downgrade entries, all retired. Google: `gemini-1.5-*`,
+  `gemini-2.0-flash(-lite)`, `gemini-2.5-pro`, `gemini-2.5-flash` and
+  `gemini-3-pro-preview`, shut down. Mappings that pointed at them now point
+  at live models; notably the default downgrade sent `claude-sonnet-4-6` to
+  the retired `claude-3-5-haiku-20241022` and now uses `claude-haiku-4-5`.
+
 ### Fixed
 
+- A budget ceiling of 0 means no ceiling; it used to block every request
+  (Task 60.1).
+- `onBreach: "downgrade"` now routes `/v1/messages` to `budget.downgradeTo`
+  while a daily or hourly ceiling is reached; it used to admit the request
+  unchanged and `downgradeTo` was never read (Task 60.2).
+- A hop that never reached the provider (connection refused, DNS failure,
+  connect timeout, TLS certificate failure, egress refusal) releases its
+  budget reservation instead of holding it as `uncertain` (Task 60.3).
 - Every Codex request was recorded as `client_cancelled` with estimated
   usage: Codex hangs up as soon as `response.completed` arrives, before the
   upstream body ends. A stream whose final event reached the client is now a

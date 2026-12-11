@@ -11,6 +11,8 @@ import {
 } from '../../src/models/aliases.js';
 import { ModelRegistry, modelRecord } from '../../src/models/registry.js';
 import { supportsCapability } from '../../src/models/capabilities.js';
+import { DEFAULT_DOWNGRADE_MAPPING } from '../../src/routing/fallback.js';
+import { BUILT_IN_MODEL_MAPPING } from '../../src/routing/cross-provider.js';
 
 describe('legacy alias equivalence', () => {
   it('resolves every MODEL_MAPPING alias to the same provider/model as before', () => {
@@ -179,5 +181,66 @@ describe('capability registry and filtering', () => {
   it('defaults unregistered capabilities to unknown (not supported)', () => {
     const rec = modelRecord({ nativeId: 'x', provider: 'p' });
     expect(supportsCapability(rec.capabilities, 'tools')).toBe(false);
+  });
+});
+
+describe('no retired models in the built-in tables (Task 60.4)', () => {
+  // Evidence (2026-12-11): absent from the OpenAI account's /v1/models; listed
+  // as retired or shut down on the Anthropic and Google deprecation pages.
+  const RETIRED = [
+    'gpt-4.1-nano',
+    'o3-mini',
+    'o4-mini',
+    'o3-pro',
+    'gpt-5.3-chat',
+    'gpt-4-turbo',
+    'o1',
+    'claude-3-5-sonnet-latest',
+    'claude-3-5-sonnet-20241022',
+    'claude-3-5-haiku-latest',
+    'claude-3-5-haiku-20241022',
+    'claude-3-opus-latest',
+    'claude-3-opus-20240229',
+    'claude-sonnet-4-latest',
+    'claude-opus-4-latest',
+    'gemini-1.5-pro',
+    'gemini-1.5-flash',
+    'gemini-2.0-flash',
+    'gemini-2.0-flash-lite',
+    'gemini-2.5-pro',
+    'gemini-2.5-flash',
+    'gemini-3-pro-preview',
+  ];
+  const isRetired = (id: string) =>
+    RETIRED.some(
+      (r) =>
+        id === r ||
+        id.endsWith(`/${r}`) ||
+        id.endsWith(`/${r.replace(/-(latest|\d{8})$/, '')}`),
+    );
+
+  it('aliases, smart aliases, downgrade and family maps name none', () => {
+    const named: string[] = [];
+    for (const [k, v] of Object.entries(MODEL_MAPPING)) named.push(k, v.model);
+    for (const env of [
+      { OPENROUTER_API_KEY: 'x' },
+      { ANTHROPIC_API_KEY: 'x' },
+      { OPENAI_API_KEY: 'x' },
+      {},
+    ]) {
+      for (const v of Object.values(
+        buildSmartAliases(env as NodeJS.ProcessEnv).aliases,
+      )) {
+        named.push(v.model);
+      }
+    }
+    for (const [k, v] of Object.entries(DEFAULT_DOWNGRADE_MAPPING))
+      named.push(k, v);
+    for (const to of Object.values(BUILT_IN_MODEL_MAPPING)) {
+      for (const map of Object.values(to)) {
+        for (const [k, v] of Object.entries(map)) named.push(k, v);
+      }
+    }
+    expect(named.filter(isRetired)).toEqual([]);
   });
 });

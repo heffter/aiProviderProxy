@@ -201,7 +201,7 @@ describe('FR-ROUTE requirement coverage', () => {
 
   it('FR-ROUTE-011 requires an explicit family mapping', () => {
     expect(mapModel('claude-sonnet-4-6', 'anthropic', 'google')).toBe(
-      'gemini-2.0-flash',
+      'gemini-3-flash-preview',
     );
     expect(mapModel('unmapped-model', 'anthropic', 'google')).toBeNull();
   });

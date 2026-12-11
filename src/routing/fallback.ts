@@ -47,20 +47,14 @@ export interface DowngradeResult {
  */
 export const DEFAULT_DOWNGRADE_MAPPING: Record<string, string> = {
   // Anthropic
+  // Retired models are gone (Task 60.4): claude-sonnet-4-6 used to downgrade
+  // to claude-3-5-haiku-20241022, retired 2026-02-19.
   'claude-opus-4-6': 'claude-sonnet-4-6',
-  'claude-opus-4-latest': 'claude-sonnet-4-latest',
-  'claude-3-opus-20240229': 'claude-3-5-sonnet-20241022',
-  'claude-sonnet-4-6': 'claude-3-5-haiku-20241022',
-  'claude-sonnet-4-latest': 'claude-3-5-haiku-latest',
-  'claude-3-5-sonnet-20241022': 'claude-3-5-haiku-20241022',
-  'claude-3-5-sonnet-latest': 'claude-3-5-haiku-latest',
+  'claude-sonnet-4-6': 'claude-haiku-4-5',
   // OpenAI
   'gpt-4o': 'gpt-4o-mini',
-  'gpt-4-turbo': 'gpt-4o-mini',
-  o1: 'o3-mini',
   // Google
-  'gemini-2.5-pro': 'gemini-2.0-flash',
-  'gemini-1.5-pro': 'gemini-1.5-flash',
+  'gemini-3.1-pro-preview': 'gemini-3-flash-preview',
 };
 
 /** The default downgrade configuration: disabled, 80% threshold. */

@@ -22,7 +22,7 @@ describe('mapModel', () => {
 
   it('uses the built-in family mapping across providers', () => {
     expect(mapModel('claude-sonnet-4-6', 'anthropic', 'google')).toBe(
-      'gemini-2.0-flash',
+      'gemini-3-flash-preview',
     );
   });
 
@@ -71,8 +71,8 @@ describe('crossProviderCandidates', () => {
     expect(candidates).toEqual([
       {
         provider: 'google',
-        model: 'gemini-2.0-flash',
-        routedModel: 'gemini-2.0-flash',
+        model: 'gemini-3-flash-preview',
+        routedModel: 'gemini-3-flash-preview',
       },
       {
         provider: 'openrouter',
@@ -103,7 +103,7 @@ describe('crossProviderCandidates', () => {
     const registry = new ModelRegistry();
     registry.register(
       modelRecord({
-        nativeId: 'gemini-2.0-flash',
+        nativeId: 'gemini-3-flash-preview',
         provider: 'google',
         capabilities: {
           streaming: 'supported',
@@ -119,6 +119,6 @@ describe('crossProviderCandidates', () => {
       requiredCapabilities: ['vision'],
       registry,
     });
-    expect(candidates).toEqual([]); // gemini-2.0-flash dropped (no vision)
+    expect(candidates).toEqual([]); // gemini-3-flash-preview dropped (no vision)
   });
 });

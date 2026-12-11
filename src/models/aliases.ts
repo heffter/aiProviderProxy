@@ -18,10 +18,6 @@ export interface ResolvedModel {
 export const MODEL_MAPPING: Record<string, ResolvedModel> = {
   'claude-opus-4-5': { provider: 'anthropic', model: 'claude-opus-4-6' },
   'claude-sonnet-4': { provider: 'anthropic', model: 'claude-sonnet-4-6' },
-  'claude-3-5-sonnet': {
-    provider: 'anthropic',
-    model: 'claude-3-5-sonnet-latest',
-  },
   'claude-3-5-haiku': { provider: 'anthropic', model: 'claude-haiku-4-5' },
   'claude-haiku-4-5': { provider: 'anthropic', model: 'claude-haiku-4-5' },
   haiku: { provider: 'anthropic', model: 'claude-haiku-4-5' },
@@ -32,28 +28,19 @@ export const MODEL_MAPPING: Record<string, ResolvedModel> = {
   'gpt-4.1': { provider: 'openai', model: 'gpt-4.1' },
   'gpt-5.4': { provider: 'openai', model: 'gpt-5.4' },
   'gpt-5.4-pro': { provider: 'openai', model: 'gpt-5.4-pro' },
-  'gpt-5.3': { provider: 'openai', model: 'gpt-5.3-chat' },
   'gpt-5.2': { provider: 'openai', model: 'gpt-5.2' },
   'gpt-5.1': { provider: 'openai', model: 'gpt-5.1' },
   'gpt-5': { provider: 'openai', model: 'gpt-5.4' },
   'gpt-5-mini': { provider: 'openai', model: 'gpt-5-mini' },
   'gpt-5-nano': { provider: 'openai', model: 'gpt-5-nano' },
   'gpt-4.1-mini': { provider: 'openai', model: 'gpt-4.1-mini' },
-  'gpt-4.1-nano': { provider: 'openai', model: 'gpt-4.1-nano' },
   o3: { provider: 'openai', model: 'o3' },
-  'o3-pro': { provider: 'openai', model: 'o3-pro' },
-  'o3-mini': { provider: 'openai', model: 'o3-mini' },
-  'o4-mini': { provider: 'openai', model: 'o4-mini' },
   'gemini-3.1-pro': { provider: 'google', model: 'gemini-3.1-pro-preview' },
-  'gemini-3-pro': { provider: 'google', model: 'gemini-3-pro-preview' },
   'gemini-3-flash': { provider: 'google', model: 'gemini-3-flash-preview' },
-  'gemini-2.5-pro': { provider: 'google', model: 'gemini-2.5-pro' },
-  'gemini-2.5-flash': { provider: 'google', model: 'gemini-2.5-flash' },
   'gemini-2.5-flash-lite': {
     provider: 'google',
     model: 'gemini-2.5-flash-lite',
   },
-  'gemini-2.0-flash': { provider: 'google', model: 'gemini-2.0-flash' },
   'grok-4.20': { provider: 'xai', model: 'grok-4.20-beta' },
   'grok-4': { provider: 'xai', model: 'grok-4' },
   'grok-4-fast': { provider: 'xai', model: 'grok-4-fast' },
@@ -107,7 +94,7 @@ export function buildSmartAliases(env: NodeJS.ProcessEnv = process.env): {
         },
         'rp:fast': {
           provider: 'openrouter',
-          model: 'anthropic/claude-3-5-haiku',
+          model: 'anthropic/claude-haiku-4-5',
         },
         'rp:cheap': {
           provider: 'openrouter',
@@ -115,7 +102,7 @@ export function buildSmartAliases(env: NodeJS.ProcessEnv = process.env): {
         },
         'rp:balanced': {
           provider: 'openrouter',
-          model: 'anthropic/claude-3-5-haiku',
+          model: 'anthropic/claude-haiku-4-5',
         },
       },
     };
@@ -125,12 +112,9 @@ export function buildSmartAliases(env: NodeJS.ProcessEnv = process.env): {
       via: 'anthropic',
       aliases: {
         'rp:best': { provider: 'anthropic', model: 'claude-sonnet-4-6' },
-        'rp:fast': { provider: 'anthropic', model: 'claude-3-5-haiku-latest' },
-        'rp:cheap': { provider: 'anthropic', model: 'claude-3-5-haiku-latest' },
-        'rp:balanced': {
-          provider: 'anthropic',
-          model: 'claude-3-5-haiku-latest',
-        },
+        'rp:fast': { provider: 'anthropic', model: 'claude-haiku-4-5' },
+        'rp:cheap': { provider: 'anthropic', model: 'claude-haiku-4-5' },
+        'rp:balanced': { provider: 'anthropic', model: 'claude-haiku-4-5' },
       },
     };
   }

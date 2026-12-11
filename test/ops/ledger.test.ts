@@ -111,6 +111,23 @@ describe('soft admission', () => {
     });
   });
 
+  it('treats a ceiling of 0 as no ceiling (Task 60.1)', () => {
+    // 0 used to breach every admission, while the percent code read it as
+    // uncapped.
+    const t = {
+      dailyCommitted: 500,
+      dailyLiability: 0,
+      hourlyCommitted: 50,
+      hourlyLiability: 0,
+    };
+    const none = { dailyUsd: 0, hourlyUsd: 0, perRequestUsd: 0 };
+    expect(decideBreach(10, t, none)).toBe('none');
+    expect(decideBreach(10, t, { ...none, hourlyUsd: 40 })).toBe('hourly');
+    expect(decideBreach(10, t, { ...none, perRequestUsd: 5 })).toBe(
+      'per-request',
+    );
+  });
+
   it('decides breaches in order per-request, hourly, daily', () => {
     const t = {
       dailyCommitted: 0,

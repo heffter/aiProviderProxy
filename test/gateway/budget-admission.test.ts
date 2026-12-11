@@ -252,6 +252,87 @@ describe('admission on every surface', () => {
   });
 });
 
+describe('onBreach downgrade (Task 60.2)', () => {
+  // Before, `downgrade` admitted the breaching request unchanged and
+  // budget.downgradeTo was never read.
+  const sentModel = (req: TransportRequest) =>
+    (JSON.parse(req.body as string) as { model: string }).model;
+
+  it('sends a request to downgradeTo once a window ceiling is reached', async () => {
+    // One haiku call books $0.0015, over the $0.001 hourly ceiling.
+    const { gateway, sent } = harness({
+      budget: budgetConfig({ hourlyUsd: 0.001, onBreach: 'downgrade' }),
+    });
+    expect((await gateway.handle(messages())).status).toBe(200);
+    const res = await gateway.handle(messages('claude-sonnet-4-5'));
+    expect(res.status).toBe(200);
+    expect(sentModel(sent[1])).toBe('claude-haiku-4-5');
+    expect(res.headers['x-aipp-downgraded']).toBe('true');
+    expect(res.headers['x-aipp-original-model']).toBe('claude-sonnet-4-5');
+    expect(res.headers['x-aipp-downgrade-reason']).toContain('hourly');
+  });
+
+  it('leaves the model alone below the ceiling and under block', async () => {
+    const below = harness({ budget: budgetConfig({ onBreach: 'downgrade' }) });
+    const r1 = await below.gateway.handle(messages('claude-sonnet-4-5'));
+    expect(sentModel(below.sent[0])).toBe('claude-sonnet-4-5');
+    expect(r1.headers['x-aipp-downgraded']).toBeUndefined();
+
+    const block = harness({
+      budget: budgetConfig({ hourlyUsd: 0.001, onBreach: 'block' }),
+    });
+    await block.gateway.handle(messages());
+    expect(
+      (await block.gateway.handle(messages('claude-sonnet-4-5'))).status,
+    ).toBe(429);
+    expect(block.sent).toHaveLength(1);
+  });
+});
+
+describe('a hop that never reached the provider (Task 60.3)', () => {
+  // undici wraps the socket error: TypeError('fetch failed', { cause }).
+  const fetchFailed = (code: string) =>
+    new TypeError('fetch failed', {
+      cause: Object.assign(new Error(code), { code }),
+    });
+  const noFallback = (() => {
+    const c = defaultConfig();
+    c.routing.retry.maxRetries = 0;
+    return c;
+  })();
+
+  for (const code of [
+    'ECONNREFUSED',
+    'ENOTFOUND',
+    'UND_ERR_CONNECT_TIMEOUT',
+    'AIPP_EGRESS_BLOCKED',
+  ]) {
+    it(`releases the reservation after ${code}`, async () => {
+      const { gateway, budget } = harness({
+        config: noFallback,
+        respond: () => {
+          throw fetchFailed(code);
+        },
+      });
+      expect((await gateway.handle(messages())).status).toBeGreaterThanOrEqual(
+        500,
+      );
+      expect(await budget.ledger.listOpen()).toEqual([]);
+    });
+  }
+
+  it('keeps the liability when the connection dropped after sending', async () => {
+    const { gateway, budget } = harness({
+      config: noFallback,
+      respond: () => {
+        throw fetchFailed('ECONNRESET');
+      },
+    });
+    await gateway.handle(messages());
+    expect(await budget.ledger.listOpen()).toHaveLength(1);
+  });
+});
+
 describe('fallback hops are admitted separately', () => {
   it('a complete upstream error releases its liability, the winner settles', async () => {
     const config = defaultConfig();

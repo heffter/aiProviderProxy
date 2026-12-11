@@ -29,6 +29,7 @@ import {
   type IdGen,
   type TerminalState,
 } from '../lifecycle/index.js';
+import { requestNeverSent } from '../providers/errors.js';
 import { ProviderRegistryError } from '../providers/registry.js';
 import type {
   CanonicalProviderRequest,
@@ -1871,6 +1872,8 @@ export class Gateway {
       httpStatus?: number;
       providerRequestId?: string;
       usage?: ProviderUsage;
+      /** Never reached the provider: a known zero (Task 60.3). */
+      notDispatched?: boolean;
       provenance?: UsageProvenance;
     },
   ): void {
@@ -2130,7 +2133,7 @@ export class Gateway {
     // (fallbackTrigger 'downgrade'), not a post-failure hop. A policy that pins
     // the model (neverDowngrade) suppresses it (FR-ROUTE-015).
     const dgCfg = this.deps.config.routing.downgrade;
-    const downgrade = route.neverDowngrade
+    let downgrade = route.neverDowngrade
       ? checkDowngrade(resolved.model, 0, {
           enabled: false,
           thresholdPercent: 100,
@@ -2144,6 +2147,20 @@ export class Gateway {
               ? dgCfg.mapping
               : DEFAULT_DOWNGRADE_MAPPING,
         });
+    // A reached budget ceiling under onBreach 'downgrade' routes to
+    // budget.downgradeTo (Task 60.2); the threshold downgrade above wins.
+    const breach =
+      route.neverDowngrade || downgrade.downgraded
+        ? undefined
+        : this.deps.budget?.breachDowngrade();
+    if (breach && breach.model !== resolved.model) {
+      downgrade = {
+        downgraded: true,
+        originalModel: resolved.model,
+        newModel: breach.model,
+        reason: `budget ${breach.breachType} ceiling reached (onBreach: downgrade)`,
+      };
+    }
 
     // Ordered hop queue: the (possibly downgraded) primary, then the
     // capability-filtered cross-provider fallbacks from the routing decision.
@@ -2585,6 +2602,9 @@ export class Gateway {
           { signal: request.signal, stream: parsed.request.stream },
         );
       } catch (cause) {
+        // A hop that never reached the provider is a known zero, so its
+        // reservation is released (Task 60.3).
+        const neverSent = requestNeverSent(cause);
         // A client disconnect surfaces as an abort; disambiguate it from an
         // upstream timeout (which the classifier cannot tell apart) so the
         // attempt is recorded as client_cancelled (FR-ANTH-016, FR-USAGE-012).
@@ -2611,12 +2631,20 @@ export class Gateway {
             admissible,
           ))
         ) {
-          this.emitAttempt(ctx, attempt, { success: false, outcome: category });
+          this.emitAttempt(ctx, attempt, {
+            success: false,
+            outcome: category,
+            notDispatched: neverSent,
+          });
           lastFailure = failure;
           continue;
         }
         ctx.complete(categoryToTerminalState(category));
-        this.emit(ctx, attempt, { success: false, outcome: category });
+        this.emit(ctx, attempt, {
+          success: false,
+          outcome: category,
+          notDispatched: neverSent,
+        });
         return failure;
       }
 
@@ -3405,6 +3433,9 @@ export class Gateway {
           { signal: request.signal, stream: parsed.request.stream },
         );
       } catch (cause) {
+        // A hop that never reached the provider is a known zero, so its
+        // reservation is released (Task 60.3).
+        const neverSent = requestNeverSent(cause);
         const category: ErrorCategory = request.signal?.aborted
           ? 'client_cancelled'
           : adapter.classifyError({ cause });
@@ -3426,12 +3457,20 @@ export class Gateway {
             admissible,
           )
         ) {
-          this.emitAttempt(ctx, attempt, { success: false, outcome: category });
+          this.emitAttempt(ctx, attempt, {
+            success: false,
+            outcome: category,
+            notDispatched: neverSent,
+          });
           lastFailure = failure;
           continue;
         }
         ctx.complete(categoryToTerminalState(category));
-        this.emit(ctx, attempt, { success: false, outcome: category });
+        this.emit(ctx, attempt, {
+          success: false,
+          outcome: category,
+          notDispatched: neverSent,
+        });
         return failure;
       }
 
@@ -4004,6 +4043,9 @@ export class Gateway {
           },
         );
       } catch (cause) {
+        // A hop that never reached the provider is a known zero, so its
+        // reservation is released (Task 60.3).
+        const neverSent = requestNeverSent(cause);
         const category: ErrorCategory = request.signal?.aborted
           ? 'client_cancelled'
           : adapter.classifyError({ cause });
@@ -4024,12 +4066,20 @@ export class Gateway {
             accountCursor,
           )
         ) {
-          this.emitAttempt(ctx, attempt, { success: false, outcome: category });
+          this.emitAttempt(ctx, attempt, {
+            success: false,
+            outcome: category,
+            notDispatched: neverSent,
+          });
           lastFailure = failure;
           continue;
         }
         ctx.complete(categoryToTerminalState(category));
-        this.emit(ctx, attempt, { success: false, outcome: category });
+        this.emit(ctx, attempt, {
+          success: false,
+          outcome: category,
+          notDispatched: neverSent,
+        });
         return failure;
       }
 

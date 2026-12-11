@@ -12,7 +12,12 @@ import { isLoopbackHost } from '../config/loader.js';
 import type { CredentialRef } from '../config/schema.js';
 import { DEFAULT_CREDENTIAL_MODE } from '../gateway/credential-policy.js';
 import type { RouteExplanation } from '../gateway/server.js';
-import type { Reservation, WindowTotals } from '../ops/budget/ledger.js';
+import {
+  ceilingReached,
+  overPerRequest,
+  type Reservation,
+  type WindowTotals,
+} from '../ops/budget/ledger.js';
 import type { PricingStats } from '../ops/pricing/store.js';
 import { PINNING_MODES } from '../routing/session.js';
 
@@ -325,13 +330,19 @@ export function explainReport(
       lines.push('   admission: unpriced model, admitted with no liability');
     } else {
       const reasons: string[] = [];
-      if (liability > b.perRequestUsd) {
+      if (overPerRequest(liability, b.perRequestUsd)) {
         reasons.push(`over per-request ${usd(b.perRequestUsd, 2)}`);
       }
-      if (t && t.dailyCommitted + t.dailyLiability >= b.dailyUsd) {
+      if (
+        t &&
+        ceilingReached(t.dailyCommitted + t.dailyLiability, b.dailyUsd)
+      ) {
         reasons.push('daily window full');
       }
-      if (t && t.hourlyCommitted + t.hourlyLiability >= b.hourlyUsd) {
+      if (
+        t &&
+        ceilingReached(t.hourlyCommitted + t.hourlyLiability, b.hourlyUsd)
+      ) {
         reasons.push('hourly window full');
       }
       const verdict =

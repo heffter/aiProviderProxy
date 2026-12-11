@@ -30,14 +30,12 @@ export const BUILT_IN_MODEL_MAPPING: ModelFamilyMapping = {
       'claude-opus-4-6': 'anthropic/claude-opus-4-6',
       'claude-sonnet-4-6': 'anthropic/claude-sonnet-4-6',
       'claude-haiku-4-5': 'anthropic/claude-haiku-4-5',
-      'claude-3-5-sonnet-latest': 'anthropic/claude-3-5-sonnet',
-      'claude-3-5-haiku-latest': 'anthropic/claude-3-5-haiku',
-      'claude-3-opus-latest': 'anthropic/claude-3-opus',
     },
     google: {
-      'claude-opus-4-6': 'gemini-2.0-flash',
-      'claude-sonnet-4-6': 'gemini-2.0-flash',
-      'claude-haiku-4-5': 'gemini-2.0-flash-lite',
+      // gemini-2.0-flash(-lite) were shut down on 2026-06-01 (Task 60.4).
+      'claude-opus-4-6': 'gemini-3.1-pro-preview',
+      'claude-sonnet-4-6': 'gemini-3-flash-preview',
+      'claude-haiku-4-5': 'gemini-2.5-flash-lite',
     },
   },
   openai: {
@@ -45,8 +43,6 @@ export const BUILT_IN_MODEL_MAPPING: ModelFamilyMapping = {
       'gpt-4o': 'openai/gpt-4o',
       'gpt-4o-mini': 'openai/gpt-4o-mini',
       'gpt-4.1': 'openai/gpt-4.1',
-      o1: 'openai/o1',
-      'o3-mini': 'openai/o3-mini',
     },
     anthropic: {
       'gpt-4o': 'claude-sonnet-4-6',

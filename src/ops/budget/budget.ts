@@ -25,6 +25,7 @@ import {
   type LiabilitySettings,
 } from './liability.js';
 import {
+  ceilingReached,
   decideBreach,
   LedgerBusyError,
   SqliteLedgerStore,
@@ -402,6 +403,23 @@ export class BudgetManager {
     return { ...this.allowDecision(), thresholdsCrossed: this.newThresholds() };
   }
 
+  /**
+   * The model to route to while a daily or hourly ceiling is reached and
+   * `onBreach` is `downgrade` (Task 60.2), else undefined. The per-request
+   * ceiling depends on one hop's estimate and is checked at admission.
+   */
+  breachDowngrade():
+    { model: string; breachType: 'daily' | 'hourly' } | undefined {
+    if (!this.config.enabled || this.config.onBreach !== 'downgrade') {
+      return undefined;
+    }
+    const decision = this.check();
+    if (decision.breachType !== 'daily' && decision.breachType !== 'hourly') {
+      return undefined;
+    }
+    return { model: this.config.downgradeTo, breachType: decision.breachType };
+  }
+
   /** Daily thresholds reached (spend plus liability) and not yet fired today. */
   private newThresholds(): number[] {
     const percent = this.dailyPercent();
@@ -685,9 +703,9 @@ export class BudgetManager {
   getStatus(): BudgetStatus {
     this.ensureWindows();
     let breachType: BreachType = 'none';
-    if (this.hourlyCache >= this.config.hourlyUsd) {
+    if (ceilingReached(this.hourlyCache, this.config.hourlyUsd)) {
       breachType = 'hourly';
-    } else if (this.dailyCache >= this.config.dailyUsd) {
+    } else if (ceilingReached(this.dailyCache, this.config.dailyUsd)) {
       breachType = 'daily';
     }
     return {

@@ -70,6 +70,44 @@ export function classifyConnectionError(
   return 'provider_connection_error';
 }
 
+/**
+ * Error codes raised before any request byte reached the provider: the
+ * connection, name lookup or TLS handshake failed, or the egress guard
+ * refused the destination. A reset or broken pipe may come after the request
+ * was written, so it is not here.
+ */
+const NEVER_SENT_CODES: ReadonlySet<string> = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'CERT_HAS_EXPIRED',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'AIPP_EGRESS_BLOCKED',
+]);
+
+/**
+ * Whether a thrown transport error proves the request never reached the
+ * provider (Task 60.3), so it cannot have been billed. Follows the `cause`
+ * chain, since fetch wraps the socket error in a TypeError.
+ */
+export function requestNeverSent(cause: unknown): boolean {
+  let current: unknown = cause;
+  for (let depth = 0; depth < 5 && current; depth += 1) {
+    const code = asErrorLike(current).code;
+    if (typeof code === 'string' && NEVER_SENT_CODES.has(code.toUpperCase())) {
+      return true;
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 /** Map a bare HTTP status to a canonical category. */
 export function classifyHttpStatus(status: number): ErrorCategory {
   if (status === 400 || status === 422) {

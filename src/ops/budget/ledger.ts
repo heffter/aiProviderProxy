@@ -587,20 +587,43 @@ export class SqliteLedgerStore implements LedgerStore {
 }
 
 /** Which ceiling (if any) admitting `liability` on top of `totals` breaches. */
+/**
+ * Whether spend has reached a window ceiling. A ceiling of 0 (or less) means
+ * no ceiling (Task 60.1), as the percent reporting already read it.
+ */
+export function ceilingReached(used: number, ceiling: number): boolean {
+  return ceiling > 0 && used >= ceiling;
+}
+
+/** Whether one hop's liability is over the per-request ceiling (0 = none). */
+export function overPerRequest(liability: number, ceiling: number): boolean {
+  return ceiling > 0 && liability > ceiling;
+}
+
 export function decideBreach(
   liability: number,
   totals: WindowTotals,
   policy: Pick<AdmissionPolicy, 'dailyUsd' | 'hourlyUsd' | 'perRequestUsd'>,
 ): LedgerBreach {
-  if (liability > policy.perRequestUsd) {
+  if (overPerRequest(liability, policy.perRequestUsd)) {
     return 'per-request';
   }
   // Soft limit: admit while the window, open liability included, is still
   // under the ceiling; at most one admission crosses it.
-  if (totals.hourlyCommitted + totals.hourlyLiability >= policy.hourlyUsd) {
+  if (
+    ceilingReached(
+      totals.hourlyCommitted + totals.hourlyLiability,
+      policy.hourlyUsd,
+    )
+  ) {
     return 'hourly';
   }
-  if (totals.dailyCommitted + totals.dailyLiability >= policy.dailyUsd) {
+  if (
+    ceilingReached(
+      totals.dailyCommitted + totals.dailyLiability,
+      policy.dailyUsd,
+    )
+  ) {
     return 'daily';
   }
   return 'none';
