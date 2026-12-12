@@ -81,6 +81,42 @@ export const protocolsSchema = z
   })
   .passthrough();
 
+/** Per-provider limits (Task 77); see docs/provider-limits.md. */
+export const providerLimitsSchema = z
+  .object({
+    /** USD per `period`; reaching it skips the provider until the period ends. */
+    budgetUsd: z.number().positive().optional(),
+    /** `1d` and `1mo` are UTC calendar periods; `7d`, `30d` roll by UTC day. */
+    period: z.enum(['1d', '7d', '30d', '1mo']).default('1mo'),
+    /** Requests per minute. */
+    rpm: z.number().int().positive().optional(),
+    /** Tokens per minute, input (cached included) plus output. */
+    tpm: z.number().int().positive().optional(),
+    /** Allowed models; a trailing `*` matches a prefix. Absent: all. */
+    models: z.array(z.string().min(1)).min(1).optional(),
+    /** Percent-of-budget thresholds that alert once per period. */
+    alertThresholds: z
+      .array(z.number().positive().max(100))
+      .default([50, 80, 95]),
+  })
+  .strict();
+
+/**
+ * Per-subscription settings (Task 77), keyed by subscription: `claude` (the
+ * Claude plan through OAuth passthrough) and `codex` (Task 47). Each field
+ * overrides the global default it names.
+ */
+export const subscriptionSettingsSchema = z
+  .object({
+    /** Overrides routing.dynamic.softLimit for this subscription. */
+    softLimit: z.number().min(0).max(1).optional(),
+    /** Overrides routing.dynamic.hardLimit for this subscription. */
+    hardLimit: z.number().min(0).max(1).optional(),
+    /** Overrides subscriptionWindows.thresholds for this subscription. */
+    alertThresholds: z.array(z.number().positive().max(100)).optional(),
+  })
+  .strict();
+
 export const providerSchema = z
   .object({
     enabled: z.boolean().default(true),
@@ -99,6 +135,12 @@ export const providerSchema = z
      * always uses the configured key and ignores client credentials.
      */
     credentialMode: z.enum(['configured', 'client-passthrough']).optional(),
+    /**
+     * Per-provider limits (Task 77): a budget per period, requests and
+     * tokens per minute, allowed models. A provider over a limit is skipped
+     * in routing; only API spend counts, never subscription use.
+     */
+    limits: providerLimitsSchema.optional(),
   })
   .passthrough();
 
@@ -545,6 +587,14 @@ export const configSchema = z
     cache: cacheSchema.prefault({}),
     alerts: alertsSchema.prefault({}),
     subscriptionWindows: subscriptionWindowsSchema.prefault({}),
+    /** Per-subscription overrides (Task 77): `claude`, `codex`. */
+    subscriptions: z
+      .object({
+        claude: subscriptionSettingsSchema.optional(),
+        codex: subscriptionSettingsSchema.optional(),
+      })
+      .strict()
+      .prefault({}),
     anomaly: anomalySchema.prefault({}),
     contentLog: contentLogSchema.prefault({}),
     mesh: meshSchema.prefault({}),

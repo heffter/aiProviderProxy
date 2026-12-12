@@ -46,7 +46,12 @@ later. Live mode is not built yet.
    - below `softLimit` (default 0.8, i.e. projected to end at 80%) the
      factor is 0;
    - it rises linearly to 1 at `hardLimit` (default 1.0);
-   - a refused or used-up window makes the subscription unavailable.
+   - a refused or used-up window makes the subscription unavailable;
+   - `subscriptions.claude.softLimit` and `hardLimit` override both limits
+     for the Claude subscription ([provider-limits.md](provider-limits.md)).
+
+   A candidate whose provider is over one of its `providers.<id>.limits` is
+   not proposed.
 
    So as the 7-day window runs ahead of pace, simple work moves to cheap
    models first, and the window that is left goes to the work that needs it.

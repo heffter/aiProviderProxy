@@ -27,6 +27,7 @@ import type {
   ProviderAdapterConfig,
 } from '../providers/types.js';
 import { resolveCredential } from '../config/credentials.js';
+import type { ProviderLimits } from '../ops/limits/provider-limits.js';
 import type { CredentialRef } from '../config/schema.js';
 
 /** The fields of a `providers.<id>` config entry the registry applies (Task 24). */
@@ -36,6 +37,8 @@ export interface ProviderEntryConfig {
   credential?: CredentialRef;
   /** `providers.bedrock.region` (Task 39). */
   region?: string;
+  /** `providers.<id>.limits` (Task 77); enforced by the gateway, not here. */
+  limits?: ProviderLimits;
 }
 
 export interface BuildRegistryDeps {

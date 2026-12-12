@@ -332,6 +332,52 @@ describe('providers config reaches the runtime registry (Task 24)', () => {
   });
 });
 
+describe('provider limits reach the runtime (Task 77)', () => {
+  it('registers the limits sink and refuses a model outside the list', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'aipp-runtime-limits-'));
+    process.env.AIPP_TEST_OPENAI_KEY = 'sk-from-config-ref';
+    const config = defaultConfig();
+    (config.providers as Record<string, unknown>).openai = {
+      enabled: true,
+      allowPrivateNetwork: false,
+      credential: { type: 'env', name: 'AIPP_TEST_OPENAI_KEY' },
+      limits: { period: '1mo', alertThresholds: [80], models: ['gpt-5*'] },
+    };
+    const { transport, requests } = recordingTransport();
+    const runtime = createGatewayRuntime(config, { home, transport });
+    try {
+      expect(runtime.sinks.getStats('provider-limits')).toBeDefined();
+      const res = await runtime.gateway.handle({
+        method: 'POST',
+        url: '/v1/chat/completions',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'gpt-4o',
+          messages: [{ role: 'user', content: 'hi' }],
+        }),
+      });
+      expect(res.status).toBe(403);
+      expect(res.body).toContain('limits:model:openai');
+      expect(requests.some((r) => r.url.includes('openai.com'))).toBe(false);
+    } finally {
+      await runtime.stop();
+      delete process.env.AIPP_TEST_OPENAI_KEY;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('registers no limits sink when no provider has limits', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'aipp-runtime-nolimits-'));
+    const runtime = createGatewayRuntime(defaultConfig(), { home });
+    try {
+      expect(runtime.sinks.getStats('provider-limits')).toBeUndefined();
+    } finally {
+      await runtime.stop();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('Tokemetry price snapshot in the runtime (Task 25)', () => {
   it('fetches rate cards with the bearer token and saves the snapshot', async () => {
     const home = mkdtempSync(join(tmpdir(), 'aipp-runtime-pricing-'));

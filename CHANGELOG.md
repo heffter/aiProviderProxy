@@ -6,6 +6,12 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Per-provider limits (Task 77): `providers.<id>.limits` sets a budget per
+  period (`1d`, `7d`, `30d`, `1mo`), requests and tokens per minute, allowed
+  models and alert thresholds; a provider over a limit is skipped in routing.
+  `subscriptions.claude` / `codex` override the window soft and hard limits
+  and alert thresholds. `assets/config.schema.json` (and
+  `aipp config schema`) give editors a JSON Schema of config.json.
 - `{type: "dotenv", path, name}` credential references (Task 76): every
   provider key in one user-only `secrets.env`; an empty entry is a warning,
   not a failed startup.

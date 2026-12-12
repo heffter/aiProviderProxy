@@ -70,6 +70,9 @@ A restart does not repeat an alert.
 }
 ```
 
+`subscriptions.claude.alertThresholds` overrides `thresholds` for the Claude
+subscription ([provider-limits.md](provider-limits.md)).
+
 `subscriptionWindows` is on by default. Turning it off stops the readings,
 the warnings and the quota section.
 

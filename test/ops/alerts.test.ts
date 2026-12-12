@@ -56,6 +56,26 @@ describe('AlertManager', () => {
     expect(m.getRecent()[0].type).toBe('anomaly'); // newest first
   });
 
+  it('records provider budget alerts, one per period and threshold (Task 77)', () => {
+    const m = manager(config());
+    const a = {
+      provider: 'zai',
+      threshold: 80,
+      spendUsd: 8.5,
+      budgetUsd: 10,
+      period: '1mo',
+      periodKey: '2026-12',
+    };
+    const first = m.fireProviderLimit(a);
+    expect(first?.severity).toBe('warning');
+    expect(first?.message).toBe(
+      'Provider zai at 80% of its 1mo budget ($8.50 / $10)',
+    );
+    expect(m.fireProviderLimit(a)).toBeNull();
+    expect(m.fireProviderLimit({ ...a, periodKey: '2027-01' })).not.toBeNull();
+    expect(m.fireProviderLimit({ ...a, provider: 'deepseek' })).not.toBeNull();
+  });
+
   it('records subscription-window alerts, one per window reset (Task 67)', () => {
     const m = manager(config());
     const a = {

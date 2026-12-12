@@ -10,6 +10,7 @@
  * driven in tests without spawning processes or touching the real home dir.
  */
 
+import { configJsonSchemaText } from '../config/json-schema.js';
 import { join } from 'node:path';
 import { BIN_NAME, DISPLAY_NAME, PRODUCT_NAME } from '../identity.js';
 import {
@@ -250,6 +251,7 @@ function helpText(): string {
     'Commands:',
     '  start                     Start the gateway',
     '  config show               Print the effective config with secrets redacted',
+    '  config schema             Print the JSON Schema of config.json for editors',
     '  content-log on|off|status Toggle or show request/response content logging',
     '  tokemetry status|dlq      Show exporter health or dead-lettered events',
     '  policy replay|explain     Simulate a policy over the routing log, or explain one route',
@@ -1288,7 +1290,11 @@ export async function runCli(
       if (args[0] === 'show') {
         return cmdConfigShow(io, file);
       }
-      io.err('usage: aipp config show');
+      if (args[0] === 'schema') {
+        io.out(configJsonSchemaText().trimEnd());
+        return 0;
+      }
+      io.err('usage: aipp config show|schema');
       return 2;
     case 'content-log':
       return cmdContentLog(args, io, file);

@@ -198,4 +198,26 @@ describe('dynamic routing shadow mode', () => {
     const oss = records().find((r) => r.sessionId === 'oss');
     expect(oss?.choice).toBe('deepseek/deepseek-chat');
   });
+
+  it('uses subscriptions.claude limits over the global ones (Task 77)', async () => {
+    const half = { 'anthropic-ratelimit-unified-5h-utilization': '0.5' };
+    const global = setup(half);
+    await global.send('warm');
+    await global.send('next');
+    expect(global.records().find((r) => r.sessionId === 'next')?.stay).toBe(
+      true,
+    );
+    const own = setup(half, (c) => {
+      c.subscriptions.claude = { softLimit: 0.3, hardLimit: 0.5 };
+    });
+    // Both setups log to the same file; distinct sessions keep them apart.
+    await own.send('own-warm');
+    await own.send('own-next');
+    expect(own.records().find((r) => r.sessionId === 'own-next')).toMatchObject(
+      {
+        stay: false,
+        choice: 'openai/gpt-5-mini',
+      },
+    );
+  });
 });

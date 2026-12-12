@@ -147,6 +147,11 @@ Each `providers.<id>` entry accepts:
   `configured` always uses the configured key. Anthropic's
   `subscriptionPassthrough` controls Claude subscription logins. See
   [docs/subscription-credentials.md](docs/subscription-credentials.md).
+- `limits`: a budget per period, requests and tokens per minute and the
+  allowed models; a provider over a limit is skipped in routing. See
+  [docs/provider-limits.md](docs/provider-limits.md), which also covers
+  `subscriptions.<name>` and the JSON Schema for editors
+  (`assets/config.schema.json`, `aipp config schema`).
 - `enabled: false`: turn the provider off. Requests for its models are
   answered with an error that names the setting, and it is never used as a
   fallback.

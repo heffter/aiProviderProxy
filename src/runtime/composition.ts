@@ -52,6 +52,11 @@ import {
   WINDOWS_FILE,
 } from '../ops/subscription/windows.js';
 import { dataFile } from '../ops/trackers/paths.js';
+import {
+  PROVIDER_LIMITS_FILE,
+  ProviderLimitTracker,
+  type ProviderLimits,
+} from '../ops/limits/provider-limits.js';
 import { SHADOW_FILE, ShadowRecorder } from '../routing/dynamic-shadow.js';
 import { EventSinkRegistry } from '../lifecycle/event-sinks.js';
 import {
@@ -62,6 +67,7 @@ import {
   RoutingLogSink,
   BudgetManager,
   BudgetSink,
+  estimateEventCost,
   ResponseCache,
   MeshStore,
   MeshSink,
@@ -231,11 +237,22 @@ export function createGatewayRuntime(
   // Only budgets and cost anomaly detection need prices. The snapshot is
   // persisted so a restart has prices before the first refresh completes.
   const anomalyOn = config.anomaly.enabled && config.alerts.enabled;
+  // Task 77: providers with limits; a budget among them needs prices.
+  const limitedProviders = Object.fromEntries(
+    Object.entries(
+      config.providers as Record<string, ProviderEntryConfig | undefined>,
+    ).flatMap(([id, e]) => (e?.limits ? [[id, e.limits]] : [])),
+  ) as Record<string, ProviderLimits>;
+  const limitsOn = Object.keys(limitedProviders).length > 0;
+  const limitBudgetsOn = Object.values(limitedProviders).some(
+    (l) => l.budgetUsd !== undefined,
+  );
   let pricing: PriceSnapshotStore | undefined;
   if (
     config.budget.useTokemetryPricing &&
     (config.budget.enabled ||
       anomalyOn ||
+      limitBudgetsOn ||
       config.routing.dynamic.mode !== 'off')
   ) {
     const tk = config.integrations.tokemetry;
@@ -287,7 +304,10 @@ export function createGatewayRuntime(
   let alerts: AlertManager | undefined;
   if (
     config.alerts.enabled &&
-    (anomalyOn || config.budget.enabled || config.subscriptionWindows.enabled)
+    (anomalyOn ||
+      config.budget.enabled ||
+      config.subscriptionWindows.enabled ||
+      limitBudgetsOn)
   ) {
     alerts = new AlertManager(config.alerts, {
       dir: home,
@@ -310,7 +330,10 @@ export function createGatewayRuntime(
   if (config.subscriptionWindows.enabled) {
     subscriptionWindows = new SubscriptionWindowTracker({
       file: dataFile(WINDOWS_FILE, home),
-      thresholds: config.subscriptionWindows.thresholds,
+      // Task 77: subscriptions.claude.alertThresholds overrides the default.
+      thresholds:
+        config.subscriptions.claude?.alertThresholds ??
+        config.subscriptionWindows.thresholds,
       now,
       onThreshold: (a) => {
         warn(
@@ -320,6 +343,25 @@ export function createGatewayRuntime(
         alerts?.fireSubscriptionWindow(a);
       },
     });
+  }
+
+  // --- Per-provider limits (Task 77, config-gated) ---------------------------
+  let providerLimits: ProviderLimitTracker | undefined;
+  if (limitsOn) {
+    providerLimits = new ProviderLimitTracker({
+      limits: limitedProviders,
+      file: dataFile(PROVIDER_LIMITS_FILE, home),
+      now,
+      price: (event) => estimateEventCost(event, pricing?.current()),
+      onThreshold: (a) => {
+        warn(
+          `limits: ${a.provider} at ${a.threshold}% of its ${a.period} budget ` +
+            `($${a.spendUsd.toFixed(2)} / $${a.budgetUsd})`,
+        );
+        alerts?.fireProviderLimit(a);
+      },
+    });
+    sinks.register(providerLimits);
   }
 
   // --- Budget: manager + gate + spend sink (config-gated) --------------------
@@ -421,6 +463,7 @@ export function createGatewayRuntime(
     outbox,
     budget,
     subscriptionWindows,
+    ...(providerLimits ? { providerLimits } : {}),
     ...(config.routing.dynamic.mode === 'shadow'
       ? {
           dynamicShadow: new ShadowRecorder({

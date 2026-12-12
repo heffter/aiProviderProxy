@@ -182,6 +182,33 @@ export class AlertManager {
     );
   }
 
+  /**
+   * Fire a per-provider budget alert (Task 77). The tracker raises each
+   * provider, period and threshold once; the period is in the dedup key, so
+   * a new period alerts again.
+   */
+  fireProviderLimit(a: {
+    provider: string;
+    threshold: number;
+    spendUsd: number;
+    budgetUsd: number;
+    period: string;
+    periodKey: string;
+  }): Alert | null {
+    const key = `provider:${a.provider}:${a.periodKey}:${a.threshold}`;
+    if (!this.config.enabled || this.isDuplicate(key)) {
+      return null;
+    }
+    const severity: AlertSeverity =
+      a.threshold >= 95 ? 'critical' : a.threshold >= 80 ? 'warning' : 'info';
+    return this.createAlert(
+      'threshold',
+      `Provider ${a.provider} at ${a.threshold}% of its ${a.period} budget ($${a.spendUsd.toFixed(2)} / $${a.budgetUsd})`,
+      severity,
+      { ...a },
+    );
+  }
+
   /** Fire a budget-breach alert (a limit was exceeded). */
   fireBreach(
     breachType: string,

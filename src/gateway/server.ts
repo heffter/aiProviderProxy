@@ -200,6 +200,7 @@ import {
   finiteOrNull,
   type ShadowRecorder,
 } from '../routing/dynamic-shadow.js';
+import type { ProviderLimitTracker } from '../ops/limits/provider-limits.js';
 import {
   applyTransformHeader,
   nativeBody,
@@ -313,6 +314,11 @@ export interface GatewayDeps {
   subscriptionWindows?: SubscriptionWindowTracker;
   /** Dynamic-routing shadow log (Task 68.2); present in shadow mode only. */
   dynamicShadow?: ShadowRecorder;
+  /**
+   * Per-provider limits (Task 77): a hop to a provider over its budget,
+   * rate or model list is skipped like any other ineligible hop.
+   */
+  providerLimits?: ProviderLimitTracker;
   /**
    * Response cache. On a hit the cached body is returned and a local-only event
    * is emitted (excluded from Tokemetry export, since no provider tokens were
@@ -1312,9 +1318,18 @@ export class Gateway {
       model,
       project: projectFromHeader(header(headers, PROJECT_HEADER)),
     });
-    return region.allowed
-      ? decision
-      : { status: 'disallowed', reason: region.reason };
+    if (!region.allowed) {
+      return { status: 'disallowed', reason: region.reason };
+    }
+    // Task 77: provider limits bound API spend only; a subscription hop
+    // costs nothing extra and has its own windows.
+    if (credential !== 'subscription') {
+      const limit = this.deps.providerLimits?.check(provider, model);
+      if (limit && !limit.allowed) {
+        return { status: 'disallowed', reason: limit.reason ?? 'limits' };
+      }
+    }
+    return decision;
   }
 
   /**
@@ -1608,6 +1623,11 @@ export class Gateway {
         if (
           rates &&
           region.allowed &&
+          (this.deps.providerLimits?.check(
+            provider,
+            id.slice(id.indexOf('/') + 1),
+          ).allowed ??
+            true) &&
           this.deps.registry.has(provider) &&
           !this.deps.registry.disabledIds?.().has(provider) &&
           (this.deps.registry.hasKey?.(provider) ?? false)
@@ -1617,8 +1637,17 @@ export class Gateway {
       }
       const account = subscriptionAccount(headers);
       const reading = this.deps.subscriptionWindows?.snapshotFor(account);
+      // Task 77: subscriptions.claude may override the global limits.
+      const own = this.deps.config.subscriptions.claude;
       const pressure = subscription
-        ? windowPressure(reading, cfg, Date.now())
+        ? windowPressure(
+            reading,
+            {
+              softLimit: own?.softLimit ?? cfg.softLimit,
+              hardLimit: own?.hardLimit ?? cfg.hardLimit,
+            },
+            Date.now(),
+          )
         : { factor: 0 };
       const complexity = classifyComplexity(messages).complexity;
       const inputTokens = estimateInputTokens(body);
