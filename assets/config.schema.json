@@ -1259,6 +1259,42 @@
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
+            "downshift": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "default": "shadow",
+                  "type": "string",
+                  "enum": [
+                    "off",
+                    "shadow"
+                  ]
+                },
+                "from": {
+                  "default": [
+                    "claude-opus-*",
+                    "claude-fable-*"
+                  ],
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "simple": {
+                  "default": "claude-haiku-5-5",
+                  "type": "string",
+                  "minLength": 1
+                },
+                "moderate": {
+                  "default": "claude-sonnet-5-5",
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false
+            },
             "qualityTiers": {
               "default": {},
               "type": "object",

@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest';
 import {
   BUILTIN_QUALITY,
   chooseDynamic,
+  downshiftOf,
   meetsFloor,
   qualityTable,
   windowLengthMs,
@@ -377,5 +378,49 @@ describe('built-in tier table (Task 70)', () => {
         expect(e.tier, id).toBe(opus - e.score <= 5 ? 'frontier' : 'strong');
       }
     }
+  });
+});
+
+describe('subscription downshift (Task 72)', () => {
+  const cfg = {
+    mode: 'shadow' as const,
+    from: ['claude-opus-*', 'claude-fable-*'],
+    simple: 'claude-haiku-5-5',
+    moderate: 'claude-sonnet-5-5',
+  };
+  const opus = 'anthropic/claude-opus-5-5';
+
+  it('moves easy subscription sessions on a large model down in family', () => {
+    expect(downshiftOf(cfg, opus, true, 'simple')).toEqual({
+      downshift: 'anthropic/claude-haiku-5-5',
+    });
+    expect(
+      downshiftOf(cfg, 'anthropic/claude-fable-5-2', true, 'moderate'),
+    ).toEqual({ downshift: 'anthropic/claude-sonnet-5-5' });
+  });
+
+  it('never moves complex, API-key, smaller or other-vendor sessions', () => {
+    expect(downshiftOf(cfg, opus, true, 'complex')).toEqual({});
+    expect(downshiftOf(cfg, opus, false, 'simple')).toEqual({});
+    expect(
+      downshiftOf(cfg, 'anthropic/claude-sonnet-5-5', true, 'simple'),
+    ).toEqual({});
+    expect(downshiftOf(cfg, 'openai/claude-opus-5-5', true, 'simple')).toEqual(
+      {},
+    );
+    expect(downshiftOf({ ...cfg, mode: 'off' }, opus, true, 'simple')).toEqual(
+      {},
+    );
+  });
+
+  it('does not downshift a model to itself', () => {
+    expect(
+      downshiftOf(
+        { ...cfg, from: ['claude-*'] },
+        'anthropic/claude-haiku-5-5',
+        true,
+        'simple',
+      ),
+    ).toEqual({});
   });
 });

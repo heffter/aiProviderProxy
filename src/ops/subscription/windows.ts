@@ -16,7 +16,13 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 
 /** Header-name prefix of the unified subscription rate-limit headers. */
 export const UNIFIED_PREFIX = 'anthropic-ratelimit-unified-';
@@ -231,7 +237,25 @@ export interface WindowTrackerOptions {
    * any window's utilization, status or reset is written at once.
    */
   writeIntervalMs?: number;
+  /**
+   * Window-burn log (Task 72): one JSON line per change of a window's
+   * utilization or reset, so `aipp window-burn` can relate window use to the
+   * requests in between. Omitted: not logged.
+   */
+  burnLog?: string;
 }
+
+/** One line of the window-burn log. */
+export interface BurnReading {
+  ts: number;
+  account: string;
+  window: string;
+  utilization: number;
+  resetsAt?: number;
+}
+
+/** The file, in the aipp data directory, that holds the window-burn log. */
+export const BURN_FILE = 'window-burn.jsonl';
 
 /** Keeps the latest subscription-window readings and raises threshold alerts. */
 export class SubscriptionWindowTracker {
@@ -280,6 +304,7 @@ export class SubscriptionWindowTracker {
       if (!snapshot) {
         return undefined;
       }
+      this.logBurn(this.snapshotsByAccount.get(account), snapshot);
       this.snapshotsByAccount.set(account, snapshot);
       if (account !== credentialAccount) {
         this.aliases.set(credentialAccount, account);
@@ -289,6 +314,39 @@ export class SubscriptionWindowTracker {
       return snapshot;
     } catch {
       return undefined;
+    }
+  }
+
+  /** Append the windows whose utilization or reset changed (Task 72). */
+  private logBurn(
+    before: WindowSnapshot | undefined,
+    after: WindowSnapshot,
+  ): void {
+    const file = this.options.burnLog;
+    if (!file) {
+      return;
+    }
+    const lines: string[] = [];
+    for (const w of after.windows) {
+      const old = before?.windows.find((b) => b.window === w.window);
+      if (
+        old &&
+        old.utilization === w.utilization &&
+        old.resetsAt === w.resetsAt
+      ) {
+        continue;
+      }
+      const reading: BurnReading = {
+        ts: after.observedAt,
+        account: after.account,
+        window: w.window,
+        utilization: w.utilization,
+        ...(w.resetsAt !== undefined ? { resetsAt: w.resetsAt } : {}),
+      };
+      lines.push(JSON.stringify(reading));
+    }
+    if (lines.length > 0) {
+      appendFileSync(file, `${lines.join('\n')}\n`);
     }
   }
 

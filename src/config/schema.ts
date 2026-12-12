@@ -248,6 +248,24 @@ export const routingSchema = z
          */
         sessionTurns: z.number().int().positive().default(14),
         /**
+         * Subscription downshift (Task 72): an easy session on a large
+         * Claude model would move to a smaller one on the same plan. Shadow
+         * only: a live move rewrites subscription traffic, which D-012
+         * forbids until the owner amends it after the window measurement.
+         */
+        downshift: z
+          .object({
+            mode: z.enum(['off', 'shadow']).default('shadow'),
+            /** Requested models that may move; trailing `*` is a prefix. */
+            from: z
+              .array(z.string().min(1))
+              .default(['claude-opus-*', 'claude-fable-*']),
+            simple: z.string().min(1).default('claude-haiku-5-5'),
+            moderate: z.string().min(1).default('claude-sonnet-5-5'),
+          })
+          .strict()
+          .prefault({}),
+        /**
          * Owner ratings, keyed `provider/model`, overlaid on the built-in
          * ones; `null` removes a built-in rating.
          */

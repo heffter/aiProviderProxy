@@ -122,6 +122,36 @@ correct these) in config; `null` removes a built-in rating:
 }
 ```
 
+## Subscription downshift (Task 72, shadow only)
+
+Moving easy work to a cheaper model is not only an API decision. On the
+Claude plan itself, a simple session could run on Haiku and a moderate one on
+Sonnet instead of Opus or Fable. Each shadow decision records that move as
+`downshift`, and `aipp savings` prices those sessions at both models. If
+`aipp window-burn` shows the window is cost-weighted, the ratio is the share
+of window use they would keep.
+
+```jsonc
+{
+  "routing": {
+    "dynamic": {
+      "downshift": {
+        "mode": "shadow", // or "off"
+        "from": ["claude-opus-*", "claude-fable-*"],
+        "simple": "claude-haiku-5-5",
+        "moderate": "claude-sonnet-5-5",
+      },
+    },
+  },
+}
+```
+
+Complex sessions, API-key sessions and models outside `from` never move.
+There is no live mode yet: rewriting the model of subscription traffic is a
+downgrade, which [D-012](architecture/decisions/D-012-subscription-passthrough.md)
+rules out. Changing that is an owner decision, to be made with the window
+measurement in hand.
+
 ## Shadow mode
 
 With `routing.dynamic.mode` set to `shadow`, the gateway appends one line per

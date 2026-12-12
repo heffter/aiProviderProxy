@@ -230,6 +230,8 @@ export interface ShadowDecision {
   choice: string;
   stay: boolean;
   subscription: boolean;
+  /** Task 72: the smaller Claude model, same plan, it would downshift to. */
+  downshift?: string;
 }
 
 /** What dynamic routing would have done to the recorded sessions. */
@@ -252,6 +254,41 @@ export interface ShadowReport {
   apiWouldBeUsd: number;
   /** Moved sessions whose requests could not all be priced. */
   unpriced: number;
+  /**
+   * Subscription downshift (Task 72): sessions that would move to a smaller
+   * Claude model on the same plan, per target, and their tokens priced at
+   * the requested and the target model. If the window is cost-weighted (see
+   * `aipp window-burn`), the ratio is the share of window use they keep.
+   */
+  downshift: {
+    to: Record<string, number>;
+    requestedListUsd: number;
+    targetListUsd: number;
+  };
+}
+
+/** Book one downshift session; skipped when any request is unpriced. */
+function addDownshift(
+  r: ShadowReport,
+  d: ShadowDecision,
+  entries: readonly HistoryEntry[],
+  snapshot: PriceSnapshot | undefined,
+): void {
+  const target = d.downshift ?? '';
+  r.downshift.to[target] = (r.downshift.to[target] ?? 0) + 1;
+  let requested = 0;
+  let downshifted = 0;
+  for (const e of entries) {
+    const a = priceEntryAt(e, split(d.requested), snapshot);
+    const b = priceEntryAt(e, split(target), snapshot);
+    if (a === undefined || b === undefined) {
+      return;
+    }
+    requested += a;
+    downshifted += b;
+  }
+  r.downshift.requestedListUsd += requested;
+  r.downshift.targetListUsd += downshifted;
 }
 
 function split(id: string): PricedModel {
@@ -304,8 +341,12 @@ export function buildShadowReport(
     apiActualUsd: 0,
     apiWouldBeUsd: 0,
     unpriced: 0,
+    downshift: { to: {}, requestedListUsd: 0, targetListUsd: 0 },
   };
   for (const d of first.values()) {
+    if (d.subscription && d.downshift) {
+      addDownshift(r, d, bySession.get(d.sessionId) ?? [], snapshot);
+    }
     if (d.stay) {
       r.stayed += 1;
       continue;

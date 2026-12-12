@@ -32,6 +32,11 @@ export interface ShadowRecord {
   /** The cheapest options considered, USD for this request (null: Infinity). */
   options: Array<{ id: string; usd: number | null }>;
   inputTokens: number;
+  /**
+   * Subscription downshift (Task 72): the smaller Claude model, as
+   * `provider/model`, this session would move to on the same plan.
+   */
+  downshift?: string;
 }
 
 /** Options for {@link ShadowRecorder}. */

@@ -1,11 +1,15 @@
 import { defineConfig } from 'vitest/config';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// ES module config: Vitest deprecates __dirname here; this works on Node 18.
+const here = dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
   resolve: {
     alias: {
       '@relayplane/learning-engine': resolve(
-        __dirname,
+        here,
         '../learning-engine/src/index.ts',
       ),
     },

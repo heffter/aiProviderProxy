@@ -220,4 +220,23 @@ describe('dynamic routing shadow mode', () => {
       },
     );
   });
+
+  it('records the in-family downshift of an easy Opus session (Task 72)', async () => {
+    const { send, sent, records } = setup();
+    await send('easy');
+    await send(
+      'hard',
+      'design and implement a distributed consensus protocol with formal proofs of safety and liveness across the whole architecture',
+    );
+    expect(sent.every((r) => r.url.includes('anthropic.com'))).toBe(true);
+    expect(JSON.parse(sent[0].body ?? '{}')).toMatchObject({
+      model: 'claude-opus-5-5',
+    });
+    const easy = records().find((r) => r.sessionId === 'easy');
+    expect(easy?.downshift).toBe('anthropic/claude-haiku-5-5');
+    const hard = records().find((r) => r.sessionId === 'hard');
+    // Complex work stays on the requested model.
+    expect(hard?.complexity).toBe('complex');
+    expect(hard?.downshift).toBeUndefined();
+  });
 });

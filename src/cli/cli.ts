@@ -50,7 +50,17 @@ import {
   type Complexity,
   type ReplayRecord,
 } from '../routing/index.js';
-import { existsSync, readFileSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import {
+  attribute,
+  burnIntervals,
+  burnReportLines,
+  parseBurnLog,
+  parseHistoryLine,
+  summarizeBurn,
+  type BurnRequest,
+} from '../ops/subscription/burn.js';
 import { userInfo } from 'node:os';
 import { SqliteLedgerStore } from '../ops/budget/ledger.js';
 import { dailyWindow, hourlyWindow } from '../ops/budget/index.js';
@@ -82,6 +92,7 @@ import {
 } from '../ops/savings/report.js';
 import { SHADOW_FILE } from '../routing/dynamic-shadow.js';
 import {
+  BURN_FILE,
   WINDOWS_FILE,
   readWindowSnapshots,
   windowReportLines,
@@ -259,6 +270,7 @@ function helpText(): string {
     '  cache stats|clear         Show cache stats or clear the cache',
     '  budget status|release     Show spend and open reservations, or release one',
     '  quota status              Budget headroom, liability, subscription windows',
+    '  window-burn               Subscription window use per 1%, by model (Task 72)',
     '  savings [--days n]        Naive routing savings, overall and per session',
     '  doctor                    Check versions, exposure, durability and credentials',
     '  mesh status|on|off        Toggle the local mesh learning store',
@@ -644,6 +656,48 @@ async function readLedgerStatus(): Promise<{
   }
 }
 
+/**
+ * `aipp window-burn` (Task 72): relate each 1% rise of a subscription window
+ * to the requests that caused it, by model, to learn whether the window is
+ * cost-weighted. Streams history.jsonl from the first logged reading on.
+ */
+async function cmdWindowBurn(io: CliIO): Promise<number> {
+  const burnFile = dataFile(BURN_FILE);
+  if (!existsSync(burnFile)) {
+    io.out(
+      'No window-burn log yet: it starts with the next subscription response.',
+    );
+    return 0;
+  }
+  const intervals = burnIntervals(parseBurnLog(readFileSync(burnFile, 'utf8')));
+  const since = Math.min(...intervals.map((i) => i.from), Infinity);
+  const requests: BurnRequest[] = [];
+  const historyFile = dataFile('history.jsonl');
+  if (Number.isFinite(since) && existsSync(historyFile)) {
+    const lines = createInterface({
+      input: createReadStream(historyFile, 'utf8'),
+      crlfDelay: Infinity,
+    });
+    for await (const line of lines) {
+      const r = parseHistoryLine(line);
+      if (r && r.ts > since) {
+        requests.push(r);
+      }
+    }
+    requests.sort((a, b) => a.ts - b.ts);
+  }
+  const pricing = new PriceSnapshotStore({
+    path: dataFile('pricing-snapshot.json'),
+  });
+  pricing.load();
+  for (const line of burnReportLines(
+    summarizeBurn(attribute(intervals, requests, pricing.current())),
+  )) {
+    io.out(line);
+  }
+  return 0;
+}
+
 async function cmdQuota(
   args: string[],
   io: CliIO,
@@ -836,6 +890,9 @@ function readShadowDecisions(file: string): ShadowDecision[] {
           choice: d.choice,
           stay: d.stay === true,
           subscription: d.subscription === true,
+          ...(typeof d.downshift === 'string'
+            ? { downshift: d.downshift }
+            : {}),
         });
       }
     } catch {
@@ -1308,6 +1365,8 @@ export async function runCli(
       return cmdQuota(args, io, file);
     case 'savings':
       return cmdSavings(args, io, file);
+    case 'window-burn':
+      return cmdWindowBurn(io);
     case 'doctor':
       return cmdDoctor(io, file);
     case 'alerts':

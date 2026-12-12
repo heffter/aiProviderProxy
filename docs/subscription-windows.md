@@ -76,6 +76,27 @@ subscription ([provider-limits.md](provider-limits.md)).
 `subscriptionWindows` is on by default. Turning it off stops the readings,
 the warnings and the quota section.
 
+## Window burn (Task 72)
+
+Does a window fill by what a turn would cost at list price, by tokens, or by
+turns? The answer decides whether moving easy turns to Haiku or Sonnet on the
+same plan stretches it. To measure it, the gateway appends one line to
+`window-burn.jsonl` in the aipp home each time a window's utilization or reset
+changes (whole percent steps, so a few hundred lines a day at most).
+
+```
+aipp window-burn
+```
+
+For every rise of a window instance between two readings, it adds up the
+subscription requests in between from `history.jsonl`, at list price.
+Intervals where one model carried at least 90% of that cost give that model's
+dollars and tokens per 1% of the window; mixed and empty intervals are
+counted, not attributed. Similar dollars per 1% across models means the
+window is cost-weighted. It assumes one subscription, since history records
+the credential class but not the account. It needs days of normal use before
+the medians mean much.
+
 ## What it does not do
 
 It does not move traffic. The readings feed dynamic routing's shadow price

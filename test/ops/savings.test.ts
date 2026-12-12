@@ -14,6 +14,7 @@ import {
 } from '../../src/ops/savings/report.js';
 import type { HistoryEntry } from '../../src/ops/trackers/history-sink.js';
 import { rateCard, inOut, snapshotOf } from './pricing-fixture.js';
+import { shadowLines } from '../../src/cli/operator.js';
 
 const snapshot = snapshotOf([
   ...inOut('zai', 'glm-5.2', 1.4, 4.4),
@@ -22,6 +23,7 @@ const snapshot = snapshotOf([
   rateCard('anthropic', 'claude-opus-5-5', 'cache_read_token', 0.4),
   rateCard('anthropic', 'claude-opus-5-5', 'cache_write_short_token', 5),
   rateCard('anthropic', 'claude-opus-5-5', 'cache_write_long_token', 8),
+  ...inOut('anthropic', 'claude-haiku-5-5', 0.1, 0.5),
 ]);
 
 const KNOWN: Record<string, PricedModel> = {
@@ -214,6 +216,31 @@ describe('buildShadowReport (Task 68.3)', () => {
     // At Opus list price: 2 x (1000 * 4 + 500 * 20) per million.
     expect(r.subscriptionListUsd).toBeCloseTo(0.028, 9);
     expect(r.subscriptionTokens).toBe(3000);
+  });
+
+  it('prices a subscription downshift at both Claude models (Task 72)', () => {
+    const r = buildShadowReport(
+      [
+        decision({ stay: true, downshift: 'anthropic/claude-haiku-5-5' }),
+        // An API-key session is not a subscription downshift.
+        decision({
+          sessionId: 's2',
+          stay: true,
+          subscription: false,
+          downshift: 'anthropic/claude-haiku-5-5',
+        }),
+      ],
+      [opus('s1'), opus('s1'), opus('s2')],
+      snapshot,
+      {},
+    );
+    expect(r.downshift.to).toEqual({ 'anthropic/claude-haiku-5-5': 1 });
+    // Opus: 2 x (1000 * 4 + 500 * 20); Haiku: 2 x (1000 * 0.1 + 500 * 0.5).
+    expect(r.downshift.requestedListUsd).toBeCloseTo(0.028, 9);
+    expect(r.downshift.targetListUsd).toBeCloseTo(0.0007, 9);
+    const lines = shadowLines(r).join('\n');
+    expect(lines).toContain('1 -> anthropic/claude-haiku-5-5');
+    expect(lines).toContain('$0.0007 downshifted (3%)');
   });
 
   it('compares actual and would-be cost for an API-key session', () => {

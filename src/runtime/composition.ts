@@ -48,6 +48,7 @@ import {
 import type { ProviderRegistry } from '../providers/registry.js';
 import type { Transport } from '../providers/types.js';
 import {
+  BURN_FILE,
   SubscriptionWindowTracker,
   WINDOWS_FILE,
 } from '../ops/subscription/windows.js';
@@ -330,6 +331,7 @@ export function createGatewayRuntime(
   if (config.subscriptionWindows.enabled) {
     subscriptionWindows = new SubscriptionWindowTracker({
       file: dataFile(WINDOWS_FILE, home),
+      burnLog: dataFile(BURN_FILE, home),
       // Task 77: subscriptions.claude.alertThresholds overrides the default.
       thresholds:
         config.subscriptions.claude?.alertThresholds ??

@@ -13,6 +13,7 @@
  * Pure: prices, keys, readings and the clock come in as arguments.
  */
 
+import { modelAllowed } from '../ops/limits/provider-limits.js';
 import type { Complexity } from './complexity.js';
 import type { TokenRates } from '../ops/pricing/snapshot.js';
 import type { WindowSnapshot } from '../ops/subscription/windows.js';
@@ -382,4 +383,37 @@ export function qualityTable(
     }
   }
   return table;
+}
+
+/**
+ * Subscription downshift in shadow (Task 72): the smaller Claude model an
+ * easy subscription session on a large one would move to, on the same plan.
+ * Complex sessions, API-key sessions and models outside `from` never move.
+ */
+export function downshiftOf(
+  cfg: {
+    mode: 'off' | 'shadow';
+    from: string[];
+    simple: string;
+    moderate: string;
+  },
+  requested: string,
+  subscription: boolean,
+  complexity: 'simple' | 'moderate' | 'complex',
+): { downshift?: string } {
+  const [provider, model] = [
+    requested.slice(0, requested.indexOf('/')),
+    requested.slice(requested.indexOf('/') + 1),
+  ];
+  if (
+    cfg.mode === 'off' ||
+    !subscription ||
+    provider !== 'anthropic' ||
+    complexity === 'complex' ||
+    !modelAllowed(cfg.from, model)
+  ) {
+    return {};
+  }
+  const target = complexity === 'simple' ? cfg.simple : cfg.moderate;
+  return target === model ? {} : { downshift: `anthropic/${target}` };
 }

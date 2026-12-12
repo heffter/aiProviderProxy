@@ -192,6 +192,7 @@ import { ratesFor } from '../ops/pricing/snapshot.js';
 import type { SubscriptionWindowTracker } from '../ops/subscription/windows.js';
 import {
   chooseDynamic,
+  downshiftOf,
   qualityTable,
   windowPressure,
   type Candidate,
@@ -1688,6 +1689,7 @@ export class Gateway {
           .slice(0, 5)
           .map((o) => ({ id: o.id, usd: finiteOrNull(o.usd) })),
         inputTokens,
+        ...downshiftOf(cfg.downshift, requested, subscription, complexity),
       });
     } catch {
       // Shadow mode is an observation; it must never fail a request.

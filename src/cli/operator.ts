@@ -462,6 +462,21 @@ export function shadowLines(r: ShadowReport): string[] {
   if (r.unpriced > 0) {
     lines.push(`  ${r.unpriced} moved session(s) not fully priced`);
   }
+  const downshifts = Object.entries(r.downshift.to).sort((a, b) => b[1] - a[1]);
+  if (downshifts.length > 0) {
+    const share =
+      r.downshift.requestedListUsd > 0
+        ? ` (${Math.round((r.downshift.targetListUsd / r.downshift.requestedListUsd) * 100)}%)`
+        : '';
+    lines.push(
+      `  downshift on the subscription (Task 72): ${downshifts
+        .map(([id, n]) => `${n} -> ${id}`)
+        .join(', ')}`,
+      `    list price ${usd(r.downshift.requestedListUsd)} as requested, ` +
+        `${usd(r.downshift.targetListUsd)} downshifted${share}; a cost-weighted ` +
+        'window (aipp window-burn) keeps that share',
+    );
+  }
   lines.push(
     'Shadow mode moves nothing. The chosen model is assumed to finish the',
     'same work with the same tokens; see docs/dynamic-routing.md.',

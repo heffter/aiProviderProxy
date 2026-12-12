@@ -6,6 +6,12 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Window-burn measurement and subscription downshift in shadow (Task 72): the
+  gateway logs each change of a subscription window to `window-burn.jsonl`,
+  and `aipp window-burn` reports dollars and tokens per 1% of a window by
+  model. Shadow decisions record the in-family move an easy Opus or Fable
+  session would make (`routing.dynamic.downshift`), and `aipp savings` prices
+  it. There is no live mode: D-012 rules out rewriting subscription traffic.
 - Per-provider limits (Task 77): `providers.<id>.limits` sets a budget per
   period (`1d`, `7d`, `30d`, `1mo`), requests and tokens per minute, allowed
   models and alert thresholds; a provider over a limit is skipped in routing.
