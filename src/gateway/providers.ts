@@ -92,6 +92,14 @@ function envWithCredentials(
       continue;
     }
     const value = resolveCredential(entry.credential, env);
+    if (value === undefined && entry.credential.type === 'dotenv') {
+      // A shared secrets file lists every provider; an empty line is a key
+      // not filled in yet, so the provider keeps its own env var (Task 76).
+      warn(
+        `providers.${id}.credential: ${entry.credential.name} is empty in ${entry.credential.path}; ${id} uses its own environment variable, if any, until it is filled in.`,
+      );
+      continue;
+    }
     if (value === undefined) {
       throw new Error(
         `providers.${id}.credential resolved to an empty value; set the referenced ${entry.credential.type === 'env' ? 'environment variable' : 'file'} or remove the entry.`,

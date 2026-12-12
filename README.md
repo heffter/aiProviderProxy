@@ -129,11 +129,15 @@ never replayed on another provider or account; see
 Each `providers.<id>` entry accepts:
 
 - `credential`: where the API key comes from, as `{ "type": "env", "name":
-"MY_KEY" }` or `{ "type": "file", "path": "/path/to/key" }`. Inline keys are
-  not accepted. Without it the provider's own variable (`OPENAI_API_KEY`, ...)
-  is used. A client `Authorization` header still takes precedence where the
-  provider allows passthrough. A reference that resolves to nothing stops
-  startup with the config path in the error.
+"MY_KEY" }`, `{ "type": "file", "path": "/path/to/key" }` or one entry of a
+  dotenv file, `{ "type": "dotenv", "path": "/home/me/.aiproviderproxy/secrets.env",
+"name": "ZAI_API_KEY" }`. The dotenv form keeps every key in one user-only
+  file (`KEY=value` lines, `#` comments). Inline keys are not accepted.
+  Without it the provider's own variable (`OPENAI_API_KEY`, ...) is used. A
+  client `Authorization` header still takes precedence where the provider
+  allows passthrough. An env or file reference that resolves to nothing stops
+  startup with the config path in the error. An empty dotenv entry is a key
+  not filled in yet: startup logs a warning and the provider falls back to its own variable.
 - `baseUrl`: send this provider's traffic to another endpoint (an Azure or
   company proxy, a self-hosted server). It must be `https` unless
   `allowPrivateNetwork` is set, and every connection is still checked by the

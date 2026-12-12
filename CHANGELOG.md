@@ -6,6 +6,9 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- `{type: "dotenv", path, name}` credential references (Task 76): every
+  provider key in one user-only `secrets.env`; an empty entry is a warning,
+  not a failed startup.
 - Dynamic routing go-live gate, parts 1-3 (Task 70): the cost estimate counts
   the prompt cache and a switch's one-time cache rewrite
   (`routing.dynamic.cachedShare`, `sessionTurns`); the window projection is

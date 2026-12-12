@@ -33,6 +33,16 @@ const port = z.number().int().min(1).max(65535);
 export const credentialRefSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('env'), name: z.string().min(1) }),
   z.object({ type: z.literal('file'), path: z.string().min(1) }),
+  /**
+   * One entry of a dotenv file (Task 76): several keys in one user-only
+   * file, e.g. `~/.aiproviderproxy/secrets.env`. An empty or absent entry
+   * means no key yet.
+   */
+  z.object({
+    type: z.literal('dotenv'),
+    path: z.string().min(1),
+    name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_.-]*$/),
+  }),
 ]);
 
 export const serverSchema = z

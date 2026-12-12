@@ -85,6 +85,38 @@ describe('providers.<id>.credential (24.1)', () => {
     expect(req.headers.authorization).toBe('Bearer client-key');
   });
 
+  it('uses an entry of a dotenv secrets file (Task 76)', () => {
+    const path = join(dir, 'secrets.env');
+    writeFileSync(
+      path,
+      'ANTHROPIC_API_KEY=sk-ant-api03-fromdotenv\nZAI_API_KEY=\n',
+      'utf8',
+    );
+    const warnings: string[] = [];
+    const registry = buildProviderRegistry({
+      env,
+      providers: {
+        anthropic: entry({
+          credential: { type: 'dotenv', path, name: 'ANTHROPIC_API_KEY' },
+        }),
+        // Not filled in yet: a warning, not a failed startup.
+        zai: entry({
+          credential: { type: 'dotenv', path, name: 'ZAI_API_KEY' },
+        }),
+      },
+      warn: (m) => warnings.push(m),
+    });
+    const req = registry.get('anthropic').serializeRequest({
+      model: 'claude-sonnet-4-5',
+      stream: false,
+      body: {},
+    });
+    expect(req.headers['x-api-key']).toBe('sk-ant-api03-fromdotenv');
+    expect(warnings).toEqual([
+      expect.stringMatching(/providers\.zai\.credential.*ZAI_API_KEY.*empty/),
+    ]);
+  });
+
   it('fails startup when a referenced credential is empty', () => {
     expect(() =>
       buildProviderRegistry({
