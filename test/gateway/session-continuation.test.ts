@@ -17,6 +17,7 @@ import {
 } from '../../src/gateway/server.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig, type Config } from '../../src/config/index.js';
+import { allowChinaHosted } from '../helpers/data-region.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
 import type {
@@ -94,7 +95,7 @@ function harness(
     return { ...r, body };
   };
   const gateway = createGateway({
-    config: extra.config ?? defaultConfig(),
+    config: extra.config ?? allowChinaHosted(defaultConfig()),
     registry: buildProviderRegistry({ env }),
     transport,
     sleep: async () => {},
@@ -147,7 +148,7 @@ function cascade(
   models: string[],
   onBoundState?: 'reject' | 'transform',
 ): Config {
-  const config = defaultConfig();
+  const config = allowChinaHosted(defaultConfig());
   config.routing.mode = 'cascade';
   (config.routing.cascade as Record<string, unknown>).enabled = true;
   (config.routing.cascade as Record<string, unknown>).models = models;
@@ -158,7 +159,7 @@ function cascade(
 }
 
 function complexity(): Config {
-  const config = defaultConfig();
+  const config = allowChinaHosted(defaultConfig());
   config.routing.mode = 'complexity';
   (config.routing.complexity as Record<string, unknown>).enabled = true;
   (config.routing.complexity as Record<string, unknown>).complex = 'glm-5.2';

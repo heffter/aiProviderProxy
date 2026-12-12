@@ -129,6 +129,71 @@ describe('connect claude', () => {
   });
 });
 
+describe('connect claude: project header (Task 69)', () => {
+  const settingsOf = (file: string) =>
+    JSON.parse(readFileSync(file, 'utf8')) as {
+      env?: Record<string, string>;
+    };
+  const projectFile = () => join(paths.cwd, '.claude', 'settings.json');
+
+  it('names the project in x-aipp-project for project scope', () => {
+    connectClaude(paths, URL, true);
+    expect(settingsOf(projectFile()).env?.ANTHROPIC_CUSTOM_HEADERS).toBe(
+      'x-aipp-project: repo',
+    );
+  });
+
+  it('keeps other custom headers and removes only its own on disconnect', () => {
+    write(
+      projectFile(),
+      JSON.stringify({
+        env: { ANTHROPIC_CUSTOM_HEADERS: 'x-team: blue\nx-aipp-project: old' },
+      }),
+    );
+    connectClaude(paths, URL, true);
+    expect(settingsOf(projectFile()).env?.ANTHROPIC_CUSTOM_HEADERS).toBe(
+      'x-team: blue\nx-aipp-project: repo',
+    );
+    disconnectClaude(paths, true);
+    expect(settingsOf(projectFile()).env?.ANTHROPIC_CUSTOM_HEADERS).toBe(
+      'x-team: blue',
+    );
+  });
+
+  it('drops the variable on disconnect when it holds only the project', () => {
+    connectClaude(paths, URL, true);
+    disconnectClaude(paths, true);
+    expect(settingsOf(projectFile()).env).toBeUndefined();
+  });
+
+  it('adds the header to a project connected before Task 69', () => {
+    write(projectFile(), JSON.stringify({ env: { ANTHROPIC_BASE_URL: URL } }));
+    const result = connectClaude(paths, URL, true);
+    expect(result.outcome).toBe('connected');
+    expect(settingsOf(projectFile()).env?.ANTHROPIC_CUSTOM_HEADERS).toBe(
+      'x-aipp-project: repo',
+    );
+    expect(connectClaude(paths, URL, true).outcome).toBe('already');
+  });
+
+  it('writes no header for a folder name that is not a plain name', () => {
+    paths = { ...paths, cwd: join(root, 'my repo') };
+    const result = connectClaude(paths, URL, true);
+    expect(result.note).toContain('not a plain project name');
+    expect(
+      settingsOf(join(paths.cwd, '.claude', 'settings.json')).env
+        ?.ANTHROPIC_CUSTOM_HEADERS,
+    ).toBeUndefined();
+  });
+
+  it('writes no project header for user scope', () => {
+    connectClaude(paths, URL);
+    expect(
+      settingsOf(claudeSettingsFile(paths)).env?.ANTHROPIC_CUSTOM_HEADERS,
+    ).toBeUndefined();
+  });
+});
+
 describe('connect codex', () => {
   const config = [
     'model = "gpt-5.5"',

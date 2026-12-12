@@ -289,6 +289,33 @@ export const routingSchema = z
           .strict(),
       )
       .default([]),
+    /**
+     * Per-project data-region rule (Task 69, owner Decision 2): a hop is sent
+     * only when its provider's region is allowed for the request's project
+     * (`x-aipp-project`, written by `aipp connect --project`). China-hosted
+     * (`cn`) is not in the default list. See src/routing/data-region.ts.
+     */
+    dataRegion: z
+      .object({
+        default: z
+          .array(z.string().min(1))
+          .default(['us', 'eu', 'global', 'local']),
+        projects: z.record(z.string(), z.array(z.string().min(1))).default({}),
+        providers: z.record(z.string(), z.string().min(1)).default({}),
+        models: z
+          .array(
+            z
+              .object({
+                provider: z.string().min(1),
+                modelPrefix: z.string().min(1),
+                region: z.string().min(1),
+              })
+              .strict(),
+          )
+          .default([]),
+      })
+      .strict()
+      .prefault({}),
   })
   .passthrough();
 

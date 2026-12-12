@@ -15,6 +15,7 @@ import {
 } from '../../src/gateway/server.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig } from '../../src/config/index.js';
+import { allowChinaHosted } from '../helpers/data-region.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import { TokemetryOutbox } from '../../src/integrations/tokemetry/index.js';
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
@@ -57,7 +58,7 @@ function harness(
   });
   const outbox = new TokemetryOutbox({ database: new Database(':memory:') });
   const gateway = createGateway({
-    config: opts.config ?? defaultConfig(),
+    config: opts.config ?? allowChinaHosted(defaultConfig()),
     registry: buildProviderRegistry({ env }),
     transport,
     sinks,
@@ -195,7 +196,7 @@ describe('hosted-tool policy', () => {
         body: JSON.stringify({ id: 'resp_h', object: 'response' }),
       };
     };
-    const base = defaultConfig();
+    const base = allowChinaHosted(defaultConfig());
     const config: Config = {
       ...base,
       protocols: {

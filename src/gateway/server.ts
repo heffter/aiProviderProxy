@@ -183,6 +183,11 @@ import {
   type CredentialClass,
   type EligibilityDecision,
 } from '../routing/eligibility.js';
+import {
+  checkDataRegion,
+  PROJECT_HEADER,
+  projectFromHeader,
+} from '../routing/data-region.js';
 import { ratesFor } from '../ops/pricing/snapshot.js';
 import type { SubscriptionWindowTracker } from '../ops/subscription/windows.js';
 import {
@@ -1289,12 +1294,27 @@ export class Gateway {
     provider: string,
     accountLabel: string | undefined,
     credential: CredentialClass,
+    model: string,
+    headers: Record<string, string>,
   ): EligibilityDecision {
-    return checkEligibility(this.deps.config.routing.eligibility, {
+    const decision = checkEligibility(this.deps.config.routing.eligibility, {
       provider,
       account: accountLabel ?? 'default',
       credential,
     });
+    if (!isDispatchable(decision)) {
+      return decision;
+    }
+    // Task 69: the hop's data region must be allowed for the request's
+    // project; refused hops join the eligibility exclusions like any other.
+    const region = checkDataRegion(this.deps.config.routing.dataRegion, {
+      provider,
+      model,
+      project: projectFromHeader(header(headers, PROJECT_HEADER)),
+    });
+    return region.allowed
+      ? decision
+      : { status: 'disallowed', reason: region.reason };
   }
 
   /**
@@ -1381,7 +1401,8 @@ export class Gateway {
   private static eligibilityMessage(reasons: readonly string[]): string {
     return (
       'No eligible route: every candidate provider/account/credential is ' +
-      'disallowed or has no eligibility record (routing.eligibility). ' +
+      'disallowed, has no eligibility record (routing.eligibility), or is ' +
+      "outside the project's data regions (routing.dataRegion). " +
       `Excluded: ${reasons.join(', ')}.`
     );
   }
@@ -1774,6 +1795,8 @@ export class Gateway {
         c.provider,
         hop.accountLabel,
         auth.credentialClass,
+        c.model,
+        headers,
       );
       const continuation = this.continuationCheck(
         guard,
@@ -2699,6 +2722,8 @@ export class Gateway {
         hop.provider,
         hop.accountLabel,
         hopAuth.credentialClass,
+        hop.model,
+        request.headers,
       );
       if (!isDispatchable(eligibility)) {
         exclusions.push(eligibility.reason);
@@ -3256,6 +3281,8 @@ export class Gateway {
       'anthropic',
       undefined,
       countAuth.credentialClass,
+      '',
+      request.headers,
     );
     if (!isDispatchable(countEligibility)) {
       return errorResponse(
@@ -3545,6 +3572,8 @@ export class Gateway {
         resolved.provider,
         resolved.accountLabel,
         hopAuth.credentialClass,
+        resolved.model,
+        request.headers,
       );
       if (!isDispatchable(eligibility)) {
         exclusions.push(eligibility.reason);
@@ -4153,6 +4182,8 @@ export class Gateway {
         resolved.provider,
         resolved.accountLabel,
         hopAuth.credentialClass,
+        resolved.model,
+        request.headers,
       );
       if (!isDispatchable(eligibility)) {
         exclusions.push(eligibility.reason);

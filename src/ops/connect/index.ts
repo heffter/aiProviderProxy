@@ -20,7 +20,11 @@ import {
   readFileSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import {
+  PROJECT_HEADER,
+  projectFromHeader,
+} from '../../routing/data-region.js';
 
 /** A tool aipp can connect. */
 export type ConnectTool = 'claude' | 'codex';
@@ -45,6 +49,8 @@ export interface ConnectRecord {
   previous: string | null;
   /** Claude Code: aipp created the `env` object. */
   createdEnv?: boolean;
+  /** Claude Code: aipp wrote an `x-aipp-project` custom header (Task 69). */
+  projectHeader?: boolean;
   /** Codex: aipp added the `[model_providers.aipp]` table. */
   addedProvider?: boolean;
 }
@@ -171,16 +177,29 @@ export function claudeBaseUrl(file: string): string | undefined {
 export function connectClaude(
   paths: ConnectPaths,
   url: string,
-  project = false,
+  projectScope = false,
 ): ConnectResult {
-  const file = claudeSettingsFile(paths, project);
+  const file = claudeSettingsFile(paths, projectScope);
   const settings = readSettings(file);
   const env = envOf(settings);
   if (settings.env !== undefined && env === undefined) {
     throw new ConnectError(`${file}: "env" is not an object`);
   }
   const current = env?.ANTHROPIC_BASE_URL;
-  if (current === url) {
+  const currentHeaders =
+    typeof env?.ANTHROPIC_CUSTOM_HEADERS === 'string'
+      ? env.ANTHROPIC_CUSTOM_HEADERS
+      : undefined;
+  // Task 69: project scope names the project, so the gateway can apply the
+  // per-project data-region rule. User scope has no project.
+  const project = projectScope
+    ? projectFromHeader(basename(paths.cwd))
+    : undefined;
+  const headers =
+    project !== undefined
+      ? withProjectHeader(currentHeaders, project)
+      : currentHeaders;
+  if (current === url && headers === currentHeaders) {
     return { tool: 'claude', file, outcome: 'already' };
   }
   const state = readState(paths);
@@ -193,17 +212,53 @@ export function connectClaude(
     url,
     previous: prior?.previous ?? (typeof current === 'string' ? current : null),
     createdEnv: prior?.createdEnv ?? env === undefined,
+    projectHeader: project !== undefined || prior?.projectHeader === true,
   };
   backupOnce(file);
-  settings.env = { ...(env ?? {}), ANTHROPIC_BASE_URL: url };
+  settings.env = {
+    ...(env ?? {}),
+    ANTHROPIC_BASE_URL: url,
+    ...(headers !== undefined ? { ANTHROPIC_CUSTOM_HEADERS: headers } : {}),
+  };
   writeSettings(file, settings);
   writeState(paths, state);
   return {
     tool: 'claude',
     file,
     outcome: 'connected',
-    note: 'New Claude Code sessions use the gateway; running ones keep their connection.',
+    note:
+      'New Claude Code sessions use the gateway; running ones keep their connection.' +
+      (projectScope && project === undefined
+        ? ` The folder name "${basename(paths.cwd)}" is not a plain project ` +
+          'name, so no x-aipp-project header was written and the default ' +
+          'data regions apply (docs/eligibility.md).'
+        : ''),
   };
+}
+
+/** Header lines of `ANTHROPIC_CUSTOM_HEADERS` other than `x-aipp-project`. */
+function withoutProjectHeader(headers: string): string {
+  return headers
+    .split(/\r?\n/)
+    .filter(
+      (line) =>
+        line.trim() !== '' &&
+        line.split(':')[0].trim().toLowerCase() !== PROJECT_HEADER,
+    )
+    .join('\n');
+}
+
+/**
+ * `ANTHROPIC_CUSTOM_HEADERS` (newline-separated `Name: value` lines) with the
+ * `x-aipp-project` line set to `project`; other lines are kept in order.
+ */
+function withProjectHeader(
+  headers: string | undefined,
+  project: string,
+): string {
+  const rest = headers === undefined ? '' : withoutProjectHeader(headers);
+  const line = `${PROJECT_HEADER}: ${project}`;
+  return rest === '' ? line : `${rest}\n${line}`;
 }
 
 /** Undo {@link connectClaude}. */
@@ -234,6 +289,17 @@ export function disconnectClaude(
     delete env.ANTHROPIC_BASE_URL;
   } else {
     env.ANTHROPIC_BASE_URL = record.previous;
+  }
+  if (
+    record.projectHeader &&
+    typeof env.ANTHROPIC_CUSTOM_HEADERS === 'string'
+  ) {
+    const rest = withoutProjectHeader(env.ANTHROPIC_CUSTOM_HEADERS);
+    if (rest === '') {
+      delete env.ANTHROPIC_CUSTOM_HEADERS;
+    } else {
+      env.ANTHROPIC_CUSTOM_HEADERS = rest;
+    }
   }
   if (record.createdEnv && Object.keys(env).length === 0) {
     delete settings.env;

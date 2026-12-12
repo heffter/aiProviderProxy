@@ -15,6 +15,7 @@ import {
 } from '../../src/gateway/server.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig } from '../../src/config/index.js';
+import { allowChinaHosted } from '../helpers/data-region.js';
 import type { Config } from '../../src/config/index.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import { TokemetryOutbox } from '../../src/integrations/tokemetry/index.js';
@@ -26,7 +27,10 @@ const env = {
   ZAI_API_KEY: 'zk',
 } as NodeJS.ProcessEnv;
 
-function harness(transport: Transport, config: Config = defaultConfig()) {
+function harness(
+  transport: Transport,
+  config: Config = allowChinaHosted(defaultConfig()),
+) {
   const events: CanonicalUsageEvent[] = [];
   const sinks = new EventSinkRegistry();
   sinks.register({
@@ -88,7 +92,7 @@ describe('routing metadata on the usage event', () => {
 
 describe('complexity mode re-selects the primary', () => {
   function complexityConfig(): Config {
-    const config = defaultConfig();
+    const config = allowChinaHosted(defaultConfig());
     config.routing.mode = 'complexity';
     (config.routing.complexity as Record<string, unknown>).enabled = true;
     (config.routing.complexity as Record<string, unknown>).complex = 'glm-5.2';

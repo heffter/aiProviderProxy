@@ -15,6 +15,7 @@ import {
 } from '../../src/gateway/server.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig, type Config } from '../../src/config/index.js';
+import { allowChinaHosted } from '../helpers/data-region.js';
 import type { Transport, TransportRequest } from '../../src/providers/types.js';
 import {
   jsonEqual,
@@ -72,7 +73,7 @@ function harness(
     headers?: Record<string, string>;
     body?: string;
   } = () => ({ status: 200 }),
-  config: Config = defaultConfig(),
+  config: Config = allowChinaHosted(defaultConfig()),
 ) {
   const sent: TransportRequest[] = [];
   const transport: Transport = async (req) => {
@@ -197,7 +198,7 @@ describe('declared transformations', () => {
   });
 
   it('a fallback hop declares the model change with its trigger', async () => {
-    const config = defaultConfig();
+    const config = allowChinaHosted(defaultConfig());
     config.routing.mode = 'cascade';
     (config.routing.cascade as Record<string, unknown>).enabled = true;
     (config.routing.cascade as Record<string, unknown>).models = [

@@ -21,6 +21,7 @@ import {
 } from '../../src/gateway/server.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig } from '../../src/config/index.js';
+import { allowChinaHosted } from '../helpers/data-region.js';
 import type { Config } from '../../src/config/index.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import { TokemetryOutbox } from '../../src/integrations/tokemetry/index.js';
@@ -62,7 +63,7 @@ function harness(transport: Transport, extra: HarnessExtra = {}) {
   });
   const outbox = new TokemetryOutbox({ database: new Database(':memory:') });
   const deps: GatewayDeps = {
-    config: extra.config ?? defaultConfig(),
+    config: extra.config ?? allowChinaHosted(defaultConfig()),
     registry: buildProviderRegistry({ env }),
     transport,
     sinks,
@@ -108,7 +109,7 @@ const glmOk = JSON.stringify({
 });
 
 function cascadeConfig(models: string[]): Config {
-  const config = defaultConfig();
+  const config = allowChinaHosted(defaultConfig());
   config.routing.mode = 'cascade';
   (config.routing.cascade as Record<string, unknown>).enabled = true;
   (config.routing.cascade as Record<string, unknown>).models = models;
@@ -169,7 +170,7 @@ describe('429 reliability cascade', () => {
 
 describe('budget downgrade', () => {
   function downgradeConfig(): Config {
-    const config = defaultConfig();
+    const config = allowChinaHosted(defaultConfig());
     (config.routing.downgrade as Record<string, unknown>).enabled = true;
     (config.routing.downgrade as Record<string, unknown>).mapping = {
       'claude-opus-4-6': 'claude-sonnet-4-6',
@@ -254,7 +255,7 @@ describe('401 account rotation', () => {
 
   it('skips a disallowed account during rotation (Task 34)', async () => {
     let calls = 0;
-    const config = defaultConfig();
+    const config = allowChinaHosted(defaultConfig());
     config.routing.eligibility = [
       {
         provider: 'anthropic',
@@ -350,7 +351,7 @@ describe('a subscription-pinned request is never rotated (Task 59)', () => {
   // stripped and the operator's configured key serves it (against D-012).
   it('refuses instead of rotating to another account', async () => {
     let calls = 0;
-    const config = defaultConfig();
+    const config = allowChinaHosted(defaultConfig());
     config.routing.eligibility = [
       {
         provider: 'anthropic',

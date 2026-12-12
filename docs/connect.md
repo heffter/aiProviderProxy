@@ -19,6 +19,13 @@ aipp disconnect codex
   sends its OAuth token to the gateway, which passes it through to Anthropic
   ([D-012](architecture/decisions/D-012-subscription-passthrough.md)). New
   sessions use the gateway; running ones keep their connection.
+  With `--project` it also adds the line `x-aipp-project: <folder name>` to
+  `env.ANTHROPIC_CUSTOM_HEADERS` (other header lines are kept). The gateway
+  uses it for the per-project data-region rule and never forwards it upstream
+  ([eligibility.md](eligibility.md#data-regions-per-project)). `disconnect`
+  removes only that line. User scope sends no project, so the default regions
+  apply. A folder name that is not a plain name (letters, digits, `.`, `_`,
+  `-`) gets no header, and `connect` says so.
 - **Codex**: adds an `aipp` model provider (Responses protocol, base URL
   `http://127.0.0.1:<port>/v1`, `env_key = "OPENAI_API_KEY"`) and selects it
   with `model_provider = "aipp"`.

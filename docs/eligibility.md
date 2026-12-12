@@ -63,6 +63,61 @@ specific match wins: an exact provider beats `*`, then an exact account beats
 `evidence`, `reviewer`, `date` and `billingPool` are recorded for audit and do
 not affect the decision. An unknown field is a config error.
 
+## Data regions per project
+
+Task 69, owner decision of 2026-12-12: a hop is also checked against the data
+region of its provider and model. China-hosted providers are refused unless
+the request's project is allowlisted. The check runs with the eligibility
+records on every hop, so a refused region is an exclusion like any other:
+
+- it is recorded in `eligibility_exclusions`;
+- a refused fallback is skipped;
+- a request with no allowed hop gets a 403 naming
+  `region:denied:<region>:project=<name>:<provider>`.
+
+- **Project.** The `x-aipp-project` request header, which
+  `aipp connect claude --project` writes. A missing or malformed value
+  means no project, and the `default` list applies. The header is never
+  forwarded upstream.
+- **Regions.** Built in:
+  - `us`: anthropic, openai, google, bedrock, xai, openrouter, groq,
+    together, fireworks, perplexity;
+  - `eu`: mistral;
+  - `cn`: deepseek, zai, moonshot, minimax, dashscope;
+  - `local`: ollama.
+
+  Some models need their own rule:
+  - OpenRouter models of China-hosted vendors are `cn` (`deepseek/`,
+    `moonshotai/`, `qwen/`, `z-ai/`, `thudm/`, `minimax/`, `baidu/`,
+    `bytedance/`);
+  - Bedrock `global.` inference profiles are `global`, meaning any commercial
+    AWS Region.
+
+- **Unknown region.** A provider with no known region is refused. Give a
+  custom provider its region in `providers`.
+- **Scope of the guard.** The project name is chosen on your own machine. The
+  rule guards against accidents, such as client code reaching a provider it
+  should not, not against a deliberate bypass.
+
+```jsonc
+{
+  "routing": {
+    "dataRegion": {
+      "default": ["us", "eu", "global", "local"], // no project, or not listed
+      "projects": {
+        "aiProviderProxy": ["us", "eu", "global", "local", "cn"],
+      },
+      "providers": { "my-vllm": "local" }, // custom providers
+      "models": [
+        { "provider": "openrouter", "modelPrefix": "qwen/", "region": "us" },
+      ],
+    },
+  },
+}
+```
+
+A project's list replaces the default list. It does not add to it.
+
 ## What happens to an excluded hop
 
 - **Messages, Responses and Chat Completions** (`/v1/messages`,

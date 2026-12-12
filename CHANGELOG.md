@@ -6,6 +6,11 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Per-project data-region rule (Task 69): China-hosted providers (DeepSeek,
+  Z.ai, Moonshot, MiniMax, DashScope, and their OpenRouter models) are refused
+  unless the request's `x-aipp-project` is allowlisted in
+  `routing.dataRegion.projects`. `aipp connect claude --project` writes the
+  header. See docs/eligibility.md.
 - Dynamic cheapest-adequate routing in shadow mode (`routing.dynamic.mode:
 "shadow"`): per new session, the request's difficulty sets a quality floor
   and the cheapest rated, keyed and priced model that meets it is chosen; the

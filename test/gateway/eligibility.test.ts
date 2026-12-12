@@ -15,6 +15,7 @@ import {
 } from '../../src/gateway/server.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig, type Config } from '../../src/config/index.js';
+import { allowChinaHosted } from '../helpers/data-region.js';
 import { configSchema } from '../../src/config/schema.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import { TokemetryOutbox } from '../../src/integrations/tokemetry/index.js';
@@ -51,7 +52,7 @@ function disallow(
 }
 
 function cascadeConfig(records: EligibilityRecord[]): Config {
-  const config = defaultConfig();
+  const config = allowChinaHosted(defaultConfig());
   config.routing.mode = 'cascade';
   (config.routing.cascade as Record<string, unknown>).enabled = true;
   (config.routing.cascade as Record<string, unknown>).models = [
@@ -330,7 +331,7 @@ describe('upstream error after an excluded fallback (Q10, option B)', () => {
 
 describe('eligibility on single-hop surfaces', () => {
   it('refuses /v1/responses to a disallowed provider before dispatch', async () => {
-    const config = defaultConfig();
+    const config = allowChinaHosted(defaultConfig());
     config.routing.eligibility = [disallow('openai')];
     const { gateway, calls, finals } = harness(config, () => 200);
     const res = await gateway.handle({
@@ -346,7 +347,7 @@ describe('eligibility on single-hop surfaces', () => {
   });
 
   it('refuses /v1/chat/completions to a disallowed provider before dispatch', async () => {
-    const config = defaultConfig();
+    const config = allowChinaHosted(defaultConfig());
     config.routing.eligibility = [disallow('openai')];
     const { gateway, calls } = harness(config, () => 200);
     const res = await gateway.handle({
@@ -363,7 +364,7 @@ describe('eligibility on single-hop surfaces', () => {
   });
 
   it('refuses count_tokens on a disallowed client credential', async () => {
-    const config = defaultConfig();
+    const config = allowChinaHosted(defaultConfig());
     config.routing.eligibility = [disallow('anthropic', 'client')];
     const { gateway, calls } = harness(config, () => 200);
     const res = await gateway.handle({
@@ -388,7 +389,7 @@ describe('eligibility on single-hop surfaces', () => {
 
 describe('routing.eligibility config', () => {
   it('defaults to no records and rejects unknown fields', () => {
-    expect(defaultConfig().routing.eligibility).toEqual([]);
+    expect(allowChinaHosted(defaultConfig()).routing.eligibility).toEqual([]);
     const bad = configSchema.safeParse({
       routing: {
         eligibility: [
