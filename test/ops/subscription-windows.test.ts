@@ -341,3 +341,28 @@ describe('snapshots recorded from elsewhere (Task 47)', () => {
     expect(alerts[0].provider).toBeUndefined();
   });
 });
+
+describe('snapshot listener (Task 67.3)', () => {
+  it('hands every recorded snapshot on, and survives a throwing listener', () => {
+    const seen: string[] = [];
+    let calls = 0;
+    const tracker = new SubscriptionWindowTracker({
+      thresholds: [],
+      onSnapshot: (s) => {
+        calls++;
+        seen.push(s.account);
+        if (calls === 1) {
+          throw new Error('listener failed');
+        }
+      },
+    });
+    tracker.observeSnapshot({
+      account: 'a',
+      observedAt: 1,
+      windows: [{ window: '5h', utilization: 0.1 }],
+    });
+    expect(tracker.observe(LIVE, 'b')?.account).toBe('b');
+    expect(seen).toEqual(['a', 'b']);
+    expect(tracker.snapshots()).toHaveLength(2);
+  });
+});

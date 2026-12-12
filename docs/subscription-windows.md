@@ -124,4 +124,7 @@ for the subscription ([dynamic-routing.md](dynamic-routing.md)), which
 records where sessions would go as the windows fill. Tokemetry
 keeps its own window history from the collector, which reads Anthropic's
 usage endpoint for all of your devices; aipp's readings cover only the
-traffic through this gateway.
+traffic through this gateway. With
+`integrations.tokemetry.limits.enabled`, aipp also pushes its readings to
+Tokemetry as gateway-sourced limit snapshots
+([integrations/tokemetry.md](integrations/tokemetry.md)).

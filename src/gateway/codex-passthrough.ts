@@ -146,6 +146,7 @@ export function parseCodexHeaders(
     const resetAt = Number(first(headers[`x-codex-${which}-reset-at`]));
     windows.push({
       window: windowLabel(minutes),
+      name: which,
       utilization: Math.max(0, used / 100),
       ...(Number.isFinite(resetAt) && resetAt > 0
         ? { resetsAt: resetAt * 1000 }

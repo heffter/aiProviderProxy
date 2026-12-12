@@ -62,6 +62,11 @@ function headerValue(
 export interface WindowReading {
   /** The window as the headers name it, e.g. `5h` or `7d`. */
   window: string;
+  /**
+   * The provider's own name for the window when the label is derived, e.g.
+   * Codex's `primary` for a window labelled `5h` (Task 47).
+   */
+  name?: string;
   /** Fraction used, 0..1. */
   utilization: number;
   /** When the window resets, epoch ms. */
@@ -244,6 +249,8 @@ export interface WindowTrackerOptions {
   now?: () => number;
   /** Called once per window, threshold and reset when it is crossed. */
   onThreshold?: (alert: WindowAlert) => void;
+  /** Called with every recorded snapshot, e.g. the Tokemetry push (67.3). */
+  onSnapshot?: (snapshot: WindowSnapshot) => void;
   /**
    * The least time between two writes of unchanged readings, ms. A change in
    * any window's utilization, status or reset is written at once.
@@ -343,6 +350,11 @@ export class SubscriptionWindowTracker {
     this.snapshotsByAccount.set(snapshot.account, snapshot);
     this.checkThresholds(snapshot, now);
     this.persist(now);
+    try {
+      this.options.onSnapshot?.(snapshot);
+    } catch {
+      // A listener never fails the request that carried the readings.
+    }
   }
 
   /** Append the windows whose utilization or reset changed (Task 72). */

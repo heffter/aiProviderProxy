@@ -99,8 +99,18 @@ describe('codex pass-through helpers', () => {
       observedAt: 5,
       representativeClaim: 'premium',
       windows: [
-        { window: '5h', utilization: 0.03, resetsAt: 1797084151000 },
-        { window: '7d', utilization: 0, resetsAt: 1797670951000 },
+        {
+          window: '5h',
+          name: 'primary',
+          utilization: 0.03,
+          resetsAt: 1797084151000,
+        },
+        {
+          window: '7d',
+          name: 'secondary',
+          utilization: 0,
+          resetsAt: 1797670951000,
+        },
       ],
     });
     expect(parseCodexHeaders({}, 'fp', 5)).toBeUndefined();

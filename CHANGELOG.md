@@ -6,6 +6,11 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Window readings to Tokemetry (Task 67.3): with
+  `integrations.tokemetry.limits.enabled`, the gateway pushes each changed
+  subscription window (Claude and Codex) to `POST /api/v2/ingest/limits` as a
+  gateway-sourced `LimitSnapshotV2`, using its own `ingest:limits` token and
+  the collector's window names. The collector poll stays as a cross-check.
 - Codex ChatGPT-login pass-through (Task 47): `aipp connect codex` points a
   ChatGPT-login Codex at `<gateway>/backend-api/codex` (`openai_base_url`),
   and the gateway forwards that traffic to chatgpt.com unchanged, with

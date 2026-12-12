@@ -536,6 +536,19 @@ export const tokemetrySchema = z
     batchMaxEvents: z.number().int().positive().default(100),
     batchMaxBytes: z.number().int().positive().default(1_000_000),
     queueMaxBytes: z.number().int().positive().default(50_000_000),
+    /**
+     * Push subscription-window readings as limit snapshots (Task 67.3). Uses
+     * `baseUrl`; `credential` should be a token with only the `ingest:limits`
+     * scope, and falls back to the integration's credential when unset.
+     * Independent of `enabled`, which exports usage events.
+     */
+    limits: z
+      .object({
+        enabled: z.boolean().default(false),
+        credential: credentialRefSchema.optional(),
+      })
+      .strict()
+      .prefault({}),
   })
   .passthrough();
 

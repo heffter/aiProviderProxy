@@ -69,6 +69,48 @@ Prompts and responses are never included. Export is **off by default**.
   dead-lettered count). `aipp tokemetry dlq` lists dead-lettered events; their
   stored error records are redacted.
 
+## Window readings as limit snapshots (Task 67.3)
+
+The subscription windows the gateway reads from responses
+([subscription-windows.md](../subscription-windows.md)) can be pushed to
+Tokemetry's `POST /api/v2/ingest/limits`. It is off by default and
+independent of the usage export above:
+
+```jsonc
+"integrations": {
+  "tokemetry": {
+    "baseUrl": "http://127.0.0.1:8787",
+    "limits": {
+      "enabled": true,
+      // A token with only the ingest:limits scope. Falls back to the
+      // integration's credential when left out.
+      "credential": { "type": "file", "path": "C:\\Users\\me\\.aiproviderproxy\\tokemetry-limits.token" }
+    }
+  }
+}
+```
+
+Each record is a `LimitSnapshotV2`:
+
+- `provider` is `anthropic` for the Claude plan and `openai` for a
+  ChatGPT-login Codex (Task 47).
+- `window_kind` uses the collector's names: `five_hour`, `seven_day` (and
+  `seven_day_opus` and the like) for Claude, `primary` and `secondary` for
+  Codex, so the two streams can be compared.
+- `utilization_pct` is a percentage, `resets_at` the window's reset.
+- `account` is aipp's one-way fingerprint of the organization or account id;
+  no credential or raw id is sent.
+- `source` is `{type: gateway, name: aiproviderproxy, version}` and
+  `provenance` is `official`: the numbers are the provider's own headers. The
+  gateway source keeps this stream apart from the collector's poll, which
+  stays as a cross-check covering devices that do not use the gateway.
+
+Only windows whose utilization or reset changed are sent, at most one batch
+per export interval (5 s), plus a final flush on shutdown. Tokemetry also
+drops snapshots that arrive faster than its per-source minimum interval. A
+network error, 429 or 5xx keeps the batch for the next interval; any other
+4xx (for example a token without `ingest:limits`) drops it with a warning.
+
 ## Deduplication
 
 `event_id` is the provider request id when available, else a deterministic hash

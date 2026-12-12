@@ -434,3 +434,107 @@ describe('Tokemetry price snapshot in the runtime (Task 25)', () => {
     }
   });
 });
+
+describe('window readings reach Tokemetry (Task 67.3)', () => {
+  const OAT = 'sk-ant-oat01-subscription-token';
+  const reply = (requests: TransportRequest[]): Transport => {
+    return async (request) => {
+      requests.push(request);
+      if (request.url.includes('/api/v2/ingest/limits')) {
+        const none: Record<string, string> = {};
+        return { status: 200, headers: none, body: '{"accepted":1}' };
+      }
+      return {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'anthropic-ratelimit-unified-5h-utilization': '0.42',
+          'anthropic-ratelimit-unified-5h-reset': '1797021600',
+          'anthropic-organization-id': 'org-1',
+        },
+        body: JSON.stringify({
+          id: 'msg_1',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-sonnet-4-5',
+          content: [{ type: 'text', text: 'ok' }],
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }),
+      };
+    };
+  };
+  const send = (runtime: ReturnType<typeof createGatewayRuntime>) =>
+    runtime.gateway.handle({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${OAT}`,
+      },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-5',
+        max_tokens: 5,
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+
+  it('pushes a subscription window with the limits credential', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'aipp-runtime-tklimits-'));
+    process.env.AIPP_TEST_TK_LIMITS = 'limits-only-token';
+    const config = defaultConfig();
+    config.integrations.tokemetry.baseUrl = 'http://ingest.test';
+    config.integrations.tokemetry.limits = {
+      enabled: true,
+      credential: { type: 'env', name: 'AIPP_TEST_TK_LIMITS' },
+    };
+    const requests: TransportRequest[] = [];
+    const runtime = createGatewayRuntime(config, {
+      home,
+      transport: reply(requests),
+      flushIntervalMs: 60_000,
+    });
+    try {
+      expect((await send(runtime)).status).toBe(200);
+    } finally {
+      // The final flush on stop sends what is pending.
+      await runtime.stop();
+      delete process.env.AIPP_TEST_TK_LIMITS;
+      rmSync(home, { recursive: true, force: true });
+    }
+    const push = requests.find((r) => r.url.endsWith('/api/v2/ingest/limits'));
+    expect(push?.url).toBe('http://ingest.test/api/v2/ingest/limits');
+    expect(push?.headers.authorization).toBe('Bearer limits-only-token');
+    const body = JSON.parse(push?.body ?? '{}') as {
+      snapshots: Array<Record<string, unknown>>;
+    };
+    expect(body.snapshots).toHaveLength(1);
+    expect(body.snapshots[0]).toMatchObject({
+      provider: 'anthropic',
+      window_kind: 'five_hour',
+      utilization_pct: 42,
+      source: { type: 'gateway' },
+      provenance: 'official',
+    });
+    expect(JSON.stringify(body)).not.toContain(OAT);
+    expect(JSON.stringify(body)).not.toContain('org-1');
+  });
+
+  it('pushes nothing unless enabled', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'aipp-runtime-tklimits-off-'));
+    const config = defaultConfig();
+    config.integrations.tokemetry.baseUrl = 'http://ingest.test';
+    const requests: TransportRequest[] = [];
+    const runtime = createGatewayRuntime(config, {
+      home,
+      transport: reply(requests),
+    });
+    try {
+      expect((await send(runtime)).status).toBe(200);
+    } finally {
+      await runtime.stop();
+      rmSync(home, { recursive: true, force: true });
+    }
+    expect(requests.some((r) => r.url.includes('/ingest/limits'))).toBe(false);
+  });
+});

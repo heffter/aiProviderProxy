@@ -51,6 +51,7 @@ import {
   BURN_FILE,
   SubscriptionWindowTracker,
   WINDOWS_FILE,
+  type WindowSnapshot,
 } from '../ops/subscription/windows.js';
 import { dataFile } from '../ops/trackers/paths.js';
 import {
@@ -79,6 +80,8 @@ import {
 import {
   TokemetryOutbox,
   TokemetryBatcher,
+  TokemetryLimitPusher,
+  LIMITS_INGEST_PATH,
 } from '../integrations/tokemetry/index.js';
 
 // Re-exported so existing importers of the composition root keep working.
@@ -325,8 +328,47 @@ export function createGatewayRuntime(
     closables.push(alerts);
   }
 
+  // --- Window readings to Tokemetry as limit snapshots (Task 67.3) -----------
+  let limitPusher: TokemetryLimitPusher | undefined;
+  let limitPump: ReturnType<typeof setInterval> | undefined;
+  const tkLimits = config.integrations.tokemetry.limits;
+  if (tkLimits.enabled && config.subscriptionWindows.enabled) {
+    const tk = config.integrations.tokemetry;
+    const token = resolveCredential(tkLimits.credential ?? tk.credential);
+    if (!tk.baseUrl || !token) {
+      warn(
+        'tokemetry: limit push enabled but integrations.tokemetry.baseUrl or ' +
+          'a credential is missing; window readings stay local',
+      );
+    } else {
+      const pusher = new TokemetryLimitPusher(
+        {
+          endpoint: joinUrl(tk.baseUrl, LIMITS_INGEST_PATH),
+          token,
+          name: PRODUCT_NAME,
+          version: PRODUCT_VERSION,
+          ...(tk.machine ? { machine: tk.machine } : {}),
+        },
+        { transport, warn },
+      );
+      limitPusher = pusher;
+      let pushing = false;
+      limitPump = setInterval(() => {
+        if (pushing) {
+          return;
+        }
+        pushing = true;
+        void pusher.flush().finally(() => {
+          pushing = false;
+        });
+      }, options.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS);
+      limitPump.unref?.();
+    }
+  }
+
   // --- Subscription windows (Task 67, config-gated, on by default) ----------
-  // Readings come from responses the client receives anyway; nothing is sent.
+  // Readings come from responses the client receives anyway; nothing is sent
+  // unless the Tokemetry limit push above is on.
   let subscriptionWindows: SubscriptionWindowTracker | undefined;
   if (config.subscriptionWindows.enabled) {
     subscriptionWindows = new SubscriptionWindowTracker({
@@ -344,6 +386,9 @@ export function createGatewayRuntime(
           : {}),
       },
       now,
+      ...(limitPusher
+        ? { onSnapshot: (s: WindowSnapshot) => limitPusher.observe(s) }
+        : {}),
       onThreshold: (a) => {
         warn(
           `subscription: ${a.provider ? `${a.provider} ` : ''}${a.window} window at ${Math.round(a.utilization * 100)}% ` +
@@ -506,6 +551,9 @@ export function createGatewayRuntime(
       if (pump) {
         clearInterval(pump);
       }
+      if (limitPump) {
+        clearInterval(limitPump);
+      }
       // 3. Drain in-flight sink queues so buffered events are persisted.
       await sinks.drain();
       // 4. Final Tokemetry flush so committed events export before exit.
@@ -516,6 +564,8 @@ export function createGatewayRuntime(
           warn(`tokemetry: final flush failed: ${String(err)}`);
         }
       }
+      // Last window readings for Tokemetry (Task 67.3); never throws.
+      await limitPusher?.flush();
       // 5. Close every SQLite-backed component (outbox, budget, cache, mesh,
       //    sessions, traces, alerts).
       for (const c of closables) {
