@@ -12,9 +12,51 @@ aipp start   # listens on http://127.0.0.1:4100 by default
 ## config.toml
 
 `aipp connect codex` writes the provider below and selects it, and `aipp
-disconnect codex` restores the file ([connect.md](../connect.md)). It refuses a
-Codex signed in with a ChatGPT account, whose traffic goes to the ChatGPT
-backend that aipp does not serve.
+disconnect codex` restores the file ([connect.md](../connect.md)). A Codex
+signed in with a ChatGPT account is connected differently; see
+[ChatGPT login: pass-through](#chatgpt-login-pass-through).
+
+## ChatGPT login: pass-through
+
+Owner Decision 4 (2026-12-12, Task 47; [D-021](../architecture/decisions/D-021-codex-passthrough.md)). A Codex signed in with ChatGPT talks
+to `https://chatgpt.com/backend-api/codex`, under the ChatGPT plan. aipp does
+not route or translate that traffic; it passes it through, so the plan's
+usage windows can be watched next to the Claude ones.
+
+`aipp connect codex` detects the ChatGPT login (`auth_mode` in
+`~/.codex/auth.json`) and writes one top-level line to `config.toml`:
+
+```toml
+openai_base_url = "http://127.0.0.1:4100/backend-api/codex"
+```
+
+`openai_base_url` is the key Codex uses for inference;
+`chatgpt_base_url` only moves the ChatGPT side calls (usage, tasks) and is
+left alone. `aipp disconnect codex` restores the previous value, or removes
+the line.
+
+What the gateway does with `/backend-api/codex/*`:
+
+- Forwards it to `https://chatgpt.com/backend-api/codex/*` and nowhere else.
+  A path that would leave that prefix (dot segments, encoded slashes, an
+  absolute URL) gets 400.
+- Sends the bytes unchanged. Codex compresses request bodies, so they are
+  never decoded. Response bytes, status and headers come back unchanged.
+- Keeps Codex's own credential (`authorization`, `chatgpt-account-id`) on the
+  request and never stores, logs or refreshes it. Hop-by-hop headers and
+  aipp's own `x-aipp-token` and `x-aipp-project` are dropped.
+- Reads the plan windows from the response headers
+  (`x-codex-primary-*`, `x-codex-secondary-*`) into the subscription-window
+  tracker as provider `openai`
+  ([subscription-windows.md](../subscription-windows.md)). The account is a
+  SHA-256 fingerprint of `chatgpt-account-id`.
+- Does not proxy WebSocket upgrades. Codex then falls back to HTTP
+  (verified with Codex 0.174 on 2026-12-12).
+- Off loopback, needs the gateway access token like any inference route.
+
+`providers.openai.subscriptionPassthrough: false` refuses the pass-through
+with 403. Codex usage through it is not recorded as usage events or cost: the
+plan bills it, and aipp sees only the windows.
 
 Codex reads `~/.codex/config.toml`. Add the gateway as a `model_providers` entry
 and select it. The `base_url` must include the `/v1` suffix — Codex appends

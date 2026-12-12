@@ -76,6 +76,11 @@ export interface WindowReading {
 export interface WindowSnapshot {
   /** A one-way fingerprint of the account's credential; never the credential. */
   account: string;
+  /**
+   * The plan's provider when it is not Anthropic, e.g. `openai` for a
+   * ChatGPT-login Codex (Task 47). Absent means `anthropic`.
+   */
+  provider?: string;
   /** When the response carrying these readings arrived, epoch ms. */
   observedAt: number;
   /** Overall status, e.g. `allowed` or `rejected`. */
@@ -90,6 +95,8 @@ export interface WindowSnapshot {
 /** A threshold crossing on one window. */
 export interface WindowAlert {
   account: string;
+  /** As on {@link WindowSnapshot}: absent means `anthropic`. */
+  provider?: string;
   window: string;
   /** The crossed threshold, percent. */
   threshold: number;
@@ -229,6 +236,11 @@ export interface WindowTrackerOptions {
   file?: string;
   /** Alert thresholds, percent (e.g. 80 and 95). */
   thresholds: readonly number[];
+  /**
+   * Per-provider overrides of `thresholds`, keyed like
+   * {@link WindowSnapshot.provider} (`anthropic` when absent).
+   */
+  providerThresholds?: Readonly<Record<string, readonly number[]>>;
   now?: () => number;
   /** Called once per window, threshold and reset when it is crossed. */
   onThreshold?: (alert: WindowAlert) => void;
@@ -304,17 +316,33 @@ export class SubscriptionWindowTracker {
       if (!snapshot) {
         return undefined;
       }
-      this.logBurn(this.snapshotsByAccount.get(account), snapshot);
-      this.snapshotsByAccount.set(account, snapshot);
       if (account !== credentialAccount) {
         this.aliases.set(credentialAccount, account);
       }
-      this.checkThresholds(snapshot, now);
-      this.persist(now);
+      this.record(snapshot, now);
       return snapshot;
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * Record a snapshot parsed elsewhere, such as Codex's plan headers (Task
+   * 47). Never throws.
+   */
+  observeSnapshot(snapshot: WindowSnapshot): void {
+    try {
+      this.record(snapshot, this.now());
+    } catch {
+      // An unwritable file must not fail the request that carried it.
+    }
+  }
+
+  private record(snapshot: WindowSnapshot, now: number): void {
+    this.logBurn(this.snapshotsByAccount.get(snapshot.account), snapshot);
+    this.snapshotsByAccount.set(snapshot.account, snapshot);
+    this.checkThresholds(snapshot, now);
+    this.persist(now);
   }
 
   /** Append the windows whose utilization or reset changed (Task 72). */
@@ -374,7 +402,10 @@ export class SubscriptionWindowTracker {
         this.fired.delete(key);
       }
     }
-    const thresholds = [...this.options.thresholds].sort((a, b) => b - a);
+    const thresholds = [
+      ...(this.options.providerThresholds?.[snapshot.provider ?? 'anthropic'] ??
+        this.options.thresholds),
+    ].sort((a, b) => b - a);
     for (const w of snapshot.windows) {
       // Only the highest crossed threshold alerts; the lower ones are marked
       // so that a first reading at 96% raises one alert, not two.
@@ -396,6 +427,7 @@ export class SubscriptionWindowTracker {
           alerted = true;
           this.options.onThreshold?.({
             account: snapshot.account,
+            ...(snapshot.provider ? { provider: snapshot.provider } : {}),
             window: w.window,
             threshold,
             utilization: w.utilization,

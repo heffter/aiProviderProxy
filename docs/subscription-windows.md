@@ -37,6 +37,26 @@ organization's, so a request with a refreshed token finds its readings once
 one response has named the organization. The latest readings are in
 `subscription-windows.json` in the aipp home.
 
+### Codex (ChatGPT plan)
+
+A ChatGPT-login Codex connected through the pass-through (Task 47,
+[integrations/codex.md](integrations/codex.md)) is tracked the same way, as
+provider `openai`. ChatGPT reports its windows in `x-codex-*` headers:
+
+| Header                            | Meaning                                   |
+| --------------------------------- | ----------------------------------------- |
+| `x-codex-primary-used-percent`    | Percent of the first window used          |
+| `x-codex-primary-window-minutes`  | Its length: 300 is recorded as `5h`       |
+| `x-codex-primary-reset-at`        | When it resets, epoch seconds             |
+| `x-codex-secondary-*`             | The same for the second window (`7d`)     |
+| `x-codex-active-limit`            | The limit in force, e.g. `premium`        |
+| `x-codex-rate-limit-reached-type` | Present once a window is full: `rejected` |
+
+The account fingerprint is of `chatgpt-account-id`, which is stable across
+token refreshes. `subscriptions.codex.alertThresholds` sets this plan's
+alert thresholds ([provider-limits.md](provider-limits.md)). Dynamic
+routing's window pressure uses only the Claude readings.
+
 ## Seeing them
 
 ```bash

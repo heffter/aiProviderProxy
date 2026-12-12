@@ -20,7 +20,7 @@ Deferred tasks and their revisit triggers:
 | 44   | Benchmark runner, outcomes, policy activate and rollback | A proposed routing-policy change needs evidence of cost per verified task or non-inferiority                                                                                         |
 | 45   | LiteLLM / Bifrost / AI SDK migration evaluation          | Task 40 shows AI SDK maintenance savings, or translator upkeep cost spikes                                                                                                           |
 | 46   | Registry v2 (capabilities, geography, execution path)    | A second Bedrock target, or an EU-residency requirement                                                                                                                              |
-| 47   | Codex ChatGPT-login passthrough                          | The owner wants Codex subscription traffic to flow through aipp                                                                                                                      |
+| 47   | Codex ChatGPT-login passthrough                          | Done 2026-12-12: see [D-021](D-021-codex-passthrough.md)                                                                                                                             |
 | 48   | Bedrock `previous_response_id` and SigV4 relay           | Task 39 is a go and API-key auth or stateless operation proves insufficient                                                                                                          |
 
 The authoritative trigger text is in each task's details in Task Master; this table summarises it.

@@ -6,6 +6,13 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Codex ChatGPT-login pass-through (Task 47): `aipp connect codex` points a
+  ChatGPT-login Codex at `<gateway>/backend-api/codex` (`openai_base_url`),
+  and the gateway forwards that traffic to chatgpt.com unchanged, with
+  Codex's own credential, reading the plan's 5h and 7d windows into the
+  subscription-window tracker. `providers.openai.subscriptionPassthrough:
+false` turns it off; `subscriptions.codex.alertThresholds` sets its alert
+  thresholds. Before, connect refused a ChatGPT-login Codex.
 - Window-burn measurement and subscription downshift in shadow (Task 72): the
   gateway logs each change of a subscription window to `window-burn.jsonl`,
   and `aipp window-burn` reports dollars and tokens per 1% of a window by

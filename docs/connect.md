@@ -40,10 +40,12 @@ Safety rules:
   `ANTHROPIC_CUSTOM_HEADERS="x-aipp-token: ..."` (Claude Code) or
   `env_http_headers` (Codex) yourself, as in
   [integrations/claude-code.md](integrations/claude-code.md).
-- **ChatGPT-login Codex is refused.** A Codex signed in with a ChatGPT
-  account sends its traffic to the ChatGPT backend, which aipp does not
-  serve, so connecting it would break Codex. Sign Codex in with an API key to
-  route it through aipp.
+- **ChatGPT-login Codex passes through (Task 47).** A Codex signed in with a
+  ChatGPT account keeps its login: `connect` sets the top-level
+  `openai_base_url` to `http://127.0.0.1:<port>/backend-api/codex` instead of
+  selecting the aipp provider, and the gateway forwards that traffic to
+  ChatGPT unchanged ([integrations/codex.md](integrations/codex.md)).
+  `auth.json` is read only for its login mode and never written.
 - **Only aipp's own keys are touched.** The previous value is recorded in
   `connect-state.json` in the aipp home and restored exactly by `disconnect`.
   The first time aipp changes a file it also keeps a copy as

@@ -409,6 +409,9 @@
                 }
               },
               "additionalProperties": false
+            },
+            "subscriptionPassthrough": {
+              "type": "boolean"
             }
           },
           "additionalProperties": {}

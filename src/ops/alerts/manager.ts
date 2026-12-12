@@ -159,6 +159,7 @@ export class AlertManager {
    */
   fireSubscriptionWindow(a: {
     account: string;
+    provider?: string;
     window: string;
     threshold: number;
     utilization: number;
@@ -176,7 +177,7 @@ export class AlertManager {
         : '';
     return this.createAlert(
       'subscription',
-      `Subscription ${a.window} window at ${Math.round(a.utilization * 100)}% (threshold ${a.threshold}%)${reset}`,
+      `Subscription ${a.provider ? `(${a.provider}) ` : ''}${a.window} window at ${Math.round(a.utilization * 100)}% (threshold ${a.threshold}%)${reset}`,
       severity,
       { ...a },
     );

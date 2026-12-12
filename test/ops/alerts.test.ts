@@ -104,7 +104,13 @@ describe('AlertManager', () => {
         utilization: 0.8,
       })?.severity,
     ).toBe('warning');
-    expect(m.getCounts().subscription).toBe(3);
+    expect(
+      m.fireSubscriptionWindow({ ...a, account: 'cx', provider: 'openai' })
+        ?.message,
+    ).toBe(
+      'Subscription (openai) 7d window at 96% (threshold 95%); resets 2026-12-14T09:00:00.000Z',
+    );
+    expect(m.getCounts().subscription).toBe(4);
   });
 
   it('deduplicates a repeat within the cooldown, then fires after it', () => {

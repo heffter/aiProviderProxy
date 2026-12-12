@@ -5,7 +5,13 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCli, type CliDeps, type CliIO } from '../../src/cli/cli.js';
@@ -110,15 +116,18 @@ describe('aipp connect', () => {
     expect(err.join('\n')).not.toContain('tok-123456789012');
   });
 
-  it('reports a ChatGPT-login Codex instead of breaking it', async () => {
+  it('connects a ChatGPT-login Codex through the pass-through (Task 47)', async () => {
     mkdirSync(join(root, 'home', '.codex'), { recursive: true });
     writeFileSync(
       join(root, 'home', '.codex', 'auth.json'),
       '{"auth_mode":"chatgpt"}',
     );
-    const { io, err } = capture();
-    expect(await runCli(['connect', 'codex'], { ...deps, io })).toBe(1);
-    expect(err.join('\n')).toContain('ChatGPT account');
+    const { io, out } = capture();
+    expect(await runCli(['connect', 'codex'], { ...deps, io })).toBe(0);
+    expect(out.join('\n')).toContain('ChatGPT login');
+    expect(
+      readFileSync(join(root, 'home', '.codex', 'config.toml'), 'utf8'),
+    ).toContain('openai_base_url = "http://127.0.0.1:4100/backend-api/codex"');
   });
 
   it('rejects bad arguments', async () => {

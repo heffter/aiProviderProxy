@@ -71,9 +71,11 @@ and that limit does not apply.
 }
 ```
 
-`claude` is the Claude plan used through OAuth passthrough. `codex` is
-accepted for the Codex pass-through (Task 47). Each field overrides the
-global setting named in its comment; leave it out to keep the global one.
+`claude` is the Claude plan used through OAuth passthrough. `codex` is the
+ChatGPT plan behind the Codex pass-through (Task 47); only its
+`alertThresholds` applies today, because Codex traffic is never routed.
+Each field overrides the global setting named in its comment; leave it out
+to keep the global one.
 
 ## Editor support
 

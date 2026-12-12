@@ -332,14 +332,21 @@ export function createGatewayRuntime(
     subscriptionWindows = new SubscriptionWindowTracker({
       file: dataFile(WINDOWS_FILE, home),
       burnLog: dataFile(BURN_FILE, home),
-      // Task 77: subscriptions.claude.alertThresholds overrides the default.
-      thresholds:
-        config.subscriptions.claude?.alertThresholds ??
-        config.subscriptionWindows.thresholds,
+      // Task 77: subscriptions.claude / codex alertThresholds override the
+      // default for that plan's windows.
+      thresholds: config.subscriptionWindows.thresholds,
+      providerThresholds: {
+        ...(config.subscriptions.claude?.alertThresholds
+          ? { anthropic: config.subscriptions.claude.alertThresholds }
+          : {}),
+        ...(config.subscriptions.codex?.alertThresholds
+          ? { openai: config.subscriptions.codex.alertThresholds }
+          : {}),
+      },
       now,
       onThreshold: (a) => {
         warn(
-          `subscription: ${a.window} window at ${Math.round(a.utilization * 100)}% ` +
+          `subscription: ${a.provider ? `${a.provider} ` : ''}${a.window} window at ${Math.round(a.utilization * 100)}% ` +
             `(threshold ${a.threshold}%)`,
         );
         alerts?.fireSubscriptionWindow(a);

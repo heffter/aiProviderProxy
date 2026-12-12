@@ -53,6 +53,11 @@ export interface ConnectRecord {
   projectHeader?: boolean;
   /** Codex: aipp added the `[model_providers.aipp]` table. */
   addedProvider?: boolean;
+  /**
+   * Codex signed in with ChatGPT (Task 47): aipp set `openai_base_url` to
+   * its pass-through instead of selecting the aipp provider.
+   */
+  mode?: 'chatgpt';
 }
 
 /** The outcome of a connect or disconnect. */
@@ -398,20 +403,108 @@ export function codexBaseUrl(file: string): string | undefined {
   return undefined;
 }
 
+const BASE_URL_LINE = /^\s*openai_base_url\s*=\s*(.*?)\s*(#.*)?$/;
+
+/** The top-level `openai_base_url` line index, or -1. */
+function baseUrlLine(lines: string[]): number {
+  const end = firstTable(lines);
+  for (let i = 0; i < end; i++) {
+    if (BASE_URL_LINE.test(lines[i])) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** The pass-through base URL `aipp connect codex` writes for a ChatGPT login. */
+export function codexPassthroughUrl(url: string): string {
+  return `${url}/backend-api/codex`;
+}
+
 /**
- * Select an `aipp` model provider in Codex's config.toml, talking the
- * Responses protocol to `<url>/v1`. Refuses a ChatGPT-login Codex: that
- * traffic belongs to the ChatGPT backend, which the gateway does not serve,
- * so every request would fail.
+ * Point a ChatGPT-login Codex at the gateway's pass-through (Task 47, owner
+ * Decision 4, D-021): set the top-level `openai_base_url`, which Codex uses
+ * for inference, to `<url>/backend-api/codex`. Codex keeps its own login and
+ * sends its own credential; aipp forwards the traffic to ChatGPT unchanged.
+ * auth.json is never read beyond its login mode, and never written.
+ */
+function connectCodexChatgpt(paths: ConnectPaths, url: string): ConnectResult {
+  const file = codexConfigFile(paths);
+  const value = `"${codexPassthroughUrl(url)}"`;
+  const { lines, eol } = readLines(file);
+  const b = baseUrlLine(lines);
+  const current = b === -1 ? null : (BASE_URL_LINE.exec(lines[b])?.[1] ?? null);
+  if (current === value) {
+    return { tool: 'codex', file, outcome: 'already' };
+  }
+  const state = readState(paths);
+  const key = stateKey('codex', file);
+  const prior = state[key];
+  backupOnce(file);
+  const line = `openai_base_url = ${value}`;
+  if (b === -1) {
+    lines.splice(firstTable(lines), 0, line);
+  } else {
+    lines[b] = line;
+  }
+  writeLines(file, lines, eol);
+  state[key] = {
+    tool: 'codex',
+    file,
+    url,
+    previous: prior?.mode === 'chatgpt' ? prior.previous : current,
+    mode: 'chatgpt',
+  };
+  writeState(paths, state);
+  return {
+    tool: 'codex',
+    file,
+    outcome: 'connected',
+    note:
+      'Codex keeps its ChatGPT login; its traffic now passes through aipp ' +
+      'to ChatGPT unchanged, and aipp reads the plan windows. Restart Codex.',
+  };
+}
+
+/** Undo {@link connectCodexChatgpt}. */
+function disconnectCodexChatgpt(
+  paths: ConnectPaths,
+  record: ConnectRecord,
+): ConnectResult {
+  const file = record.file;
+  const state = readState(paths);
+  const key = stateKey('codex', file);
+  const { lines, eol } = readLines(file);
+  const b = baseUrlLine(lines);
+  const current = b === -1 ? null : (BASE_URL_LINE.exec(lines[b])?.[1] ?? null);
+  delete state[key];
+  if (current !== `"${codexPassthroughUrl(record.url)}"`) {
+    writeState(paths, state);
+    return {
+      tool: 'codex',
+      file,
+      outcome: 'changed',
+      note: 'openai_base_url no longer points at aipp; left as it is.',
+    };
+  }
+  if (record.previous === null) {
+    lines.splice(b, 1);
+  } else {
+    lines[b] = `openai_base_url = ${record.previous}`;
+  }
+  writeLines(file, lines, eol);
+  writeState(paths, state);
+  return { tool: 'codex', file, outcome: 'disconnected' };
+}
+
+/**
+ * Connect Codex. Signed in with an API key, it selects an `aipp` model
+ * provider talking the Responses protocol to `<url>/v1`. Signed in with
+ * ChatGPT, it points Codex at the pass-through instead (Task 47).
  */
 export function connectCodex(paths: ConnectPaths, url: string): ConnectResult {
   if (codexAuthMode(paths) === 'chatgpt') {
-    throw new ConnectError(
-      'Codex is signed in with a ChatGPT account. That traffic goes to the ' +
-        'ChatGPT backend, which aipp does not serve, so connecting would ' +
-        'break Codex. Sign Codex in with an API key (codex login --api-key) ' +
-        'to route it through aipp.',
-    );
+    return connectCodexChatgpt(paths, url);
   }
   const file = codexConfigFile(paths);
   const baseUrl = `${url}/v1`;
@@ -481,6 +574,9 @@ export function disconnectCodex(paths: ConnectPaths): ConnectResult {
   const record = state[key];
   if (!record) {
     return { tool: 'codex', file, outcome: 'not-connected' };
+  }
+  if (record.mode === 'chatgpt') {
+    return disconnectCodexChatgpt(paths, record);
   }
   const { lines, eol } = readLines(file);
   const p = providerLine(lines);

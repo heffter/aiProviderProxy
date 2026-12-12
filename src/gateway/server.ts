@@ -161,6 +161,11 @@ import {
   type LimitPolicy,
 } from './limits.js';
 import { readRequestBody } from './intake.js';
+import {
+  handleCodexPassthrough,
+  isCodexPath,
+  type CodexPassthroughDeps,
+} from './codex-passthrough.js';
 import type { ContentBuffer } from './content-buffer.js';
 import {
   EstimateRateLimiter,
@@ -320,6 +325,8 @@ export interface GatewayDeps {
    * rate or model list is skipped like any other ineligible hop.
    */
   providerLimits?: ProviderLimitTracker;
+  /** Test seam for the Codex pass-through's upstream (Task 47). */
+  codexRequest?: CodexPassthroughDeps['requestImpl'];
   /**
    * Response cache. On a hit the cached body is returned and a local-only event
    * is emitted (excluded from Tokemetry export, since no provider tokens were
@@ -4792,6 +4799,53 @@ export class Gateway {
     return json(200, estimate);
   }
 
+  /**
+   * Codex ChatGPT-login pass-through (Task 47, D-021): gated like inference
+   * by the gateway token off loopback, refused when the owner turned it off,
+   * then forwarded unchanged; the plan's window readings feed the tracker.
+   */
+  private codexPassthrough(
+    req: IncomingMessage,
+    res: ServerResponse,
+    maxBytes: number,
+  ): void {
+    const refuse = (status: number, message: string): void => {
+      req.resume();
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          error: { type: 'aipp_codex_passthrough', message },
+        }),
+      );
+    };
+    if (
+      !gatewayAuthorized(
+        req.headers as Record<string, string>,
+        this.deps.config,
+        this.accessToken,
+      )
+    ) {
+      refuse(401, 'gateway access token required (x-aipp-token)');
+      return;
+    }
+    if (this.deps.config.providers.openai?.subscriptionPassthrough === false) {
+      refuse(
+        403,
+        'Codex ChatGPT-login pass-through is off ' +
+          '(providers.openai.subscriptionPassthrough is false).',
+      );
+      return;
+    }
+    handleCodexPassthrough(req, res, {
+      maxBytes,
+      onWindows: (snapshot) =>
+        this.deps.subscriptionWindows?.observeSnapshot(snapshot),
+      ...(this.deps.codexRequest
+        ? { requestImpl: this.deps.codexRequest }
+        : {}),
+    });
+  }
+
   /** Start a node:http server bound to the configured host/port. */
   async listen(): Promise<{ host: string; port: number }> {
     const { host, port } = this.deps.config.server;
@@ -4803,10 +4857,16 @@ export class Gateway {
           controller.abort();
         }
       });
+      const maxBytes = this.deps.limits?.maxBytes ?? MAX_REQUEST_BYTES;
+      // Task 47: a ChatGPT-login Codex's own traffic is forwarded as raw
+      // bytes (its bodies are compressed), so it skips the text intake.
+      if (isCodexPath(req.url ?? '')) {
+        this.codexPassthrough(req, res, maxBytes);
+        return;
+      }
       // Bounded, Buffer-based intake (Task 27): the cap is enforced while the
       // body streams in, and chunks are decoded once so split multi-byte
       // characters survive.
-      const maxBytes = this.deps.limits?.maxBytes ?? MAX_REQUEST_BYTES;
       void readRequestBody(req, maxBytes, req.headers['content-length'])
         .then((read) => {
           if (!read.ok) {

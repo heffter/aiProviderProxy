@@ -290,3 +290,54 @@ describe('report lines', () => {
     expect(windowReportLines([], [80], 0)[0]).toContain('no reading yet');
   });
 });
+
+describe('snapshots recorded from elsewhere (Task 47)', () => {
+  const codex = (used: number) => ({
+    account: 'codex-fp',
+    provider: 'openai',
+    observedAt: 1,
+    windows: [{ window: '5h', utilization: used, resetsAt: 9_000_000 }],
+  });
+
+  it('records them and alerts with the provider and its own thresholds', () => {
+    const alerts: WindowAlert[] = [];
+    const tracker = new SubscriptionWindowTracker({
+      thresholds: [50],
+      providerThresholds: { openai: [90] },
+      now: () => 5,
+      onThreshold: (a) => alerts.push(a),
+    });
+    tracker.observeSnapshot(codex(0.6));
+    // 60% passes the default 50 but not Codex's own 90.
+    expect(alerts).toEqual([]);
+    expect(tracker.snapshots()[0].provider).toBe('openai');
+    tracker.observeSnapshot(codex(0.95));
+    expect(alerts).toEqual([
+      {
+        account: 'codex-fp',
+        provider: 'openai',
+        window: '5h',
+        threshold: 90,
+        utilization: 0.95,
+        resetsAt: 9_000_000,
+      },
+    ]);
+  });
+
+  it('keeps the default thresholds for Claude readings', () => {
+    const alerts: WindowAlert[] = [];
+    const tracker = new SubscriptionWindowTracker({
+      thresholds: [50],
+      providerThresholds: { openai: [90] },
+      now: () => 5,
+      onThreshold: (a) => alerts.push(a),
+    });
+    tracker.observeSnapshot({
+      account: 'claude-fp',
+      observedAt: 1,
+      windows: [{ window: '5h', utilization: 0.6 }],
+    });
+    expect(alerts.map((a) => a.threshold)).toEqual([50]);
+    expect(alerts[0].provider).toBeUndefined();
+  });
+});

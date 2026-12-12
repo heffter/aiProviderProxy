@@ -245,11 +245,53 @@ describe('connect codex', () => {
     expect(readFileSync(file, 'utf8')).toBe('model = "gpt-5.5"\r\n');
   });
 
-  it('refuses a ChatGPT-login Codex', () => {
+  it('points a ChatGPT-login Codex at the pass-through and back (Task 47)', () => {
+    const auth = join(paths.home, '.codex', 'auth.json');
+    write(auth, '{"auth_mode":"chatgpt"}');
+    const file = codexConfigFile(paths);
+    write(file, config);
+    const result = connectCodex(paths, URL);
+    expect(result.outcome).toBe('connected');
+    const text = readFileSync(file, 'utf8');
+    expect(text).toContain(
+      'openai_base_url = "http://127.0.0.1:4100/backend-api/codex"',
+    );
+    // The aipp provider is not selected in ChatGPT mode.
+    expect(text).not.toContain('model_provider = "aipp"');
+    expect(text).not.toContain('[model_providers.aipp]');
+    // The base URL is a top-level key, before the first table.
+    expect(text.indexOf('openai_base_url')).toBeLessThan(text.indexOf('['));
+    expect(connectCodex(paths, URL).outcome).toBe('already');
+    expect(disconnectCodex(paths).outcome).toBe('disconnected');
+    expect(readFileSync(file, 'utf8')).toBe(config);
+    // auth.json is never written.
+    expect(readFileSync(auth, 'utf8')).toBe('{"auth_mode":"chatgpt"}');
+  });
+
+  it('restores an openai_base_url the user had before', () => {
     write(join(paths.home, '.codex', 'auth.json'), '{"auth_mode":"chatgpt"}');
-    write(codexConfigFile(paths), config);
-    expect(() => connectCodex(paths, URL)).toThrow(/ChatGPT account/);
-    expect(readFileSync(codexConfigFile(paths), 'utf8')).toBe(config);
+    const file = codexConfigFile(paths);
+    const mine = 'openai_base_url = "http://my-router/v1"\n' + config;
+    write(file, mine);
+    connectCodex(paths, URL);
+    expect(readFileSync(file, 'utf8')).not.toContain('my-router');
+    disconnectCodex(paths);
+    expect(readFileSync(file, 'utf8')).toBe(mine);
+  });
+
+  it('leaves an openai_base_url the user changed afterwards alone', () => {
+    write(join(paths.home, '.codex', 'auth.json'), '{"auth_mode":"chatgpt"}');
+    const file = codexConfigFile(paths);
+    write(file, config);
+    connectCodex(paths, URL);
+    const changed = readFileSync(file, 'utf8').replace(
+      'http://127.0.0.1:4100/backend-api/codex',
+      'http://elsewhere/v1',
+    );
+    write(file, changed);
+    expect(disconnectCodex(paths).outcome).toBe('changed');
+    expect(readFileSync(file, 'utf8')).toBe(changed);
+    expect(disconnectCodex(paths).outcome).toBe('not-connected');
   });
 
   it('refuses to overwrite an aipp table it did not write', () => {

@@ -157,6 +157,16 @@ export const anthropicProviderSchema = providerSchema.extend({
 });
 
 /**
+ * OpenAI provider config: the base entry plus the Codex ChatGPT-login
+ * pass-through (Task 47, owner Decision 4, D-021). `subscriptionPassthrough`
+ * forwards a ChatGPT-login Codex's own traffic, unchanged, to
+ * chatgpt.com/backend-api/codex; unset means true, false refuses it.
+ */
+export const openaiProviderSchema = providerSchema.extend({
+  subscriptionPassthrough: z.boolean().optional(),
+});
+
+/**
  * Z.ai Coding Plan gate (epic AIPP-9, subtask 9.5; FR-PA-ZAI-008/009, NG-005).
  * The flag exists so config is explicit, but there is no implementation behind
  * it and startup validation rejects enabling it (see loader.ts).
@@ -181,7 +191,7 @@ export const zaiProviderSchema = providerSchema.extend({
 export const providersSchema = z
   .object({
     anthropic: anthropicProviderSchema.optional(),
-    openai: providerSchema.optional(),
+    openai: openaiProviderSchema.optional(),
     zai: zaiProviderSchema.optional(),
     google: providerSchema.optional(),
     ollama: providerSchema.optional(),
