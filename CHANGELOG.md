@@ -6,6 +6,14 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- The council (Task 74): `council` config, `POST /api/council` and `aipp mcp`,
+  a stdio MCP server whose `council` tool Claude Code or Codex can call for a
+  hard question. Self-MoA by default (Opus 5.5 sampled three times, a GPT
+  judge, an Opus chairman). Judges see only other families' answers,
+  anonymized and shuffled; one revision round when judges disagree; a hard
+  USD cap checked before every stage; the top-ranked answer if the chairman
+  fails. Every stage goes through the gateway, so routing, data regions and
+  pricing apply. Off by default. See `docs/council.md`.
 - Window readings to Tokemetry (Task 67.3): with
   `integrations.tokemetry.limits.enabled`, the gateway pushes each changed
   subscription window (Claude and Codex) to `POST /api/v2/ingest/limits` as a

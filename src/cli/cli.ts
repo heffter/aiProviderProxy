@@ -121,6 +121,10 @@ import {
 import { spawn, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { isLoopbackHost } from '../config/loader.js';
+import { gatewayCouncil, serveMcp } from '../council/mcp.js';
+import type { Readable, Writable } from 'node:stream';
+import { resolveSecret } from '../config/credentials.js';
+import { projectFromHeader } from '../routing/data-region.js';
 import { readHistory } from '../ops/dashboard/data.js';
 import { resolveModel } from '../models/index.js';
 
@@ -175,6 +179,13 @@ export interface CliDeps {
   homeDir?: string;
   cwd?: string;
   appData?: string;
+  /** Streams and fetch for `aipp mcp`; injected in tests (Task 74.3). */
+  mcp?: {
+    input: Readable;
+    output: Writable;
+    fetchImpl?: typeof fetch;
+    env?: NodeJS.ProcessEnv;
+  };
 }
 
 /**
@@ -271,6 +282,7 @@ function helpText(): string {
     '  budget status|release     Show spend and open reservations, or release one',
     '  quota status              Budget headroom, liability, subscription windows',
     '  window-burn               Subscription window use per 1%, by model (Task 72)',
+    '  mcp                       Serve the council tool over MCP stdio (Task 74)',
     '  savings [--days n]        Naive routing savings, overall and per session',
     '  doctor                    Check versions, exposure, durability and credentials',
     '  mesh status|on|off        Toggle the local mesh learning store',
@@ -661,6 +673,44 @@ async function readLedgerStatus(): Promise<{
  * to the requests that caused it, by model, to learn whether the window is
  * cost-weighted. Streams history.jsonl from the first logged reading on.
  */
+/**
+ * `aipp mcp` (Task 74.3): a stdio MCP server whose `council` tool relays to
+ * the running gateway's `POST /api/council`. Messages use stdout; anything
+ * for the user goes to stderr.
+ */
+async function cmdMcp(io: CliIO, file: string, deps: CliDeps): Promise<number> {
+  let config: Config;
+  try {
+    config = loadConfig(file).config;
+  } catch (err) {
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  }
+  const env = deps.mcp?.env ?? process.env;
+  // A wildcard bind is reached on loopback, like a loopback bind.
+  const bind = config.server.host;
+  const host =
+    isLoopbackHost(bind) || bind === '0.0.0.0' || bind === '::'
+      ? '127.0.0.1'
+      : bind;
+  const token = resolveSecret(config.server.accessToken);
+  const defaultProject = projectFromHeader(env.AIPP_PROJECT);
+  await serveMcp(
+    deps.mcp?.input ?? process.stdin,
+    deps.mcp?.output ?? process.stdout,
+    {
+      council: gatewayCouncil({
+        baseUrl: `http://${host.includes(':') ? `[${host}]` : host}:${config.server.port}`,
+        ...(token ? { token } : {}),
+        ...(deps.mcp?.fetchImpl ? { fetchImpl: deps.mcp.fetchImpl } : {}),
+      }),
+      version: PRODUCT_VERSION,
+      ...(defaultProject ? { defaultProject } : {}),
+    },
+  );
+  return 0;
+}
+
 async function cmdWindowBurn(io: CliIO): Promise<number> {
   const burnFile = dataFile(BURN_FILE);
   if (!existsSync(burnFile)) {
@@ -1367,6 +1417,8 @@ export async function runCli(
       return cmdSavings(args, io, file);
     case 'window-burn':
       return cmdWindowBurn(io);
+    case 'mcp':
+      return cmdMcp(io, file, deps);
     case 'doctor':
       return cmdDoctor(io, file);
     case 'alerts':

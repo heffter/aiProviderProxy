@@ -512,6 +512,32 @@ export const contentLogSchema = z
   })
   .passthrough();
 
+/**
+ * The council (Task 74, owner Decision 5): several answers to one hard
+ * question, ranked by judges of another family, synthesized by a chairman.
+ * Off by default because every call spends API money. The defaults are
+ * Self-MoA: one strong model sampled three times.
+ */
+export const councilSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    proposers: z
+      .array(z.string().min(1))
+      .min(1)
+      .max(26)
+      .default(['claude-opus-5-5', 'claude-opus-5-5', 'claude-opus-5-5']),
+    judges: z.array(z.string().min(1)).min(1).default(['gpt-6.2-sol']),
+    chairman: z.string().min(1).default('claude-opus-5-5'),
+    /** Hard cap per council call, USD; a stage that could pass it is skipped. */
+    maxCostUsd: z.number().positive().default(1),
+    /** Answer rounds; 2 allows one revision when the judges disagree. */
+    maxRounds: z.number().int().min(1).max(3).default(2),
+    /** Kendall's W at or above which the judges agree. */
+    agreementThreshold: z.number().min(0).max(1).default(0.6),
+    maxTokens: z.number().int().positive().default(4096),
+  })
+  .strict();
+
 /** Mesh is local-only in v1: no remote URL is accepted. */
 export const meshSchema = z
   .object({ enabled: z.boolean().default(false) })
@@ -637,6 +663,7 @@ export const configSchema = z
       .strict()
       .prefault({}),
     anomaly: anomalySchema.prefault({}),
+    council: councilSchema.prefault({}),
     contentLog: contentLogSchema.prefault({}),
     mesh: meshSchema.prefault({}),
     tools: toolsSchema.prefault({}),

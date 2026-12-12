@@ -26,6 +26,9 @@ The CLI is `aipp`.
 - **Optional Tokemetry export** — content-free usage metadata to a single
   configured endpoint, with a durable commit-before-export outbox. Off by
   default. See [docs/integrations/tokemetry.md](docs/integrations/tokemetry.md).
+- **Council** — an MCP tool (`aipp mcp`) that answers a hard question with
+  several model answers, ranked by judges of another family and synthesized,
+  under a hard cost cap. Off by default. See [docs/council.md](docs/council.md).
 - **Private by default** — binds to `127.0.0.1`; prompts and responses never
   leave your machine; no first-party phone-home (proven by an egress test).
 
@@ -68,6 +71,7 @@ aipp mesh status|on|off        Toggle the local mesh learning store
 aipp savings [--days n]        Naive routing savings, overall and per session
 aipp connect claude|codex      Point Claude Code or Codex at the gateway
 aipp disconnect claude|codex   Put back what the tool used before
+aipp mcp                       Serve the council tool over MCP stdio
 aipp service install|uninstall Start the gateway at logon (no elevation)
 aipp service template          Print a run-at-boot service definition
 aipp migrate-from-relayplane   Import an existing ~/.relayplane install
@@ -203,6 +207,7 @@ definition for a manual install.
   [Codex](docs/integrations/codex.md), [Z.ai / GLM](docs/integrations/zai.md),
   [Amazon Bedrock / Ergo](docs/integrations/bedrock.md),
   [Tokemetry](docs/integrations/tokemetry.md)
+- [The council](docs/council.md)
 - [Migration from RelayPlane](docs/migration.md)
 - Architecture: [threat model](docs/architecture/threat-model.md),
   [performance baseline](docs/architecture/performance-baseline.md),

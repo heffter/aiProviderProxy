@@ -161,6 +161,13 @@ import {
   type LimitPolicy,
 } from './limits.js';
 import { readRequestBody } from './intake.js';
+import { CouncilError, runCouncil } from '../council/core.js';
+import {
+  councilHost,
+  councilRequestSchema,
+  councilSettings,
+  type CouncilRequest,
+} from '../council/host.js';
 import {
   handleCodexPassthrough,
   isCodexPath,
@@ -1934,7 +1941,9 @@ export class Gateway {
     // stays open, for monitoring.
     if (
       ((incoming.method === 'POST' && path.startsWith('/v1/')) ||
-        (incoming.method === 'GET' && path === '/v1/models')) &&
+        (incoming.method === 'GET' && path === '/v1/models') ||
+        // The council spends API money: the same gate as inference.
+        (incoming.method === 'POST' && path === '/api/council')) &&
       !gatewayAuthorized(incoming.headers, this.deps.config, this.accessToken)
     ) {
       return inferenceUnauthorized(path);
@@ -1979,6 +1988,9 @@ export class Gateway {
     }
     if (request.method === 'POST' && path === '/v1/estimate') {
       return this.handleEstimate(request);
+    }
+    if (request.method === 'POST' && path === '/api/council') {
+      return this.handleCouncil(request);
     }
     if (
       request.method === 'GET' &&
@@ -4844,6 +4856,52 @@ export class Gateway {
         ? { requestImpl: this.deps.codexRequest }
         : {}),
     });
+  }
+
+  /**
+   * `POST /api/council` (Task 74.2): run the council on one question. Every
+   * stage goes back through {@link handle} as an ordinary request.
+   */
+  private async handleCouncil(
+    request: GatewayRequest,
+  ): Promise<GatewayResponse> {
+    const cfg = this.deps.config.council;
+    if (!cfg.enabled) {
+      return json(403, {
+        error: 'the council is off (council.enabled is false)',
+      });
+    }
+    let body: CouncilRequest;
+    try {
+      body = councilRequestSchema.parse(JSON.parse(request.body));
+    } catch (err) {
+      return json(400, {
+        error: `bad council request: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+    const project = body.project ?? header(request.headers, 'x-aipp-project');
+    const deps = councilHost({
+      handle: (r) => this.handle(r),
+      pricing: () => this.deps.pricing?.current(),
+      charsPerToken:
+        this.deps.config.budget.admission?.charsPerToken ??
+        DEFAULT_LIABILITY_SETTINGS.charsPerToken,
+      ...(this.accessToken ? { gatewayToken: this.accessToken } : {}),
+      ...(project ? { project } : {}),
+    });
+    try {
+      const result = await runCouncil(
+        body.question,
+        councilSettings(cfg, body),
+        deps,
+      );
+      return json(200, result);
+    } catch (err) {
+      if (err instanceof CouncilError) {
+        return json(422, { error: err.message });
+      }
+      throw err;
+    }
   }
 
   /** Start a node:http server bound to the configured host/port. */

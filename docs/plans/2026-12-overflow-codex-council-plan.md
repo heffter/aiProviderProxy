@@ -374,6 +374,18 @@ merged. **[J]**
 | 7   | Go-live gate       | **Full gate:** cache-aware cost, a damped window projection, a tier table from Terminal-Bench 4.1 with source and date, and an offline replay of 30-50 real sessions per candidate (blind judge, tool-call success rate). Then a 10% canary and your sign-off.      |
 | 8   | Limits sync (67.3) | **Push with aipp's own provenance.** Header readings go to Tokemetry as limit snapshots tagged `gateway-headers`, using a separate least-privilege token. The collector's poll stays as a cross-check.                                                              |
 
+Implementation notes:
+
+- Decision 4 (Task 47): Codex moves inference with `openai_base_url`, not
+  `chatgpt_base_url` (verified with Codex 0.174). See
+  [D-021](../architecture/decisions/D-021-codex-passthrough.md).
+- Decision 8 (Task 67.3): Tokemetry's `LimitSnapshotV2` forbids extra fields
+  and its `Provenance` enum has no `gateway-headers` value. The readings are
+  told apart by `source.type: gateway` instead, the field Tokemetry keeps
+  per-source streams on (FR-LIMIT-005), with provenance `official`. A
+  dedicated provenance value would be a change to Tokemetry's shared enum,
+  left for the owner to decide.
+
 ## 6a. Original questions (answered above)
 
 1. Is the $100 upgrade per month? Is a monthly API cap of about $60 for
