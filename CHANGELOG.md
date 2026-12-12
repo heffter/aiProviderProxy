@@ -6,6 +6,12 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Dynamic routing go-live gate, parts 1-3 (Task 70): the cost estimate counts
+  the prompt cache and a switch's one-time cache rewrite
+  (`routing.dynamic.cachedShare`, `sessionTurns`); the window projection is
+  damped (`used * (2 - elapsedShare)`); the built-in tier table comes from
+  Terminal-Bench 4.1 with score, source and date per entry; candidates respect
+  the project's data regions.
 - Per-project data-region rule (Task 69): China-hosted providers (DeepSeek,
   Z.ai, Moonshot, MiniMax, DashScope, and their OpenRouter models) are refused
   unless the request's `x-aipp-project` is allowlisted in

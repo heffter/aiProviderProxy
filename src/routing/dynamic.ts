@@ -35,28 +35,73 @@ export interface QualityEntry {
   vision: boolean;
   /** Context window, tokens. */
   contextTokens: number;
+  /** The score the tier was derived from, when there is one. */
+  score?: number;
+  /** Where the rating comes from (leaderboard, vendor tier, owner). */
+  source?: string;
+  /** When the source was read (YYYY-MM-DD). */
+  asOf?: string;
 }
 
+/** Terminal-Bench 4.1, the one current independent board for agentic coding. */
+const TB41 =
+  'Terminal-Bench 4.1, tbench.ai/leaderboard, best model+agent entry';
+const TB41_READ = '2026-12-12';
+
 /**
- * The built-in ratings, keyed `provider/model`. Deliberately short: it lists
- * only model families whose standing the author could vouch for when it was
- * written (2026-12). Every other model is left out, so it is never chosen,
- * until the owner rates it in `routing.dynamic.qualityTiers`. Shadow mode
- * shows which models would be picked before any traffic moves.
+ * The built-in ratings, keyed `provider/model` (Task 70, owner Decision 7).
+ *
+ * Tiers come from Terminal-Bench 4.1 scores, relative to Claude Opus 5.5
+ * (65.8), because the board's confidence intervals are about +-3 points:
+ * - `frontier`: within 5 points of Opus 5.5, so indistinguishable from it on
+ *   this board (owner Decision 3 routes complex turns to Sonnet 5.5 or
+ *   GPT-6.2 Sol, both in this band);
+ * - `strong`: within 10 points;
+ * - `fast`: a vendor's small tier with no independent score, rated only for
+ *   simple turns until the offline replay (Task 71) measures it.
+ *
+ * Context windows are the vendor's (Claude) or what Codex reports for the
+ * model (OpenAI, measured 2026-12-12). Models with no score and no measured
+ * context (GPT-6.3 Astra, Gemini 4, Kimi, DeepSeek, GLM) are left out until
+ * the owner rates them in `routing.dynamic.qualityTiers` or the replay does.
  */
 export const BUILTIN_QUALITY: Readonly<Record<string, QualityEntry>> = {
-  'anthropic/claude-fable-5-2': entry('frontier', 1_000_000),
-  'anthropic/claude-opus-5-5': entry('frontier', 1_000_000),
-  'anthropic/claude-sonnet-5-5': entry('strong', 1_000_000),
-  'anthropic/claude-haiku-5-5': entry('fast', 1_000_000),
-  'openai/gpt-5': entry('strong', 400_000),
-  'openai/gpt-5-mini': entry('fast', 400_000),
-  'google/gemini-2.5-pro': entry('strong', 1_048_576),
-  'google/gemini-2.5-flash': entry('fast', 1_048_576),
+  'anthropic/claude-fable-5-2': scored('frontier', 1_000_000, 65.8),
+  'anthropic/claude-opus-5-5': scored('frontier', 1_000_000, 65.8),
+  'anthropic/claude-sonnet-5-5': scored('frontier', 1_000_000, 63.9),
+  'openai/gpt-6.2-astra': scored('frontier', 258_400, 62.1),
+  'openai/gpt-6.2-sol': scored('frontier', 475_000, 61.5),
+  'openai/gpt-6.1-sol': scored('frontier', 475_000, 60.9),
+  'anthropic/claude-haiku-5-5': vendorFast(1_000_000),
+  'openai/gpt-5-mini': vendorFast(400_000),
+  'google/gemini-2.5-flash': vendorFast(1_048_576),
 };
 
-function entry(tier: QualityTier, contextTokens: number): QualityEntry {
-  return { tier, tools: true, vision: true, contextTokens };
+function scored(
+  tier: QualityTier,
+  contextTokens: number,
+  score: number,
+): QualityEntry {
+  return {
+    tier,
+    tools: true,
+    vision: true,
+    contextTokens,
+    score,
+    source: TB41,
+    asOf: TB41_READ,
+  };
+}
+
+function vendorFast(contextTokens: number): QualityEntry {
+  return {
+    tier: 'fast',
+    tools: true,
+    vision: true,
+    contextTokens,
+    source: 'vendor small tier; no independent score (Task 71 replay)',
+    asOf: TB41_READ,
+  };
 }
 
 /** The quality floor a difficulty needs. */
@@ -101,8 +146,13 @@ export interface PressureLimits {
 
 /**
  * The subscription's window pressure. Each window's use is projected to its
- * reset at the rate seen so far (early in a window the elapsed share is
- * floored at 5%, so one busy minute does not project to a full window).
+ * reset with a damped forecast (Task 70): the linear projection at the rate
+ * seen so far is trusted in proportion to the share of the window that has
+ * elapsed, `projected = used + elapsedShare * (used / elapsedShare - used)`,
+ * which is `used * (2 - elapsedShare)`. Early in a window a burst at most
+ * doubles the reading instead of extrapolating to many windows (the linear
+ * forecast read 70% after two days as 230%); late in the window the forecast
+ * converges on the reading.
  *
  * @param snapshot The latest readings; undefined means no reading yet, which
  *   counts as no pressure.
@@ -124,8 +174,8 @@ export function windowPressure(
     let projected = w.utilization;
     if (length !== undefined && w.resetsAt !== undefined) {
       const elapsed = length - Math.max(0, w.resetsAt - now);
-      const share = Math.min(1, Math.max(0.05, elapsed / length));
-      projected = w.utilization / share;
+      const share = Math.min(1, Math.max(0, elapsed / length));
+      projected = w.utilization * (2 - share);
     }
     const span = limits.hardLimit - limits.softLimit;
     const factor =
@@ -134,7 +184,12 @@ export function windowPressure(
         : projected >= limits.hardLimit
           ? 1
           : 0;
-    if (factor > worst.factor) {
+    // The highest-pressure window wins; among equal factors (often all 0),
+    // the one projected highest is reported, so the shadow log shows it.
+    if (
+      factor > worst.factor ||
+      (factor === worst.factor && projected > (worst.projected ?? -1))
+    ) {
       worst = { factor, window: w.window, projected };
     }
   }
@@ -164,6 +219,16 @@ export interface DynamicRequest {
   inputTokens: number;
   /** Expected output tokens, for the cost estimate. */
   outputTokens: number;
+  /**
+   * Share of the input a warm model reads from its prompt cache (0..1). The
+   * owner's week of 2026-12-04 measured 0.978.
+   */
+  cachedShare: number;
+  /**
+   * Turns the session is expected to last from this decision on, over which
+   * a model switch's one-time cache rewrite is spread (measured mean: 14).
+   */
+  sessionTurns: number;
 }
 
 /** One priced option in a decision. */
@@ -187,14 +252,37 @@ export interface DynamicDecision {
   reason: string;
 }
 
+/**
+ * Cost per turn of serving the session on a model, prompt cache included
+ * (Task 70). A warm model reads `cachedShare` of the input from its cache and
+ * writes the rest; a model the session moves to must first write the whole
+ * prompt once, which is spread over the session's expected turns. Rates a
+ * provider does not publish fall back to its input price.
+ *
+ * @param warm Whether the model already holds this session's cache (the
+ *   requested model does; any other candidate does not).
+ */
 function requestUsd(
   rates: TokenRates,
   req: DynamicRequest,
+  warm: boolean,
 ): number | undefined {
   if (rates.input === undefined || rates.output === undefined) {
     return undefined;
   }
-  return req.inputTokens * rates.input + req.outputTokens * rates.output;
+  const read = rates.cacheRead ?? rates.input;
+  const write = rates.cacheWriteShort ?? rates.input;
+  const h = Math.min(1, Math.max(0, req.cachedShare));
+  const steady =
+    req.inputTokens * (h * read + (1 - h) * write) +
+    req.outputTokens * rates.output;
+  if (warm) {
+    return steady;
+  }
+  const turns = Math.max(1, req.sessionTurns);
+  // The first turn writes the cached share too, instead of reading it.
+  const rewrite = req.inputTokens * h * (write - read);
+  return steady + rewrite / turns;
 }
 
 /**
@@ -216,7 +304,9 @@ export function chooseDynamic(
   pressure: WindowPressure,
 ): DynamicDecision {
   const floor = QUALITY_FLOOR[req.complexity];
-  const listUsd = requestedRates ? requestUsd(requestedRates, req) : undefined;
+  const listUsd = requestedRates
+    ? requestUsd(requestedRates, req, true)
+    : undefined;
   const base = { floor, pressure };
   if (listUsd === undefined) {
     return {
@@ -246,7 +336,7 @@ export function chooseDynamic(
     ) {
       continue;
     }
-    const usd = requestUsd(c.rates, req);
+    const usd = requestUsd(c.rates, req, false);
     if (usd !== undefined) {
       options.push({ id: c.id, tier: q.tier, usd });
     }

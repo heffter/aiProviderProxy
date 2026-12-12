@@ -18,14 +18,31 @@ later. Live mode is not built yet.
    provider has a key and is enabled, it has a price in the Tokemetry
    snapshot, and it can take the request: tools when the request has tools,
    vision when it has images, and a context window that fits the input.
-3. **Cost.** Each option is priced for this request: estimated input tokens
-   plus `expectedOutputTokens` of output, at list prices. Cache discounts are
-   left out, which favours staying where the cache already is.
+   Its data region must also be allowed for the request's project
+   ([eligibility.md](eligibility.md#data-regions-per-project)), so a
+   China-hosted model is proposed only to an allowlisted project.
+3. **Cost, prompt cache included** (Task 70). Each option is priced per turn
+   of the session:
+   - a warm model, which is the requested one, reads `cachedShare` of the
+     input from its cache and writes the rest
+     (`cacheRead`, `cacheWriteShort`, falling back to the input price);
+   - a model the session would move to must first write the whole prompt
+     once, and that rewrite is spread over `sessionTurns`;
+   - plus `expectedOutputTokens` of output.
+
+   The defaults come from the owner's week of 2026-12-04..11: 97.8% of input
+   tokens were cache reads (`cachedShare` default 0.95), and sessions averaged
+   14 turns (`sessionTurns` default 14).
+
 4. **The subscription has a shadow price.** A request on your Claude
    subscription costs nothing extra while its windows have room, so it always
    wins then. As a window fills, the subscription is priced at its list price
    times a pressure factor:
-   - each window's use is projected to its reset at the rate seen so far;
+   - each window's use is projected to its reset with a damped forecast,
+     `used * (2 - elapsedShare)`. The linear rate is trusted in proportion to
+     how much of the window has passed, so an early-week burst at most
+     doubles the reading. The linear forecast read 70% after two days as
+     230%.
    - below `softLimit` (default 0.8, i.e. projected to end at 80%) the
      factor is 0;
    - it rises linearly to 1 at `hardLimit` (default 1.0);
@@ -34,7 +51,7 @@ later. Live mode is not built yet.
    So as the 7-day window runs ahead of pace, simple work moves to cheap
    models first, and the window that is left goes to the work that needs it.
 
-5. **Ties keep the requested model**, because moving loses the prompt cache.
+5. **Ties keep the requested model.**
 6. **Once per session.** The decision is made on the session's first request
    and kept; a session is never moved mid-way.
 
@@ -43,14 +60,35 @@ subscription responses ([subscription-windows.md](subscription-windows.md)).
 
 ## Quality ratings
 
-aipp ships ratings only for model families its authors could vouch for when
-they were written:
+The built-in ratings come from Terminal-Bench 4.1
+([tbench.ai/leaderboard](https://www.tbench.ai/leaderboard), read
+2026-12-12). It is the one current independent board for agentic coding, and
+it scores each model inside a coding agent. Its intervals are about ±3
+points, so tiers are relative to Claude Opus 5.5 (65.8):
 
-| Model                                                                        | Tier     |
-| ---------------------------------------------------------------------------- | -------- |
-| `anthropic/claude-fable-5-2`, `anthropic/claude-opus-5-5`                    | frontier |
-| `anthropic/claude-sonnet-5-5`, `openai/gpt-5`, `google/gemini-2.5-pro`       | strong   |
-| `anthropic/claude-haiku-5-5`, `openai/gpt-5-mini`, `google/gemini-2.5-flash` | fast     |
+- `frontier`: within 5 points of Opus 5.5;
+- `strong`: within 10 points;
+- `fast`: a vendor's small tier with no independent score, rated for simple
+  turns only until the offline replay (Task 71) measures it.
+
+Each entry carries its `score`, `source` and `asOf` date.
+
+| Model                                                                        | Terminal-Bench 4.1 | Tier     |
+| ---------------------------------------------------------------------------- | ------------------ | -------- |
+| `anthropic/claude-fable-5-2`, `anthropic/claude-opus-5-5`                    | 65.8               | frontier |
+| `anthropic/claude-sonnet-5-5`                                                | 63.9               | frontier |
+| `openai/gpt-6.2-astra`                                                       | 62.1               | frontier |
+| `openai/gpt-6.2-sol`                                                         | 61.5               | frontier |
+| `openai/gpt-6.1-sol`                                                         | 60.9               | frontier |
+| `anthropic/claude-haiku-5-5`, `openai/gpt-5-mini`, `google/gemini-2.5-flash` | none               | fast     |
+
+Context windows are the vendor's for Claude. For OpenAI they are what Codex
+reports for the model (measured 2026-12-12). The following are left out until
+you rate them or the replay does, because they have no score or no measured
+context:
+
+- GPT-6.3 Astra and Gemini 4;
+- Kimi, DeepSeek and GLM.
 
 Every other model is never chosen until you rate it. Rate newer models (and
 correct these) in config; `null` removes a built-in rating:
@@ -63,6 +101,8 @@ correct these) in config; `null` removes a built-in rating:
       "softLimit": 0.8,
       "hardLimit": 1.0,
       "expectedOutputTokens": 1000,
+      "cachedShare": 0.95,
+      "sessionTurns": 14,
       "qualityTiers": {
         "openai/gpt-6-sol": {
           "tier": "frontier",

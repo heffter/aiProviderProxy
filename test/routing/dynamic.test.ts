@@ -27,22 +27,16 @@ const per = (inM: number, outM: number) => ({
 });
 
 const OPUS = per(4, 20);
+const q = (tier: 'fast' | 'strong' | 'frontier') => ({
+  tier,
+  tools: true,
+  vision: true,
+  contextTokens: 1_000_000,
+});
 const cands: Candidate[] = [
-  {
-    id: 'openai/gpt-5-mini',
-    quality: BUILTIN_QUALITY['openai/gpt-5-mini'],
-    rates: per(0.25, 2),
-  },
-  {
-    id: 'google/gemini-2.5-pro',
-    quality: BUILTIN_QUALITY['google/gemini-2.5-pro'],
-    rates: per(1.25, 10),
-  },
-  {
-    id: 'openai/gpt-5',
-    quality: BUILTIN_QUALITY['openai/gpt-5'],
-    rates: per(1.25, 10),
-  },
+  { id: 'openai/gpt-5-mini', quality: q('fast'), rates: per(0.25, 2) },
+  { id: 'google/gemini-2.5-pro', quality: q('strong'), rates: per(1.25, 10) },
+  { id: 'openai/gpt-5', quality: q('strong'), rates: per(1.25, 10) },
 ];
 
 function req(over: Partial<DynamicRequest> = {}): DynamicRequest {
@@ -54,6 +48,10 @@ function req(over: Partial<DynamicRequest> = {}): DynamicRequest {
     needsVision: false,
     inputTokens: 20_000,
     outputTokens: 1_000,
+    // No cache and a one-turn session: cost is the plain list price, so these
+    // tests read as list-price comparisons. Cache-aware cost has its own tests.
+    cachedShare: 0,
+    sessionTurns: 1,
     ...over,
   };
 }
@@ -107,24 +105,31 @@ describe('helpers', () => {
 describe('windowPressure', () => {
   it('is zero without a reading and while the projection stays below the soft limit', () => {
     expect(windowPressure(undefined, LIMITS, NOW).factor).toBe(0);
-    // 40% used halfway through the week projects to 80%: exactly the soft limit.
+    // 40% used halfway through the week projects to 40% * 1.5 = 60%.
     expect(windowPressure(week(0.4, 3.5), LIMITS, NOW).factor).toBe(0);
   });
 
   it('rises with the projected end-of-window use', () => {
-    // 70% used after 5 of 7 days projects to 98%: 0.9 of the way to the hard limit.
+    // 70% used after 5 of 7 days projects to 70% * (2 - 5/7) = 90%: halfway
+    // from the soft to the hard limit.
     const p = windowPressure(week(0.7, 5), LIMITS, NOW);
     expect(p.window).toBe('7d');
-    expect(p.projected).toBeCloseTo(0.98, 5);
-    expect(p.factor).toBeCloseTo(0.9, 5);
-    // Running far ahead caps at 1.
+    expect(p.projected).toBeCloseTo(0.9, 5);
+    expect(p.factor).toBeCloseTo(0.5, 5);
+    // Running far ahead caps at 1: 70% after 2 days projects to 120%.
     expect(windowPressure(week(0.7, 2), LIMITS, NOW).factor).toBe(1);
   });
 
-  it('floors the elapsed share so a window start does not project wildly', () => {
-    // 1% used one minute in: projected 1%/5% = 20%, not 10000%.
-    // Without the floor, 1% one minute into a week would project to 10080%.
-    expect(windowPressure(week(0.01, 1 / 1440), LIMITS, NOW).factor).toBe(0);
+  it('damps an early burst instead of extrapolating it (Task 70)', () => {
+    // 1% one minute in projects to 2%, not 10080%.
+    expect(
+      windowPressure(week(0.01, 1 / 1440), LIMITS, NOW).projected,
+    ).toBeCloseTo(0.02, 3);
+    // 30% after 1.4 of 7 days: the linear forecast said 150% (full pressure);
+    // the damped one says 30% * 1.8 = 54%, below the soft limit.
+    const burst = windowPressure(week(0.3, 1.4), LIMITS, NOW);
+    expect(burst.projected).toBeCloseTo(0.54, 5);
+    expect(burst.factor).toBe(0);
   });
 
   it('is infinite when a window is refused or used up', () => {
@@ -142,15 +147,15 @@ describe('windowPressure', () => {
       account: 'a',
       observedAt: NOW,
       windows: [
-        // 7d: 60% after 5 of 7 days projects to 84%: factor 0.2.
+        // 7d: 60% after 5 of 7 days projects to 77%: factor 0.
         { window: '7d', utilization: 0.6, resetsAt: NOW + 2 * D },
-        // 5h: 81% with 30 minutes left projects to 90%: factor 0.5.
+        // 5h: 81% with 30 minutes left projects to 81% * 1.1 = 89.1%: 0.455.
         { window: '5h', utilization: 0.81, resetsAt: NOW + 30 * 60_000 },
       ],
     };
     const p = windowPressure(s, LIMITS, NOW);
     expect(p.window).toBe('5h');
-    expect(p.factor).toBeCloseTo(0.5, 5);
+    expect(p.factor).toBeCloseTo(0.455, 5);
   });
 });
 
@@ -272,5 +277,105 @@ describe('chooseDynamic', () => {
     const d = chooseDynamic(req(), undefined, cands, { factor: Infinity });
     expect(d.stay).toBe(true);
     expect(d.reason).toContain('no price');
+  });
+});
+
+describe('cache-aware cost (Task 70)', () => {
+  const sonnetApi = per(2, 10);
+  const cached = { ...sonnetApi, cacheRead: 0.1e-6, cacheWriteShort: 2.5e-6 };
+  const cheapNoCache: Candidate = {
+    id: 'x/cheap',
+    quality: q('frontier'),
+    rates: per(1, 5),
+  };
+
+  it('prices a warm model at cache-read rates', () => {
+    const d = chooseDynamic(
+      req({
+        subscription: false,
+        complexity: 'complex',
+        requested: 'anthropic/claude-sonnet-5-5',
+        inputTokens: 100_000,
+        cachedShare: 0.95,
+        sessionTurns: 14,
+      }),
+      cached,
+      [],
+      { factor: 0 },
+    );
+    // 100k * (0.95 * 0.1 + 0.05 * 2.5) per M + 1k * 10 per M = $0.032.
+    expect(d.options[0].usd).toBeCloseTo(0.032, 6);
+  });
+
+  it('keeps a session on its warm cache when a list-cheaper model has none', () => {
+    const d = chooseDynamic(
+      req({
+        subscription: false,
+        complexity: 'complex',
+        requested: 'anthropic/claude-sonnet-5-5',
+        inputTokens: 100_000,
+        cachedShare: 0.95,
+        sessionTurns: 14,
+      }),
+      cached,
+      [cheapNoCache],
+      { factor: 0 },
+    );
+    // List price alone would move: $0.105 per turn on x/cheap vs $0.21.
+    // With the cache, Sonnet costs $0.032 per turn and x/cheap $0.105.
+    expect(d.stay).toBe(true);
+  });
+
+  it('charges a switch the one-time rewrite, spread over the session', () => {
+    const cheapCached: Candidate = {
+      id: 'x/cached',
+      quality: q('frontier'),
+      rates: { ...per(1, 5), cacheRead: 0.05e-6, cacheWriteShort: 1.25e-6 },
+    };
+    const ask = (sessionTurns: number) =>
+      chooseDynamic(
+        req({
+          subscription: false,
+          complexity: 'complex',
+          requested: 'anthropic/claude-sonnet-5-5',
+          inputTokens: 200_000,
+          cachedShare: 0.95,
+          sessionTurns,
+        }),
+        cached,
+        [cheapCached],
+        { factor: 0 },
+      );
+    // x/cached steady: 200k*(0.95*0.05 + 0.05*1.25)/M + 1k*5/M = $0.027;
+    // its rewrite 200k*0.95*(1.25-0.05)/M = $0.228. Sonnet warm: $0.054.
+    // One turn: 0.027 + 0.228 > 0.054, so stay; 14 turns: 0.027 + 0.0163 < 0.054.
+    expect(ask(1).stay).toBe(true);
+    expect(ask(14).choice).toBe('x/cached');
+  });
+});
+
+describe('built-in tier table (Task 70)', () => {
+  it('rates every built-in entry with a source and a date', () => {
+    for (const [id, e] of Object.entries(BUILTIN_QUALITY)) {
+      expect(e.source, id).toBeTruthy();
+      expect(e.asOf, id).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    }
+  });
+
+  it('puts the models owner Decision 3 uses for complex turns in frontier', () => {
+    expect(BUILTIN_QUALITY['anthropic/claude-sonnet-5-5'].tier).toBe(
+      'frontier',
+    );
+    expect(BUILTIN_QUALITY['openai/gpt-6.2-sol'].tier).toBe('frontier');
+    expect(BUILTIN_QUALITY['anthropic/claude-haiku-5-5'].tier).toBe('fast');
+  });
+
+  it('derives frontier from Terminal-Bench 4.1 within 5 points of Opus 5.5', () => {
+    const opus = BUILTIN_QUALITY['anthropic/claude-opus-5-5'].score ?? 0;
+    for (const [id, e] of Object.entries(BUILTIN_QUALITY)) {
+      if (e.score !== undefined) {
+        expect(e.tier, id).toBe(opus - e.score <= 5 ? 'frontier' : 'strong');
+      }
+    }
   });
 });

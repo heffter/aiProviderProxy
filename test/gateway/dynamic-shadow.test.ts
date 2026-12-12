@@ -33,6 +33,7 @@ const snapshot: PriceSnapshot = {
     'openai/gpt-5-mini': per(0.25, 2),
     'openai/gpt-5': per(1.25, 10),
     'google/gemini-2.5-flash': per(0.3, 2.5),
+    'deepseek/deepseek-chat': per(0.05, 0.2),
   },
 };
 const pricing: PriceSource = {
@@ -59,9 +60,13 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-function setup(windowHeaders: Record<string, string> = {}) {
+function setup(
+  windowHeaders: Record<string, string> = {},
+  tweak: (c: ReturnType<typeof defaultConfig>) => void = () => undefined,
+) {
   const config = defaultConfig();
   config.routing.dynamic.mode = 'shadow';
+  tweak(config);
   const sent: TransportRequest[] = [];
   const transport: Transport = async (req) => {
     sent.push(req);
@@ -75,7 +80,10 @@ function setup(windowHeaders: Record<string, string> = {}) {
     config,
     // OpenAI has a key, Google does not: only OpenAI models are candidates.
     registry: buildProviderRegistry({
-      env: { OPENAI_API_KEY: 'sk-openai' } as NodeJS.ProcessEnv,
+      env: {
+        OPENAI_API_KEY: 'sk-openai',
+        DEEPSEEK_API_KEY: 'sk-deepseek',
+      } as NodeJS.ProcessEnv,
       providers: config.providers as Record<string, never>,
     }),
     transport,
@@ -84,7 +92,11 @@ function setup(windowHeaders: Record<string, string> = {}) {
     dynamicShadow: new ShadowRecorder({ file }),
     sleep: async () => undefined,
   });
-  const send = (session: string | undefined, text = 'fix the typo in README') =>
+  const send = (
+    session: string | undefined,
+    text = 'fix the typo in README',
+    extra: Record<string, string> = {},
+  ) =>
     gateway.handle({
       method: 'POST',
       url: '/v1/messages',
@@ -92,6 +104,7 @@ function setup(windowHeaders: Record<string, string> = {}) {
         'content-type': 'application/json',
         authorization: `Bearer ${OAT}`,
         ...(session ? { 'x-claude-code-session-id': session } : {}),
+        ...extra,
       },
       body: JSON.stringify({
         model: 'claude-opus-5-5',
@@ -156,5 +169,33 @@ describe('dynamic routing shadow mode', () => {
     const { send, records } = setup();
     await send(undefined);
     expect(records()).toEqual([]);
+  });
+
+  it('offers a China-hosted model only to an allowlisted project (Task 70)', async () => {
+    const { send, records } = setup(
+      {
+        'anthropic-ratelimit-unified-5h-utilization': '1.0',
+        'anthropic-ratelimit-unified-5h-status': 'rejected',
+      },
+      (c) => {
+        c.routing.dynamic.qualityTiers = {
+          'deepseek/deepseek-chat': {
+            tier: 'fast',
+            tools: true,
+            vision: true,
+            contextTokens: 128_000,
+          },
+        };
+        c.routing.dataRegion.projects = { oss: ['us', 'cn'] };
+      },
+    );
+    await send('warm');
+    await send('none');
+    await send('oss', 'fix the typo in README', { 'x-aipp-project': 'oss' });
+    const none = records().find((r) => r.sessionId === 'none');
+    expect(none?.choice).toBe('openai/gpt-5-mini');
+    expect(none?.options.some((o) => o.id.startsWith('deepseek/'))).toBe(false);
+    const oss = records().find((r) => r.sessionId === 'oss');
+    expect(oss?.choice).toBe('deepseek/deepseek-chat');
   });
 });

@@ -186,6 +186,16 @@ export const routingSchema = z
         /** Output tokens assumed per request when estimating cost. */
         expectedOutputTokens: z.number().int().positive().default(1000),
         /**
+         * Share of input a warm model reads from its prompt cache (Task 70);
+         * the owner's week of 2026-12-04..11 measured 0.978.
+         */
+        cachedShare: z.number().min(0).max(1).default(0.95),
+        /**
+         * Expected turns per session, over which a switch's one-time cache
+         * rewrite is spread (Task 70; measured mean 14, 2026-12-04..11).
+         */
+        sessionTurns: z.number().int().positive().default(14),
+        /**
          * Owner ratings, keyed `provider/model`, overlaid on the built-in
          * ones; `null` removes a built-in rating.
          */
@@ -198,6 +208,9 @@ export const routingSchema = z
                 tools: z.boolean().default(true),
                 vision: z.boolean().default(false),
                 contextTokens: z.number().int().positive(),
+                score: z.number().optional(),
+                source: z.string().optional(),
+                asOf: z.string().optional(),
               })
               .nullable(),
           )

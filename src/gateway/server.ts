@@ -1599,8 +1599,15 @@ export class Gateway {
       )) {
         const provider = id.slice(0, id.indexOf('/'));
         const rates = priced(id);
+        // Task 69/70: never propose a model outside the project's regions.
+        const region = checkDataRegion(this.deps.config.routing.dataRegion, {
+          provider,
+          model: id.slice(id.indexOf('/') + 1),
+          project: projectFromHeader(header(headers, PROJECT_HEADER)),
+        });
         if (
           rates &&
+          region.allowed &&
           this.deps.registry.has(provider) &&
           !this.deps.registry.disabledIds?.().has(provider) &&
           (this.deps.registry.hasKey?.(provider) ?? false)
@@ -1628,6 +1635,8 @@ export class Gateway {
           ),
           inputTokens,
           outputTokens: cfg.expectedOutputTokens,
+          cachedShare: cfg.cachedShare,
+          sessionTurns: cfg.sessionTurns,
         },
         priced(requested),
         candidates,
