@@ -72,6 +72,7 @@ aipp savings [--days n]        Naive routing savings, overall and per session
 aipp connect claude|codex      Point Claude Code or Codex at the gateway
 aipp disconnect claude|codex   Put back what the tool used before
 aipp mcp                       Serve the council tool over MCP stdio
+aipp replay-eval               Replay real turns against candidate models
 aipp service install|uninstall Start the gateway at logon (no elevation)
 aipp service template          Print a run-at-boot service definition
 aipp migrate-from-relayplane   Import an existing ~/.relayplane install
@@ -207,7 +208,7 @@ definition for a manual install.
   [Codex](docs/integrations/codex.md), [Z.ai / GLM](docs/integrations/zai.md),
   [Amazon Bedrock / Ergo](docs/integrations/bedrock.md),
   [Tokemetry](docs/integrations/tokemetry.md)
-- [The council](docs/council.md)
+- [The council](docs/council.md), [replay evaluation](docs/replay.md)
 - [Migration from RelayPlane](docs/migration.md)
 - Architecture: [threat model](docs/architecture/threat-model.md),
   [performance baseline](docs/architecture/performance-baseline.md),

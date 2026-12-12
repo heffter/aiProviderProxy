@@ -1,0 +1,81 @@
+# Replay evaluation
+
+Before any live overflow routing (Task 73), each candidate model is tried
+offline on real Claude Code turns (Task 71, owner Decision 7 part 4).
+`aipp replay-eval` takes turns from the content log, sends each one to the
+candidates through the running gateway, and scores the answers against what
+the original model did.
+
+```bash
+# Dry run: pick the turns and price the worst case. Nothing is sent.
+aipp replay-eval --candidates claude-haiku-5-5,gpt-6.2-sol --judge gemini-3.1-pro-preview
+
+# Real run, spending at most $6.
+aipp replay-eval --candidates claude-haiku-5-5,gpt-6.2-sol --judge gemini-3.1-pro-preview --approve-usd 6
+```
+
+| Option          | Default | Meaning                                            |
+| --------------- | ------- | -------------------------------------------------- |
+| `--candidates`  |         | Models to try, comma-separated                     |
+| `--judge`       |         | The judge model                                    |
+| `--turns`       | 40      | How many turns, at most one per session            |
+| `--seed`        | 1       | Selection seed; the same seed picks the same turns |
+| `--project`     | none    | Project for the data-region rules                  |
+| `--max-tokens`  | 4096    | Output tokens allowed per candidate call           |
+| `--approve-usd` | none    | Spend up to this amount; without it, a dry run     |
+
+## What is replayed
+
+Turns come from `history.jsonl`, so content logging must be on. A turn is
+used when it succeeded, went to Anthropic, and has its request and answer
+recorded. At most one turn is taken per session, picked at random with the
+seed, so no single long session dominates.
+
+Each candidate gets the exact request Claude Code sent: system prompt,
+tools and messages, with the candidate's model name. Streaming is off, and
+`metadata` (it names the original session) and Anthropic-only beta fields
+are dropped. The requests go through the running gateway with aipp's own
+provider keys, so translation, routing and data-region rules apply. A real
+run sends real session content to the candidate providers. Without
+`--project` the default regions apply, which refuse China-hosted providers.
+
+## What is scored
+
+- **Success:** the gateway answered 200.
+- **Tool-call validity:** every tool call names a tool the request offered
+  and has that tool's required arguments. This is a share of the answered
+  turns.
+- **Quality against the original:** a blind pairwise judge sees the latest
+  message of the session and two answers, the candidate's and the original
+  one, as `Answer 1` and `Answer 2` in random order. The judge must be of a
+  different model family than every candidate and than the originals
+  (Anthropic). Each turn is a win, loss or tie for the candidate. The win
+  rate is (wins + ties / 2) / judged turns, so 50% means on par with the
+  original.
+- **Cost and latency:** cost from the price snapshot, for the answer and its
+  judging, and the median latency.
+
+## Spend
+
+A dry run prices the worst case: every call at its full output allowance,
+with cached input counted at the full input price. A real run needs
+`--approve-usd`, and every model must have a price. Before each turn the
+runner checks that the worst case of that turn still fits. If it would not,
+the run stops, and the turns left are not run. The report says so.
+
+The report is written to `replay-eval-<time>.json` in the aipp home. It
+keeps turn ids and scores, never content.
+
+## Example output
+
+```
+40 turns from 40 sessions (seed 1); 160 calls, worst case $5.20
+claude-haiku-5-5: 40 turns, success 100%, valid tool calls 97%, vs original 14W/17L/9T (win rate 46%), $0.6120, median 2400 ms
+```
+
+The second line is illustrative. The first is the dry run on the owner's
+content log on 2026-12-12.
+
+Prices come from Tokemetry's snapshot, which had no DeepSeek models on
+2026-12-12, so DeepSeek cannot be a candidate in a real run until it is
+priced.

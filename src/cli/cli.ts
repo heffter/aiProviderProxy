@@ -50,7 +50,13 @@ import {
   type Complexity,
   type ReplayRecord,
 } from '../routing/index.js';
-import { createReadStream, existsSync, readFileSync } from 'node:fs';
+import {
+  createReadStream,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { priceUsage, ratesFor } from '../ops/pricing/snapshot.js';
 import { createInterface } from 'node:readline';
 import {
   attribute,
@@ -122,6 +128,13 @@ import { spawn, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { isLoopbackHost } from '../config/loader.js';
 import { gatewayCouncil, serveMcp } from '../council/mcp.js';
+import { familyOf } from '../council/host.js';
+import {
+  estimateRun,
+  replayReportLines,
+  runReplay,
+  selectTurns,
+} from '../ops/replay/replay.js';
 import type { Readable, Writable } from 'node:stream';
 import { resolveSecret } from '../config/credentials.js';
 import { projectFromHeader } from '../routing/data-region.js';
@@ -179,6 +192,8 @@ export interface CliDeps {
   homeDir?: string;
   cwd?: string;
   appData?: string;
+  /** HTTP to the running gateway for `aipp replay-eval`; injected in tests. */
+  fetchImpl?: typeof fetch;
   /** Streams and fetch for `aipp mcp`; injected in tests (Task 74.3). */
   mcp?: {
     input: Readable;
@@ -283,6 +298,7 @@ function helpText(): string {
     '  quota status              Budget headroom, liability, subscription windows',
     '  window-burn               Subscription window use per 1%, by model (Task 72)',
     '  mcp                       Serve the council tool over MCP stdio (Task 74)',
+    '  replay-eval               Replay real turns against candidates (dry run unless --approve-usd)',
     '  savings [--days n]        Naive routing savings, overall and per session',
     '  doctor                    Check versions, exposure, durability and credentials',
     '  mesh status|on|off        Toggle the local mesh learning store',
@@ -708,6 +724,169 @@ async function cmdMcp(io: CliIO, file: string, deps: CliDeps): Promise<number> {
       ...(defaultProject ? { defaultProject } : {}),
     },
   );
+  return 0;
+}
+
+const REPLAY_USAGE =
+  'usage: aipp replay-eval --candidates m1,m2 --judge m [--turns 40] [--seed 1]\n' +
+  '       [--project name] [--max-tokens 4096] [--approve-usd n]';
+
+/**
+ * `aipp replay-eval` (Task 71): replay real turns from the content log
+ * against candidate models through the running gateway, judged blind
+ * against the original answers. Without `--approve-usd` it only selects the
+ * turns and prices the worst case; nothing is sent.
+ */
+async function cmdReplayEval(
+  args: string[],
+  io: CliIO,
+  file: string,
+  deps: CliDeps,
+): Promise<number> {
+  const candidates = (flagValue(args, '--candidates') ?? '')
+    .split(',')
+    .map((c) => c.trim())
+    .filter(Boolean);
+  const judge = flagValue(args, '--judge');
+  const num = (flag: string, fallback: number): number => {
+    const v = flagValue(args, flag);
+    return v === undefined ? fallback : Number(v);
+  };
+  const limit = num('--turns', 40);
+  const seed = num('--seed', 1);
+  const maxTokens = num('--max-tokens', 4096);
+  const approveRaw = flagValue(args, '--approve-usd');
+  const approvedUsd = approveRaw === undefined ? undefined : Number(approveRaw);
+  if (
+    candidates.length === 0 ||
+    !judge ||
+    ![limit, seed, maxTokens].every((n) => Number.isInteger(n) && n > 0) ||
+    (approvedUsd !== undefined && !(approvedUsd > 0))
+  ) {
+    io.err(REPLAY_USAGE);
+    return 2;
+  }
+  let config: Config;
+  try {
+    config = loadConfig(file).config;
+  } catch (err) {
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  }
+  const historyFile = dataFile('history.jsonl');
+  if (!existsSync(historyFile)) {
+    io.err(
+      'No content log (history.jsonl) to replay; turn content logging on.',
+    );
+    return 1;
+  }
+  const store = new PriceSnapshotStore({
+    path: dataFile('pricing-snapshot.json'),
+  });
+  store.load();
+  const snapshot = store.current();
+  const providerOf = (model: string): string =>
+    resolveModel(model)?.provider ?? familyOf(model);
+  const estimate = (model: string, input: number, output: number) => {
+    const rates = snapshot
+      ? ratesFor(snapshot, providerOf(model), model)
+      : undefined;
+    return rates?.input === undefined || rates.output === undefined
+      ? undefined
+      : input * rates.input + output * rates.output;
+  };
+  const turns = await selectTurns(historyFile, { limit, seed });
+  const settings = {
+    candidates,
+    judge,
+    maxTokens,
+    ...(approvedUsd !== undefined ? { approvedUsd } : {}),
+  };
+  let est;
+  try {
+    est = estimateRun(turns, settings, { estimate });
+  } catch (err) {
+    io.err(`error: ${err instanceof Error ? err.message : String(err)}`);
+    return 2;
+  }
+  const sessions = new Set(turns.map((t) => t.sessionId ?? t.id)).size;
+  io.out(
+    `${turns.length} turns from ${sessions} sessions (seed ${seed}); ` +
+      `${est.calls} calls, worst case $${est.worstCaseUsd.toFixed(2)}`,
+  );
+  if (est.unpriced.length > 0) {
+    io.out(`no price for: ${est.unpriced.join(', ')}`);
+  }
+  if (approvedUsd === undefined) {
+    io.out(
+      'Dry run: nothing was sent. Real session content goes to the candidate ' +
+        'providers; rerun with --approve-usd <amount> to spend up to that amount.',
+    );
+    return 0;
+  }
+  if (est.unpriced.length > 0) {
+    io.err('error: every model needs a price to keep to the approved amount');
+    return 1;
+  }
+  const bind = config.server.host;
+  const host =
+    isLoopbackHost(bind) || bind === '0.0.0.0' || bind === '::'
+      ? '127.0.0.1'
+      : bind;
+  const hostPart = host.includes(':') ? `[${host}]` : host;
+  const url = `http://${hostPart}:${config.server.port}/v1/messages`;
+  const token = resolveSecret(config.server.accessToken);
+  const project = projectFromHeader(flagValue(args, '--project'));
+  const doFetch = deps.fetchImpl ?? fetch;
+  const { reports, spentUsd, stopped } = await runReplay(turns, settings, {
+    estimate,
+    price: (model, usage) =>
+      priceUsage(snapshot, {
+        provider: providerOf(model),
+        model,
+        inputTokens: usage.input_tokens ?? 0,
+        outputTokens: usage.output_tokens ?? 0,
+        cacheReadTokens: usage.cache_read_input_tokens ?? 0,
+        cacheWriteShortTokens: usage.cache_creation_input_tokens ?? 0,
+      }),
+    send: async (body) => {
+      const started = Date.now();
+      try {
+        const res = await doFetch(url, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            ...(token ? { 'x-aipp-token': token } : {}),
+            ...(project ? { 'x-aipp-project': project } : {}),
+          },
+          body: JSON.stringify(body),
+        });
+        return {
+          status: res.status,
+          body: await res.text(),
+          latencyMs: Date.now() - started,
+        };
+      } catch {
+        return { status: 0, body: '', latencyMs: Date.now() - started };
+      }
+    },
+    progress: (line) => io.err(line),
+  });
+  for (const line of replayReportLines(reports)) {
+    io.out(line);
+  }
+  io.out(
+    `spent $${spentUsd.toFixed(4)} of $${approvedUsd}` +
+      (stopped ? '; stopped before the approved amount' : ''),
+  );
+  // The report keeps turn ids and scores only, never content.
+  const stamp = new Date().toISOString().split(':').join('-');
+  const reportFile = dataFile(`replay-eval-${stamp}.json`);
+  writeFileSync(
+    reportFile,
+    JSON.stringify({ settings, seed, spentUsd, stopped, reports }, null, 2),
+  );
+  io.out(`report: ${reportFile}`);
   return 0;
 }
 
@@ -1419,6 +1598,8 @@ export async function runCli(
       return cmdWindowBurn(io);
     case 'mcp':
       return cmdMcp(io, file, deps);
+    case 'replay-eval':
+      return cmdReplayEval(args, io, file, deps);
     case 'doctor':
       return cmdDoctor(io, file);
     case 'alerts':

@@ -6,6 +6,12 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Replay evaluation (Task 71): `aipp replay-eval` replays real turns from the
+  content log (one per session, seeded) against candidate models through the
+  gateway, and scores success, tool-call validity, cost, latency and a blind
+  pairwise judge of another family against the original answers. A dry run
+  that prices the worst case is the default; a real run needs `--approve-usd`
+  and stops before passing it. See `docs/replay.md`.
 - The council (Task 74): `council` config, `POST /api/council` and `aipp mcp`,
   a stdio MCP server whose `council` tool Claude Code or Codex can call for a
   hard question. Self-MoA by default (Opus 5.5 sampled three times, a GPT
