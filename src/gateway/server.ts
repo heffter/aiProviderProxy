@@ -1616,9 +1616,7 @@ export class Gateway {
         }
       }
       const account = subscriptionAccount(headers);
-      const reading = this.deps.subscriptionWindows
-        ?.snapshots()
-        .find((s) => s.account === account);
+      const reading = this.deps.subscriptionWindows?.snapshotFor(account);
       const pressure = subscription
         ? windowPressure(reading, cfg, Date.now())
         : { factor: 0 };

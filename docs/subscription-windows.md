@@ -26,9 +26,16 @@ Windows are found by name, so a window Anthropic adds later (for example a
 per-model 7-day window) is picked up without a change. A refused request
 (HTTP 429) carries the readings too, and they are recorded.
 
-Readings are kept per subscription account, under a one-way fingerprint of
-the account's token; the token itself is never stored. The latest readings
-are in `subscription-windows.json` in the aipp home.
+Readings are kept per subscription account, under a one-way fingerprint.
+Anthropic names the organization in every response
+(`anthropic-organization-id`), and when it does, the fingerprint is of that
+id. Claude Code refreshes its OAuth token, so a token fingerprint would start
+a new account, and alert all over again, after every refresh. Without the
+header, the fingerprint is of the token. Neither the token nor the
+organization id is stored. The file also maps each token fingerprint to its
+organization's, so a request with a refreshed token finds its readings once
+one response has named the organization. The latest readings are in
+`subscription-windows.json` in the aipp home.
 
 ## Seeing them
 

@@ -208,6 +208,40 @@ describe('SubscriptionWindowTracker', () => {
     expect(readFileSync(file, 'utf8')).not.toBe(first);
   });
 
+  it('files a rotated token under its organization, not a new account', () => {
+    const t = make();
+    const org = (h: Record<string, string>) => ({
+      ...h,
+      'anthropic-organization-id': 'org-uuid-1',
+    });
+    t.observe(org(headers(0.85, 0.1)), 'token-a');
+    // The OAuth token refreshed: same organization, new credential.
+    t.observe(org(headers(0.86, 0.1)), 'token-b');
+    expect(t.snapshots()).toHaveLength(1);
+    expect(t.snapshots()[0].account).toMatch(/^[0-9a-f]{16}$/);
+    expect(t.snapshots()[0].account).not.toContain('org-uuid-1');
+    // One alert for the window, not one per token.
+    expect(alerts.map((a) => a.threshold)).toEqual([80]);
+    // Either credential finds the organization's latest reading.
+    expect(t.snapshotFor('token-a')?.windows[0].utilization).toBe(0.86);
+    expect(t.snapshotFor('token-b')?.windows[0].utilization).toBe(0.86);
+    expect(t.snapshotFor('token-c')).toBeUndefined();
+  });
+
+  it('keeps the credential account when no organization is named', () => {
+    const t = make();
+    t.observe(headers(0.5, 0.1), 'acct');
+    expect(t.snapshotFor('acct')?.account).toBe('acct');
+  });
+
+  it('remembers which organization a credential belongs to across a restart', () => {
+    make().observe(
+      { ...headers(0.5, 0.1), 'anthropic-organization-id': 'org-uuid-1' },
+      'token-a',
+    );
+    expect(make().snapshotFor('token-a')?.windows[0].utilization).toBe(0.5);
+  });
+
   it('never throws, even when the file cannot be written', () => {
     const t = new SubscriptionWindowTracker({
       file: join(dir, 'missing', 'x.json'),

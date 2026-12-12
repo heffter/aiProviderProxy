@@ -119,6 +119,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Subscription window readings are filed under the organization
+  (`anthropic-organization-id`), not the OAuth token, so a token refresh no
+  longer starts a new account, repeats threshold alerts or hides the readings
+  from dynamic routing.
 - The complexity classifier no longer scores client-injected context: Claude
   Code's `<system-reminder>` blocks (CLAUDE.md, memory) inside the user turn
   made a one-line prompt rate `complex`. A turn holding only injected context

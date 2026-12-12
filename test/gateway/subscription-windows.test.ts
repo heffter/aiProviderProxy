@@ -48,6 +48,7 @@ function setup(reply: {
   body: string;
   u5: string;
   s?: string;
+  org?: string;
 }) {
   const config = defaultConfig();
   config.routing.retry.maxAttempts = 1;
@@ -58,7 +59,10 @@ function setup(reply: {
   });
   const transport: Transport = async () => ({
     status: reply.status,
-    headers: windowHeaders(reply.u5, reply.s),
+    headers: {
+      ...windowHeaders(reply.u5, reply.s),
+      ...(reply.org ? { 'anthropic-organization-id': reply.org } : {}),
+    },
     body: reply.body,
   });
   const gateway = createGateway({
@@ -119,6 +123,19 @@ describe('subscription windows through the gateway', () => {
     const res = await send({ authorization: `Bearer ${OAT}` });
     expect(res.status).toBe(429);
     expect(tracker.snapshots()[0].status).toBe('rejected');
+  });
+
+  it('keeps one account when the OAuth token rotates', async () => {
+    const { tracker, send } = setup({
+      status: 200,
+      body: okBody,
+      u5: '0.85',
+      org: 'org-uuid-1',
+    });
+    await send({ authorization: `Bearer ${OAT}` });
+    await send({ authorization: 'Bearer sk-ant-oat01-refreshed-token' });
+    expect(tracker.snapshots()).toHaveLength(1);
+    expect(JSON.stringify(tracker.snapshots())).not.toContain('org-uuid-1');
   });
 
   it('ignores an API-key response', async () => {

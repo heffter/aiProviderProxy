@@ -15,6 +15,7 @@
  * anyway.
  */
 
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 /** Header-name prefix of the unified subscription rate-limit headers. */
@@ -22,6 +23,34 @@ export const UNIFIED_PREFIX = 'anthropic-ratelimit-unified-';
 
 /** The file, in the aipp data directory, that holds the latest readings. */
 export const WINDOWS_FILE = 'subscription-windows.json';
+
+/**
+ * The response header naming the subscription's organization. Unlike the
+ * OAuth token, which Claude Code refreshes, it stays the same, so readings
+ * are filed under it when present.
+ */
+export const ORGANIZATION_HEADER = 'anthropic-organization-id';
+
+/** A one-way fingerprint of an organization id; the id is never stored. */
+export function organizationAccount(organizationId: string): string {
+  return createHash('sha256')
+    .update(`organization:${organizationId}`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+function headerValue(
+  headers: Record<string, string | string[] | undefined>,
+  name: string,
+): string | undefined {
+  for (const [key, raw] of Object.entries(headers)) {
+    if (key.toLowerCase() === name) {
+      const value = Array.isArray(raw) ? raw[0] : raw;
+      return value && value.trim() !== '' ? value.trim() : undefined;
+    }
+  }
+  return undefined;
+}
 
 /** One window's reading. */
 export interface WindowReading {
@@ -67,6 +96,8 @@ interface WindowsFile {
   snapshots: WindowSnapshot[];
   /** Threshold alerts already raised: `account|window|threshold|resetsAt`. */
   fired: string[];
+  /** Credential fingerprint to the organization account it was last seen on. */
+  aliases?: Record<string, string>;
 }
 
 const WINDOW_FIELDS = ['utilization', 'reset', 'status', 'pace'] as const;
@@ -148,6 +179,18 @@ export function parseUnifiedHeaders(
   };
 }
 
+/** Keep only the string-to-string entries of a hand-editable record. */
+function stringRecord(value: unknown): Record<string, string> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (e): e is [string, string] => typeof e[1] === 'string',
+    ),
+  );
+}
+
 function readFile(file: string): WindowsFile {
   if (!existsSync(file)) {
     return { snapshots: [], fired: [] };
@@ -159,6 +202,7 @@ function readFile(file: string): WindowsFile {
     return {
       snapshots: Array.isArray(parsed.snapshots) ? parsed.snapshots : [],
       fired: Array.isArray(parsed.fired) ? parsed.fired : [],
+      aliases: stringRecord(parsed.aliases),
     };
   } catch {
     // A torn or hand-edited file is not worth failing a status command over.
@@ -193,6 +237,7 @@ export interface WindowTrackerOptions {
 export class SubscriptionWindowTracker {
   private readonly snapshotsByAccount = new Map<string, WindowSnapshot>();
   private readonly fired: Set<string>;
+  private readonly aliases = new Map<string, string>();
   private readonly now: () => number;
   private lastWrite = 0;
   private lastWritten = '';
@@ -208,6 +253,9 @@ export class SubscriptionWindowTracker {
     // Remembered across restarts, so a restart at 85% does not raise the
     // 80% alert a second time for the same window.
     this.fired = new Set(saved.fired);
+    for (const [credential, account] of Object.entries(saved.aliases ?? {})) {
+      this.aliases.set(credential, account);
+    }
   }
 
   /**
@@ -218,21 +266,39 @@ export class SubscriptionWindowTracker {
    */
   observe(
     headers: Record<string, string | string[] | undefined>,
-    account: string,
+    credentialAccount: string,
   ): WindowSnapshot | undefined {
     try {
       const now = this.now();
+      // File under the organization when the response names one, so a
+      // refreshed token does not start a second set of readings and alerts.
+      const organization = headerValue(headers, ORGANIZATION_HEADER);
+      const account = organization
+        ? organizationAccount(organization)
+        : credentialAccount;
       const snapshot = parseUnifiedHeaders(headers, account, now);
       if (!snapshot) {
         return undefined;
       }
       this.snapshotsByAccount.set(account, snapshot);
+      if (account !== credentialAccount) {
+        this.aliases.set(credentialAccount, account);
+      }
       this.checkThresholds(snapshot, now);
       this.persist(now);
       return snapshot;
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * The latest readings for the subscription a credential belongs to: its
+   * organization's when a response has named one, else the credential's own.
+   */
+  snapshotFor(credentialAccount: string): WindowSnapshot | undefined {
+    const account = this.aliases.get(credentialAccount) ?? credentialAccount;
+    return this.snapshotsByAccount.get(account);
   }
 
   /** The latest readings, newest observation first. */
@@ -291,15 +357,19 @@ export class SubscriptionWindowTracker {
     const fired = [...this.fired].sort();
     // Compare without the arrival times, so a steady state is not rewritten
     // on every response.
+    const aliases = Object.fromEntries(
+      [...this.aliases].sort(([a], [b]) => a.localeCompare(b)),
+    );
     const content = JSON.stringify({
       windows: snapshots.map((s) => ({ ...s, observedAt: 0 })),
       fired,
+      aliases,
     });
     const interval = this.options.writeIntervalMs ?? 60_000;
     if (content === this.lastWritten && now - this.lastWrite < interval) {
       return;
     }
-    const body: WindowsFile = { snapshots, fired };
+    const body: WindowsFile = { snapshots, fired, aliases };
     const tmp = `${file}.tmp`;
     writeFileSync(tmp, `${JSON.stringify(body, null, 2)}\n`);
     renameSync(tmp, file);
