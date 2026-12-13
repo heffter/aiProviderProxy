@@ -55,8 +55,10 @@ Gemini and Ollama chat upstreams are the only remaining buffered streaming
 paths: their transcript is still synthesized from a completed body. They are
 correct, just not incremental.
 
-On the Messages surface the Google adapter turns each Gemini SSE chunk into a
-chat chunk: text parts become content, and each `functionCall` part becomes a
+On the Messages surface the Google adapter asks for
+`:streamGenerateContent?alt=sse`. Without `alt=sse` Gemini streams one JSON
+array, not SSE frames, and every streamed answer arrived empty (Task 75.6).
+It turns each Gemini SSE chunk into a chat chunk: text parts become content, and each `functionCall` part becomes a
 complete tool call (Gemini sends a call whole, never in argument fragments)
 with its own `call_` id. The final chunk's `usageMetadata` becomes the chunk's
 `usage`, so streamed Gemini answers are priced and logged (Task 75.5).

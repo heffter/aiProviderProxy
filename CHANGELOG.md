@@ -166,6 +166,9 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Streamed requests to Gemini now ask for SSE (`?alt=sse`) (Task 75.6).
+  Without it Gemini streamed a JSON array the gateway could not read, so
+  every streamed Gemini answer reached Claude Code empty.
 - Streamed Gemini answers keep their tool calls and usage (Task 75.5).
   Claude Code always streams, and the Google stream parser kept only text,
   so a turn routed to Gemini lost every tool call, ended as `end_turn`, and

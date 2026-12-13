@@ -127,8 +127,10 @@ export function createGoogleAdapter(
       config?: ProviderAdapterConfig,
     ): TransportRequest => {
       const baseUrl = config?.baseUrl ?? DEFAULT_BASE_URL;
+      // alt=sse makes Gemini stream SSE frames; without it the stream is one
+      // JSON array, which parseStreamEvent cannot read (Task 75.6).
       const method = request.stream
-        ? 'streamGenerateContent'
+        ? 'streamGenerateContent?alt=sse'
         : 'generateContent';
       const headers: Record<string, string> = {
         'content-type': 'application/json',

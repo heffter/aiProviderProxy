@@ -87,3 +87,34 @@ content log on 2026-12-12.
 Prices come from Tokemetry's snapshot, which had no DeepSeek models on
 2026-12-12, so DeepSeek cannot be a candidate in a real run until it is
 priced.
+
+## Results
+
+### 2026-12-13, set A: OpenAI candidates
+
+40 turns from 40 sessions (seed 1), judged by Amazon Ergo (`us.amazon.ergo-1.0`).
+Gemini 3.1 Pro was the planned judge, but the Google key had used up its
+free tier for the day. Report:
+`~/.aiproviderproxy/replay-eval-2026-12-13T21-47-06.343Z.json`.
+
+| Candidate    | Success | Valid tool calls | vs original (W/L/T) | Win rate | Cost, 40 turns | Median latency |
+| ------------ | ------- | ---------------- | ------------------- | -------- | -------------- | -------------- |
+| gpt-6.2-sol  | 100%    | 100%             | 23 / 10 / 6         | 67%      | $1.29          | 2.4 s          |
+| gpt-5.4-mini | 100%    | 100%             | 10 / 20 / 6         | 36%      | $0.69          | 1.2 s          |
+
+A win rate of 50% is on par with the original Claude turn. 5 of 80 judgments
+went unjudged because the judge ran out of output tokens.
+
+What it shows:
+
+- gpt-6.2-sol beat the original on most single turns. The comparison is one
+  turn at a time, with the original's own history, so it says nothing about
+  long sessions.
+- gpt-5.4-mini lost two to one, but is fine for easy turns.
+
+Both now run Claude Code's tools correctly through aipp. GPT-6 models use
+the Responses route (Task 75.4).
+
+Set B (gemini-3.8-flash and gemini-3.5-flash, judged by gpt-6.2-sol) waits
+until the Google key's project has billing enabled. On the free tier, Google
+may use prompts for training and human review.

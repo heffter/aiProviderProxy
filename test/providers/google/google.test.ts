@@ -431,13 +431,17 @@ describe('adapter serialize/parse/classify', () => {
     expect(JSON.parse(req.body ?? '{}').contents).toBeDefined();
   });
 
-  it('targets streamGenerateContent when streaming', () => {
+  it('targets streamGenerateContent as SSE when streaming', () => {
     const req = adapter().serializeRequest({
       model: 'gemini-1.5-pro',
       stream: true,
       body: { messages: [] },
     });
-    expect(req.url).toContain(':streamGenerateContent');
+    // Without alt=sse Gemini streams a JSON array, which the SSE parser
+    // cannot read (Task 75.6).
+    expect(req.url).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-pro:streamGenerateContent?alt=sse',
+    );
   });
 
   it('parseResponse yields a chat.completion with usage', () => {
