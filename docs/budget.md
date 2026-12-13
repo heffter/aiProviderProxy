@@ -16,6 +16,8 @@ every exported event itself.
     "dailyUsd": 50,
     "hourlyUsd": 10,
     "perRequestUsd": 2,
+    // Ceiling for the UTC calendar month; 0 (the default) means none.
+    "monthlyUsd": 60,
     "onBreach": "block",
     // Fetch prices from Tokemetry (default true), refreshed every hour.
     "useTokemetryPricing": true,
@@ -94,8 +96,8 @@ How it works:
      `max_completion_tokens`), else `defaultMaxOutputTokens` (default 4096).
    - The estimate is priced from the Tokemetry snapshot. An unpriced model is
      admitted with no liability and counted as unpriced.
-2. In one `BEGIN IMMEDIATE` transaction, aipp reads today's and this hour's
-   booked spend plus the liability of open reservations. If nothing is
+2. In one `BEGIN IMMEDIATE` transaction, aipp reads this hour's, today's and
+   this month's booked spend plus the liability of open reservations. If nothing is
    breached, it inserts the hop's reservation with its dispatch intent.
    - A request whose own estimate exceeds `perRequestUsd` is a per-request
      breach.
@@ -104,10 +106,16 @@ How it works:
      requests.
    - A ceiling of `0` means no ceiling for that window or for one request
      (Task 60.1). Before, `0` breached every admission.
+   - The windows are checked in the order hourly, daily, monthly, and the
+     first one reached is the breach reported.
+   - The month is the UTC calendar month (Task 75.1). Its total is summed
+     from the ledger's daily keys, so it survives compaction, which keeps
+     each day's total. A reset (control endpoint) offsets today's spend and
+     so lowers the month by the same amount.
 3. On a breach, `onBreach` decides what happens:
    - `block` (the default, OD-6): HTTP 429 with code `budget_exceeded`, and
      nothing is sent;
-   - `downgrade`: while the daily or hourly ceiling is reached, a
+   - `downgrade`: while the hourly, daily or monthly ceiling is reached, a
      `/v1/messages` request is routed to `downgradeTo` instead of its model
      (Task 60.2). The response carries `x-aipp-downgraded`,
      `x-aipp-original-model` and `x-aipp-downgrade-reason`. A policy rule

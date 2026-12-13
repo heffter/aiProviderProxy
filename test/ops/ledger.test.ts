@@ -119,6 +119,8 @@ describe('soft admission', () => {
       dailyLiability: 0,
       hourlyCommitted: 50,
       hourlyLiability: 0,
+      monthlyCommitted: 0,
+      monthlyLiability: 0,
     };
     const none = { dailyUsd: 0, hourlyUsd: 0, perRequestUsd: 0 };
     expect(decideBreach(10, t, none)).toBe('none');
@@ -134,6 +136,8 @@ describe('soft admission', () => {
       dailyLiability: 0,
       hourlyCommitted: 0,
       hourlyLiability: 0,
+      monthlyCommitted: 0,
+      monthlyLiability: 0,
     };
     expect(decideBreach(0.1, t, POLICY)).toBe('none');
     expect(decideBreach(0.1, { ...t, hourlyCommitted: 1 }, POLICY)).toBe(
@@ -158,6 +162,8 @@ describe('reservation lifecycle', () => {
       dailyLiability: 0,
       hourlyCommitted: 0.05,
       hourlyLiability: 0,
+      monthlyCommitted: 0.05,
+      monthlyLiability: 0,
     });
   });
 

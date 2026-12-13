@@ -423,6 +423,11 @@ export const budgetSchema = z
     dailyUsd: z.number().nonnegative().default(50),
     hourlyUsd: z.number().nonnegative().default(10),
     perRequestUsd: z.number().nonnegative().default(2),
+    /**
+     * Ceiling for the UTC calendar month (Task 75.1); 0, the default, means
+     * no monthly ceiling.
+     */
+    monthlyUsd: z.number().nonnegative().default(0),
     /** What a breach does; `block` by default (OD-6, Task 36). */
     onBreach: z.enum(['block', 'warn', 'downgrade', 'alert']).default('block'),
     downgradeTo: z.string().default('claude-sonnet-4-6'),

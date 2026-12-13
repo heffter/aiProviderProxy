@@ -667,6 +667,8 @@ async function readLedgerStatus(): Promise<{
         dailyLiability: 0,
         hourlyCommitted: 0,
         hourlyLiability: 0,
+        monthlyCommitted: 0,
+        monthlyLiability: 0,
       },
       open: [],
     };
@@ -1384,6 +1386,9 @@ async function cmdBudget(args: string[], io: CliIO): Promise<number> {
       );
       io.out(
         `this hour: booked ${usd(t.hourlyCommitted)}  open liability ${usd(t.hourlyLiability)}`,
+      );
+      io.out(
+        `this month: booked ${usd(t.monthlyCommitted)}  open liability ${usd(t.monthlyLiability)}`,
       );
       io.out(`open reservations: ${open.length}`);
       for (const r of open) {

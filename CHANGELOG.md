@@ -6,6 +6,12 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Monthly budget window (Task 75.1): `budget.monthlyUsd` caps spend through
+  aipp's own keys per UTC calendar month, checked after the hourly and daily
+  ceilings, with the same breach actions and alerts. `0`, the default, means
+  no monthly ceiling. `aipp quota status`, `aipp budget status`, `aipp doctor`
+  and `aipp policy explain` show it. No database migration: the month is
+  summed from the ledger's daily keys.
 - Replay evaluation (Task 71): `aipp replay-eval` replays real turns from the
   content log (one per session, seeded) against candidate models through the
   gateway, and scores success, tool-call validity, cost, latency and a blind

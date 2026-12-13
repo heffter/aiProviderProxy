@@ -885,7 +885,7 @@ export interface BudgetDowngradeState {
   /** Daily spend plus open liability as a percent of the ceiling. */
   percent: number;
   /** A reached ceiling under onBreach 'downgrade' (Task 60.2). */
-  breach?: { model: string; breachType: 'daily' | 'hourly' };
+  breach?: { model: string; breachType: 'daily' | 'hourly' | 'monthly' };
 }
 
 /** One request's provider-bound state (Task 38). */

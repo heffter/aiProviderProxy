@@ -53,7 +53,8 @@ const OPEN_SQL = OPEN_STATES.map((s) => `'${s}'`).join(', ');
 export type LedgerBreachAction = 'block' | 'downgrade' | 'alert' | 'warn';
 
 /** Which ceiling an admission breached. */
-export type LedgerBreach = 'none' | 'daily' | 'hourly' | 'per-request';
+export type LedgerBreach =
+  'none' | 'daily' | 'hourly' | 'monthly' | 'per-request';
 
 /** Spend in a window: booked spend plus open liability. */
 export interface WindowTotals {
@@ -61,6 +62,9 @@ export interface WindowTotals {
   dailyLiability: number;
   hourlyCommitted: number;
   hourlyLiability: number;
+  /** The UTC calendar month of the daily window (Task 75.1). */
+  monthlyCommitted: number;
+  monthlyLiability: number;
 }
 
 /** The ceilings and windows an admission is checked against. */
@@ -68,6 +72,8 @@ export interface AdmissionPolicy {
   dailyUsd: number;
   hourlyUsd: number;
   perRequestUsd: number;
+  /** Ceiling for the UTC calendar month; absent or 0 means none (Task 75.1). */
+  monthlyUsd?: number;
   onBreach: LedgerBreachAction;
   dailyKey: string;
   hourlyKey: string;
@@ -486,11 +492,35 @@ export class SqliteLedgerStore implements LedgerStore {
           )
           .get(key) as { t: number }
       ).t;
+    // The month is the daily keys (YYYY-MM-DD) of the daily window's month.
+    // Compaction keeps daily_window on its rolled-up rows, so a month's total
+    // survives it (Task 75.1); no column of its own is needed.
+    const month = dailyKey.slice(0, 7);
+    const from = `${month}-01`;
+    const to = `${month}-31`;
+    const monthlyCommitted = (
+      this.db
+        .prepare(
+          `SELECT COALESCE(SUM(amount), 0) AS t FROM spend_log
+           WHERE daily_window BETWEEN ? AND ?`,
+        )
+        .get(from, to) as { t: number }
+    ).t;
+    const monthlyLiability = (
+      this.db
+        .prepare(
+          `SELECT COALESCE(SUM(liability_usd), 0) AS t FROM reservations
+           WHERE daily_window BETWEEN ? AND ? AND state IN (${OPEN_SQL})`,
+        )
+        .get(from, to) as { t: number }
+    ).t;
     return {
       dailyCommitted: committed('daily_window', dailyKey),
       dailyLiability: liability('daily_window', dailyKey),
       hourlyCommitted: committed('hourly_window', hourlyKey),
       hourlyLiability: liability('hourly_window', hourlyKey),
+      monthlyCommitted,
+      monthlyLiability,
     };
   }
 
@@ -805,7 +835,10 @@ export function overPerRequest(liability: number, ceiling: number): boolean {
 export function decideBreach(
   liability: number,
   totals: WindowTotals,
-  policy: Pick<AdmissionPolicy, 'dailyUsd' | 'hourlyUsd' | 'perRequestUsd'>,
+  policy: Pick<
+    AdmissionPolicy,
+    'dailyUsd' | 'hourlyUsd' | 'perRequestUsd' | 'monthlyUsd'
+  >,
 ): LedgerBreach {
   if (overPerRequest(liability, policy.perRequestUsd)) {
     return 'per-request';
@@ -827,6 +860,14 @@ export function decideBreach(
     )
   ) {
     return 'daily';
+  }
+  if (
+    ceilingReached(
+      totals.monthlyCommitted + totals.monthlyLiability,
+      policy.monthlyUsd ?? 0,
+    )
+  ) {
+    return 'monthly';
   }
   return 'none';
 }

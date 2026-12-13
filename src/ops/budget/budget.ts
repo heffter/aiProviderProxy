@@ -120,6 +120,10 @@ export interface BudgetConfig {
   dailyUsd: number;
   hourlyUsd: number;
   perRequestUsd: number;
+  /**
+   * Ceiling for the UTC calendar month; absent or 0 means none (Task 75.1).
+   */
+  monthlyUsd?: number;
   onBreach: BreachAction;
   downgradeTo: string;
   alertThresholds: number[];
@@ -150,6 +154,7 @@ export const DEFAULT_BUDGET_CONFIG: BudgetConfig = {
   dailyUsd: 50,
   hourlyUsd: 10,
   perRequestUsd: 2,
+  monthlyUsd: 0,
   // OD-6 (Task 36): a breach blocks unless configured otherwise.
   onBreach: 'block',
   downgradeTo: 'claude-sonnet-4-6',
@@ -157,7 +162,11 @@ export const DEFAULT_BUDGET_CONFIG: BudgetConfig = {
 };
 
 /** Which ceiling (if any) a check breached. */
-export type BreachType = 'none' | 'daily' | 'hourly' | 'per-request';
+export type BreachType =
+  'none' | 'daily' | 'hourly' | 'monthly' | 'per-request';
+
+/** The window ceilings a downgrade can follow (Task 60.2, 75.1). */
+export type WindowBreach = 'daily' | 'hourly' | 'monthly';
 
 /** The outcome of a pre-request budget check. */
 export interface BudgetDecision {
@@ -187,6 +196,12 @@ export interface BudgetStatus {
   hourlyLiability: number;
   hourlyLimit: number;
   hourlyPercent: number;
+  /** Booked spend this UTC calendar month (Task 75.1). */
+  monthlySpend: number;
+  monthlyLiability: number;
+  /** 0 means no monthly ceiling. */
+  monthlyLimit: number;
+  monthlyPercent: number;
   breached: boolean;
   breachType: BreachType;
   /** Events with unknown usage since start; their spend is not recorded. */
@@ -313,6 +328,8 @@ export class BudgetManager {
     dailyLiability: 0,
     hourlyCommitted: 0,
     hourlyLiability: 0,
+    monthlyCommitted: 0,
+    monthlyLiability: 0,
   };
   /** Events with unknown usage since start (Task 32); not persisted. */
   private uncertainEvents = 0;
@@ -457,6 +474,17 @@ export class BudgetManager {
     return this.totalsCache.hourlyCommitted + this.totalsCache.hourlyLiability;
   }
 
+  /** Booked spend plus open liability in the calendar month. */
+  private get monthlyCache(): number {
+    return (
+      this.totalsCache.monthlyCommitted + this.totalsCache.monthlyLiability
+    );
+  }
+
+  private get monthlyLimit(): number {
+    return this.config.monthlyUsd ?? 0;
+  }
+
   /**
    * Fast check against the cached windows (open liability included), used for
    * downgrade and alert thresholds. Admission itself is {@link admit}. When
@@ -485,6 +513,7 @@ export class BudgetManager {
       dailyUsd: this.config.dailyUsd,
       hourlyUsd: this.config.hourlyUsd,
       perRequestUsd: this.config.perRequestUsd,
+      monthlyUsd: this.monthlyLimit,
     });
     if (decided !== 'none') {
       return breach(decided);
@@ -494,20 +523,23 @@ export class BudgetManager {
   }
 
   /**
-   * The model to route to while a daily or hourly ceiling is reached and
+   * The model to route to while a daily, hourly or monthly ceiling is reached and
    * `onBreach` is `downgrade` (Task 60.2), else undefined. The per-request
    * ceiling depends on one hop's estimate and is checked at admission.
    */
-  breachDowngrade():
-    { model: string; breachType: 'daily' | 'hourly' } | undefined {
+  breachDowngrade(): { model: string; breachType: WindowBreach } | undefined {
     if (!this.config.enabled || this.config.onBreach !== 'downgrade') {
       return undefined;
     }
-    const decision = this.check();
-    if (decision.breachType !== 'daily' && decision.breachType !== 'hourly') {
+    const { breachType } = this.check();
+    if (
+      breachType !== 'daily' &&
+      breachType !== 'hourly' &&
+      breachType !== 'monthly'
+    ) {
       return undefined;
     }
-    return { model: this.config.downgradeTo, breachType: decision.breachType };
+    return { model: this.config.downgradeTo, breachType };
   }
 
   /** Daily thresholds reached (spend plus liability) and not yet fired today. */
@@ -560,6 +592,7 @@ export class BudgetManager {
         dailyUsd: this.config.dailyUsd,
         hourlyUsd: this.config.hourlyUsd,
         perRequestUsd: this.config.perRequestUsd,
+        monthlyUsd: this.monthlyLimit,
         onBreach: this.config.onBreach,
         dailyKey: this.dailyKey,
         hourlyKey: this.hourlyKey,
@@ -679,6 +712,8 @@ export class BudgetManager {
           this.hourlyCache,
           this.config.hourlyUsd,
         );
+      } else if (breach === 'monthly') {
+        this.alerts.fireBreach('monthly', this.monthlyCache, this.monthlyLimit);
       } else if (breach === 'per-request') {
         this.alerts.fireBreach(
           'per-request',
@@ -797,6 +832,8 @@ export class BudgetManager {
       breachType = 'hourly';
     } else if (ceilingReached(this.dailyCache, this.config.dailyUsd)) {
       breachType = 'daily';
+    } else if (ceilingReached(this.monthlyCache, this.monthlyLimit)) {
+      breachType = 'monthly';
     }
     return {
       enabled: this.config.enabled,
@@ -811,6 +848,13 @@ export class BudgetManager {
       hourlyPercent:
         this.config.hourlyUsd > 0
           ? (this.hourlyCache / this.config.hourlyUsd) * 100
+          : 0,
+      monthlySpend: this.totalsCache.monthlyCommitted,
+      monthlyLiability: this.totalsCache.monthlyLiability,
+      monthlyLimit: this.monthlyLimit,
+      monthlyPercent:
+        this.monthlyLimit > 0
+          ? (this.monthlyCache / this.monthlyLimit) * 100
           : 0,
       breached: breachType !== 'none',
       breachType,

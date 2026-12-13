@@ -161,7 +161,7 @@ export function doctorReport(config: Config, ctx: DoctorContext): Report {
     lines.push('  budget: disabled (nothing is admitted or blocked)');
   } else {
     lines.push(
-      `  budget: daily ${usd(budget.dailyUsd, 2)}, hourly ${usd(budget.hourlyUsd, 2)}, per request ${usd(budget.perRequestUsd, 2)}, on breach ${budget.onBreach}`,
+      `  budget: ${budget.monthlyUsd > 0 ? `monthly ${usd(budget.monthlyUsd, 2)}, ` : ''}daily ${usd(budget.dailyUsd, 2)}, hourly ${usd(budget.hourlyUsd, 2)}, per request ${usd(budget.perRequestUsd, 2)}, on breach ${budget.onBreach}`,
     );
   }
   // Prices are fetched only for budgets and cost anomaly detection, the same
@@ -261,6 +261,9 @@ export function quotaReport(ctx: QuotaContext): Report {
   lines.push(
     row('today', b.dailyUsd, t.dailyCommitted, t.dailyLiability),
     row('this hour', b.hourlyUsd, t.hourlyCommitted, t.hourlyLiability),
+    ...(b.monthlyUsd > 0
+      ? [row('month', b.monthlyUsd, t.monthlyCommitted, t.monthlyLiability)]
+      : []),
     `per request: ceiling ${usd(b.perRequestUsd, 2)} (estimated liability of one hop)`,
     `in flight: ${inFlight.length} reservation(s)`,
   );
@@ -295,6 +298,7 @@ export function explainBudgetState(
     enabled: boolean;
     dailyUsd: number;
     hourlyUsd: number;
+    monthlyUsd?: number;
     onBreach: string;
     downgradeTo: string;
   },
@@ -315,7 +319,12 @@ export function explainBudgetState(
     ? 'hourly'
     : ceilingReached(daily, b.dailyUsd)
       ? 'daily'
-      : undefined;
+      : ceilingReached(
+            t.monthlyCommitted + t.monthlyLiability,
+            b.monthlyUsd ?? 0,
+          )
+        ? 'monthly'
+        : undefined;
   return breachType
     ? { percent, breach: { model: b.downgradeTo, breachType } }
     : { percent };

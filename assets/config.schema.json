@@ -1635,6 +1635,11 @@
           "type": "number",
           "minimum": 0
         },
+        "monthlyUsd": {
+          "default": 0,
+          "type": "number",
+          "minimum": 0
+        },
         "onBreach": {
           "default": "block",
           "type": "string",

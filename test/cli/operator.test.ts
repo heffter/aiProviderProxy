@@ -144,6 +144,8 @@ describe('quotaReport', () => {
         dailyLiability: 0.5,
         hourlyCommitted: 9.9,
         hourlyLiability: 0.5,
+        monthlyCommitted: 0,
+        monthlyLiability: 0,
       },
       open: [
         reservation({ id: 'att-u', state: 'uncertain', liabilityUsd: 0.25 }),
@@ -174,6 +176,8 @@ describe('quotaReport', () => {
         dailyLiability: 0,
         hourlyCommitted: 0,
         hourlyLiability: 0,
+        monthlyCommitted: 0,
+        monthlyLiability: 0,
       },
       open: [],
     });
@@ -229,6 +233,8 @@ describe('explainReport', () => {
         dailyLiability: 0,
         hourlyCommitted: 10,
         hourlyLiability: 0,
+        monthlyCommitted: 0,
+        monthlyLiability: 0,
       },
       liability: [0.75, undefined],
     });
@@ -418,6 +424,8 @@ describe('explainBudgetState (Task 58)', () => {
     dailyLiability: 0,
     hourlyCommitted: hourly,
     hourlyLiability: 0,
+    monthlyCommitted: 0,
+    monthlyLiability: 0,
   });
 
   it('reports the percent and a reached ceiling under downgrade', () => {
