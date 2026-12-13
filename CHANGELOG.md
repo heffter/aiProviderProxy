@@ -166,6 +166,11 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Together, Perplexity, Fireworks and Mistral can be named as
+  `<provider>/<model>` (Task 75.2). They were missing from the providers a
+  slash name may use, and a slash name kept only its first two parts, so a
+  Together id such as `meta-llama/Llama-3.2-3B-Instruct-Turbo` was cut. Both
+  returned 400 Unknown model.
 - Subscription window readings are filed under the organization
   (`anthropic-organization-id`), not the OAuth token, so a token refresh no
   longer starts a new account, repeats threshold alerts or hides the readings

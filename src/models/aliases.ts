@@ -156,6 +156,12 @@ const VALID_SLASH_PROVIDERS = new Set([
   'ollama',
   'zai',
   'bedrock',
+  // Built-in OpenAI-compatible providers with no prefix rule of their own;
+  // reachable only by name (Task 75.2).
+  'together',
+  'fireworks',
+  'perplexity',
+  'mistral',
 ]);
 
 /** Options for {@link resolveModel}. */
@@ -258,7 +264,11 @@ export function resolveModel(
     return { provider: 'ollama', model: name.slice('ollama/'.length) };
   }
   if (name.includes('/')) {
-    const [provider, model] = name.split('/');
+    // Everything after the first slash is the model: Together, Groq and
+    // Fireworks ids carry their own slashes (Task 75.2).
+    const slash = name.indexOf('/');
+    const provider = name.slice(0, slash);
+    const model = name.slice(slash + 1);
     if (provider && model && VALID_SLASH_PROVIDERS.has(provider)) {
       return { provider, model };
     }

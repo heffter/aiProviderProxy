@@ -17,6 +17,9 @@ The CLI is `aipp`.
 - **Many providers** — Anthropic, OpenAI, Google (Gemini), Ollama, Z.ai (GLM),
   and OpenAI-compatible providers (xAI, OpenRouter, DeepSeek, Groq, Mistral,
   Together, Fireworks, Perplexity). Cross-protocol translation where needed.
+  Name any of them as `<provider>/<model>`, for example
+  `together/meta-llama/Llama-3.2-3B-Instruct-Turbo`: everything after the
+  first slash is the provider's own model id.
 - **Routing** — passthrough, complexity-based, cost/standard, and cascade modes;
   capability-preserving fallback; pre-stream retry with backoff; provider
   cooldowns; and an optional agent-routing policy.

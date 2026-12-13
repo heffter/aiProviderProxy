@@ -61,6 +61,36 @@ describe('legacy alias equivalence', () => {
     });
   });
 
+  it('names every built-in OpenAI-compatible provider, keeping nested ids (Task 75.2)', () => {
+    expect(
+      resolveModel('together/meta-llama/Llama-3.2-3B-Instruct-Turbo'),
+    ).toEqual({
+      provider: 'together',
+      model: 'meta-llama/Llama-3.2-3B-Instruct-Turbo',
+    });
+    expect(resolveModel('perplexity/sonar')).toEqual({
+      provider: 'perplexity',
+      model: 'sonar',
+    });
+    expect(
+      resolveModel(
+        'fireworks/accounts/fireworks/models/llama-v3p1-8b-instruct',
+      ),
+    ).toEqual({
+      provider: 'fireworks',
+      model: 'accounts/fireworks/models/llama-v3p1-8b-instruct',
+    });
+    expect(resolveModel('mistral/mistral-small-latest')).toEqual({
+      provider: 'mistral',
+      model: 'mistral-small-latest',
+    });
+    expect(resolveModel('groq/meta-llama/llama-4-scout')).toEqual({
+      provider: 'groq',
+      model: 'meta-llama/llama-4-scout',
+    });
+    expect(resolveModel('together/')).toBeNull();
+  });
+
   it('returns null for an unresolvable model (never a fallthrough)', () => {
     expect(resolveModel('totally-unknown-model')).toBeNull();
     expect(resolveModel('vendorx/model')).toBeNull(); // unknown slash provider
