@@ -352,6 +352,35 @@ describe('run', () => {
     expect(reports[0].toolValidRate).toBe(1);
   });
 
+  it('gives the judge its own output allowance', async () => {
+    const { d, sent } = deps();
+    await runReplay(turns(1), settings, d);
+    await runReplay(turns(1), { ...settings, judgeMaxTokens: 777 }, d);
+    const judge = sent.filter((b) => b.model === 'gemini-judge');
+    expect(judge.map((b) => b.max_tokens)).toEqual([4096, 777]);
+  });
+
+  it('records why a turn has no verdict', async () => {
+    const { d } = deps({ verdict: 'maybe' });
+    const { reports } = await runReplay(turns(1), settings, d);
+    expect(reports[0].results[0].verdict).toBeUndefined();
+    expect(reports[0].results[0].judgeError).toBe('no verdict (stop: unknown)');
+    const failing: ReplayDeps = {
+      ...d,
+      send: async (body) =>
+        body.model === 'gemini-judge'
+          ? { status: 429, latencyMs: 1, body: '{}' }
+          : d.send(body),
+    };
+    const lines: string[] = [];
+    const run = await runReplay(turns(1), settings, {
+      ...failing,
+      progress: (l) => lines.push(l),
+    });
+    expect(run.reports[0].results[0].judgeError).toBe('judge HTTP 429');
+    expect(lines[0]).toContain('unjudged: judge HTTP 429');
+  });
+
   it('records failures without judging them', async () => {
     const { d, sent } = deps({ status: 503 });
     const { reports } = await runReplay(turns(2), settings, d);

@@ -367,6 +367,8 @@ export interface TurnResult {
   /** Against the original answer: the candidate won, lost or tied. */
   verdict?: 'win' | 'loss' | 'tie';
   judgeCostUsd?: number;
+  /** Why the turn has no verdict: the judge's HTTP status or stop reason. */
+  judgeError?: string;
 }
 
 /** A candidate's summary. */
@@ -464,6 +466,12 @@ export interface ReplaySettings {
   judge: string;
   /** Output tokens allowed per call. */
   maxTokens: number;
+  /**
+   * Output tokens allowed per judge call; default
+   * {@link DEFAULT_JUDGE_MAX_TOKENS}. A reasoning judge spends part of it
+   * before writing the verdict line.
+   */
+  judgeMaxTokens?: number;
   /** The approved amount; undefined means a dry run. */
   approvedUsd?: number;
 }
@@ -475,8 +483,18 @@ export interface ReplayEstimate {
   unpriced: string[];
 }
 
+/**
+ * Default judge allowance. 1024 was too small: Amazon Ergo used it up on
+ * reasoning before the verdict on 4 of 6 real turns (2026-12-13).
+ */
+export const DEFAULT_JUDGE_MAX_TOKENS = 4096;
+
 /** The judge's input estimate: the clipped task and two answers. */
 const JUDGE_INPUT_TOKENS = Math.ceil((3 * JUDGE_LIMIT + 2000) / 3);
+
+function judgeTokens(settings: ReplaySettings): number {
+  return settings.judgeMaxTokens ?? DEFAULT_JUDGE_MAX_TOKENS;
+}
 
 /** Check the judge rule and price the worst case of a run. */
 export function estimateRun(
@@ -499,7 +517,11 @@ export function estimateRun(
   for (const c of settings.candidates) {
     for (const t of turns) {
       const answer = deps.estimate(c, t.inputTokens, settings.maxTokens);
-      const judge = deps.estimate(settings.judge, JUDGE_INPUT_TOKENS, 1024);
+      const judge = deps.estimate(
+        settings.judge,
+        JUDGE_INPUT_TOKENS,
+        judgeTokens(settings),
+      );
       if (answer === undefined) {
         unpriced.add(c);
       }
@@ -541,7 +563,11 @@ export async function runReplay(
       const worst =
         (deps.estimate(model, turn.inputTokens, settings.maxTokens) ??
           Infinity) +
-        (deps.estimate(settings.judge, JUDGE_INPUT_TOKENS, 1024) ?? Infinity);
+        (deps.estimate(
+          settings.judge,
+          JUDGE_INPUT_TOKENS,
+          judgeTokens(settings),
+        ) ?? Infinity);
       if (spent + worst > approved) {
         stopped = true;
         break;
@@ -597,19 +623,24 @@ export async function runReplay(
       );
       const judged = await deps.send({
         model: settings.judge,
-        max_tokens: 1024,
+        max_tokens: judgeTokens(settings),
         messages: [{ role: 'user', content: prompt }],
       });
       if (judged.status === 200) {
         try {
           const j = JSON.parse(judged.body) as {
             usage?: Record<string, number | undefined>;
+            stop_reason?: string;
           };
           const verdict = parseVerdict(answerOf(j)?.text ?? '');
           const judgeCost = deps.price(settings.judge, j.usage ?? {});
           spent +=
             judgeCost ??
-            deps.estimate(settings.judge, JUDGE_INPUT_TOKENS, 1024) ??
+            deps.estimate(
+              settings.judge,
+              JUDGE_INPUT_TOKENS,
+              judgeTokens(settings),
+            ) ??
             0;
           if (judgeCost !== undefined) {
             result.judgeCostUsd = judgeCost;
@@ -621,14 +652,18 @@ export async function runReplay(
                 : (verdict === '1') === candidateFirst
                   ? 'win'
                   : 'loss';
+          } else {
+            result.judgeError = `no verdict (stop: ${j.stop_reason ?? 'unknown'})`;
           }
         } catch {
-          // An unreadable verdict leaves the turn unjudged.
+          result.judgeError = 'unreadable judge reply';
         }
+      } else {
+        result.judgeError = `judge HTTP ${judged.status}`;
       }
       results.push(result);
       deps.progress?.(
-        `${model} ${turn.id}: ok, ${result.toolProblems.length} tool problem(s), ${result.verdict ?? 'unjudged'}`,
+        `${model} ${turn.id}: ok, ${result.toolProblems.length} tool problem(s), ${result.verdict ?? `unjudged: ${result.judgeError ?? 'unknown'}`}`,
       );
     }
     reports.push(summarize(model, results));

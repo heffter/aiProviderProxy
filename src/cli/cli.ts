@@ -130,6 +130,7 @@ import { isLoopbackHost } from '../config/loader.js';
 import { gatewayCouncil, serveMcp } from '../council/mcp.js';
 import { familyOf } from '../council/host.js';
 import {
+  DEFAULT_JUDGE_MAX_TOKENS,
   estimateRun,
   replayReportLines,
   runReplay,
@@ -731,7 +732,8 @@ async function cmdMcp(io: CliIO, file: string, deps: CliDeps): Promise<number> {
 
 const REPLAY_USAGE =
   'usage: aipp replay-eval --candidates m1,m2 --judge m [--turns 40] [--seed 1]\n' +
-  '       [--project name] [--max-tokens 4096] [--approve-usd n]';
+  '       [--project name] [--max-tokens 4096] [--judge-max-tokens 4096]\n' +
+  '       [--approve-usd n]';
 
 /**
  * `aipp replay-eval` (Task 71): replay real turns from the content log
@@ -757,12 +759,15 @@ async function cmdReplayEval(
   const limit = num('--turns', 40);
   const seed = num('--seed', 1);
   const maxTokens = num('--max-tokens', 4096);
+  const judgeMaxTokens = num('--judge-max-tokens', DEFAULT_JUDGE_MAX_TOKENS);
   const approveRaw = flagValue(args, '--approve-usd');
   const approvedUsd = approveRaw === undefined ? undefined : Number(approveRaw);
   if (
     candidates.length === 0 ||
     !judge ||
-    ![limit, seed, maxTokens].every((n) => Number.isInteger(n) && n > 0) ||
+    ![limit, seed, maxTokens, judgeMaxTokens].every(
+      (n) => Number.isInteger(n) && n > 0,
+    ) ||
     (approvedUsd !== undefined && !(approvedUsd > 0))
   ) {
     io.err(REPLAY_USAGE);
@@ -802,6 +807,7 @@ async function cmdReplayEval(
     candidates,
     judge,
     maxTokens,
+    judgeMaxTokens,
     ...(approvedUsd !== undefined ? { approvedUsd } : {}),
   };
   let est;

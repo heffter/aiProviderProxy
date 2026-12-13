@@ -14,15 +14,16 @@ aipp replay-eval --candidates claude-haiku-5-5,gpt-6.2-sol --judge gemini-3.1-pr
 aipp replay-eval --candidates claude-haiku-5-5,gpt-6.2-sol --judge gemini-3.1-pro-preview --approve-usd 6
 ```
 
-| Option          | Default | Meaning                                            |
-| --------------- | ------- | -------------------------------------------------- |
-| `--candidates`  |         | Models to try, comma-separated                     |
-| `--judge`       |         | The judge model                                    |
-| `--turns`       | 40      | How many turns, at most one per session            |
-| `--seed`        | 1       | Selection seed; the same seed picks the same turns |
-| `--project`     | none    | Project for the data-region rules                  |
-| `--max-tokens`  | 4096    | Output tokens allowed per candidate call           |
-| `--approve-usd` | none    | Spend up to this amount; without it, a dry run     |
+| Option               | Default | Meaning                                                                               |
+| -------------------- | ------- | ------------------------------------------------------------------------------------- |
+| `--candidates`       |         | Models to try, comma-separated                                                        |
+| `--judge`            |         | The judge model                                                                       |
+| `--turns`            | 40      | How many turns, at most one per session                                               |
+| `--seed`             | 1       | Selection seed; the same seed picks the same turns                                    |
+| `--project`          | none    | Project for the data-region rules                                                     |
+| `--max-tokens`       | 4096    | Output tokens allowed per candidate call                                              |
+| `--judge-max-tokens` | 4096    | Output tokens allowed per judge call; a reasoning judge needs room before its verdict |
+| `--approve-usd`      | none    | Spend up to this amount; without it, a dry run                                        |
 
 ## What is replayed
 
@@ -56,7 +57,9 @@ run sends real session content to the candidate providers. Without
   different model family than every candidate and than the originals
   (Anthropic). Each turn is a win, loss or tie for the candidate. The win
   rate is (wins + ties / 2) / judged turns, so 50% means on par with the
-  original.
+  original. A turn the judge did not decide records why, as the judge's HTTP
+  status or its stop reason (for example `max_tokens`), in the report and
+  the progress line.
 - **Cost and latency:** cost from the price snapshot, for the answer and its
   judging, and the median latency.
 

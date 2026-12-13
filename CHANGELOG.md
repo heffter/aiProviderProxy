@@ -177,6 +177,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
   Schema, instead of `parameters`, which takes only an OpenAPI subset and
   rejected `additionalProperties` and `$schema` from Claude Code's tools. The
   top-level `$schema` is dropped.
+- The replay judge gets its own output allowance, `--judge-max-tokens`
+  (default 4096, was a fixed 1024), and a turn left undecided records why
+  (Task 71.6). Amazon Ergo spent 1024 tokens on reasoning before its verdict
+  on 4 of 6 real turns.
 - `aipp replay-eval` skips Claude Code's probe requests (`max_tokens` below 256) and caps each candidate's `max_tokens` at `--max-tokens` (Task 71.5).
   Before, a 1-token probe could be picked as a turn, and the original
   allowance (up to 32,000) was sent while the spend check assumed
