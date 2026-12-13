@@ -35,7 +35,23 @@ type GeminiPart =
 interface GeminiFunctionDeclaration {
   name: string;
   description?: string;
-  parameters?: unknown;
+  parametersJsonSchema?: unknown;
+}
+
+/**
+ * A tool's JSON Schema for Gemini (Task 75.3). It goes in
+ * `parametersJsonSchema`, which takes JSON Schema; `parameters` takes only an
+ * OpenAPI subset and rejects keywords clients send, such as
+ * `additionalProperties`. The top-level `$schema` is metadata with no effect
+ * on validation and is dropped, since the field's accepted keywords are not
+ * documented.
+ */
+function geminiParameters(schema: unknown): unknown {
+  if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) {
+    return schema;
+  }
+  const { $schema: _dialect, ...rest } = schema as Record<string, unknown>;
+  return rest;
 }
 
 interface ChatMessageLike {
@@ -83,7 +99,9 @@ function toolsToGemini(
         ...(typeof fn.description === 'string'
           ? { description: fn.description }
           : {}),
-        ...(fn.parameters !== undefined ? { parameters: fn.parameters } : {}),
+        ...(fn.parameters !== undefined
+          ? { parametersJsonSchema: geminiParameters(fn.parameters) }
+          : {}),
       };
     });
   return [{ functionDeclarations: decls }];

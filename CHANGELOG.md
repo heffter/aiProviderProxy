@@ -166,6 +166,11 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Tool-using requests routed to Gemini no longer fail with 400 (Task 75.3).
+  A tool's JSON Schema now goes in `parametersJsonSchema`, which takes JSON
+  Schema, instead of `parameters`, which takes only an OpenAPI subset and
+  rejected `additionalProperties` and `$schema` from Claude Code's tools. The
+  top-level `$schema` is dropped.
 - `aipp replay-eval` skips Claude Code's probe requests (`max_tokens` below 256) and caps each candidate's `max_tokens` at `--max-tokens` (Task 71.5).
   Before, a 1-token probe could be picked as a turn, and the original
   allowance (up to 32,000) was sent while the spend check assumed

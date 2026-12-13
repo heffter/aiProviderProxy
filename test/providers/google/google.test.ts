@@ -98,7 +98,7 @@ describe('chatToGeminiRequest', () => {
           {
             name: 'get_time',
             description: 'time',
-            parameters: { type: 'object' },
+            parametersJsonSchema: { type: 'object' },
           },
         ],
       },
@@ -109,6 +109,47 @@ describe('chatToGeminiRequest', () => {
     expect(body.contents[1].parts[0]).toEqual({
       functionResponse: { name: 'get_time', response: { content: '12:00' } },
     });
+  });
+});
+
+describe('Gemini tool schemas (Task 75.3)', () => {
+  it('sends a client JSON Schema as parametersJsonSchema, without $schema', () => {
+    const schema = {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      type: 'object',
+      properties: { file_path: { type: 'string' } },
+      required: ['file_path'],
+      additionalProperties: false,
+    };
+    const body = chatToGeminiRequest({
+      model: 'gemini-3.5-flash',
+      messages: [{ role: 'user', content: 'read it' }],
+      tools: [
+        { type: 'function', function: { name: 'Read', parameters: schema } },
+      ],
+    });
+    const decl = body.tools?.[0]?.functionDeclarations[0] as unknown as Record<
+      string,
+      unknown
+    >;
+    expect(decl).not.toHaveProperty('parameters');
+    expect(decl.parametersJsonSchema).toEqual({
+      type: 'object',
+      properties: { file_path: { type: 'string' } },
+      required: ['file_path'],
+      additionalProperties: false,
+    });
+    // The caller's schema object is not changed.
+    expect(schema.$schema).toBeDefined();
+  });
+
+  it('omits parameters when the tool has none', () => {
+    const body = chatToGeminiRequest({
+      model: 'gemini-3.5-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ type: 'function', function: { name: 'Ping' } }],
+    });
+    expect(body.tools?.[0]?.functionDeclarations[0]).toEqual({ name: 'Ping' });
   });
 });
 
