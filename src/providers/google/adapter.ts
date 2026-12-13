@@ -203,27 +203,55 @@ export function createGoogleAdapter(
         ).candidates?.[0];
         const parts = candidate?.content?.parts;
         let text = '';
+        // Task 75.5: Gemini sends each function call whole, in one part. Each
+        // becomes a complete chat tool call (name and arguments at once). The
+        // index counts calls within this chunk only: every consumer of these
+        // events opens a new block per call start and appends arguments to the
+        // open one, so the unique id, not the index, keeps calls in separate
+        // chunks apart.
+        const toolCalls: Array<Record<string, unknown>> = [];
         if (Array.isArray(parts)) {
           for (const part of parts) {
-            const t = (part as { text?: unknown }).text;
-            if (typeof t === 'string') text += t;
+            const p = part as {
+              text?: unknown;
+              functionCall?: { name?: unknown; args?: unknown };
+            };
+            if (typeof p.text === 'string') {
+              text += p.text;
+            } else if (p.functionCall) {
+              toolCalls.push({
+                index: toolCalls.length,
+                id: `call_${genId().replace(/-/g, '')}`,
+                type: 'function',
+                function: {
+                  name: String(p.functionCall.name ?? ''),
+                  arguments: JSON.stringify(p.functionCall.args ?? {}),
+                },
+              });
+            }
           }
         }
-        events.push({
-          event: 'chat.completion.chunk',
-          data: {
-            object: 'chat.completion.chunk',
-            choices: [
-              {
-                index: 0,
-                delta: text.length > 0 ? { content: text } : {},
-                finish_reason: candidate?.finishReason
-                  ? geminiFinishToChat(candidate.finishReason)
-                  : null,
-              },
-            ],
-          },
-        });
+        const delta: Record<string, unknown> = {};
+        if (text.length > 0) delta.content = text;
+        if (toolCalls.length > 0) delta.tool_calls = toolCalls;
+        // A call in an earlier chunk with STOP in this one is still a tool
+        // turn; the Messages translator settles that from the blocks it saw.
+        const finishReason = candidate?.finishReason
+          ? toolCalls.length > 0
+            ? 'tool_calls'
+            : geminiFinishToChat(candidate.finishReason)
+          : null;
+        const data: Record<string, unknown> = {
+          object: 'chat.completion.chunk',
+          choices: [{ index: 0, delta, finish_reason: finishReason }],
+        };
+        // Usage rides on the final chunk, as in OpenAI's streams; Gemini's
+        // usageMetadata there covers the whole response.
+        const usage = finishReason
+          ? geminiUsage((parsed as { usageMetadata?: unknown }).usageMetadata)
+          : undefined;
+        if (usage) data.usage = usage;
+        events.push({ event: 'chat.completion.chunk', data });
       }
       return events;
     },

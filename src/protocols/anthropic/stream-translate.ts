@@ -84,6 +84,8 @@ export class ChatToAnthropicTranslator {
   private openToolIndex: number | undefined;
   private usage: CanonicalChatUsage | undefined;
   private finishReason: string | undefined;
+  /** A tool_use block was opened at some point in this stream. */
+  private sawToolUse = false;
 
   constructor(model: string) {
     this.model = model;
@@ -141,6 +143,7 @@ export class ChatToAnthropicTranslator {
         const closing = this.closeBlock();
         this.openBlock = 'tool_use';
         this.openToolIndex = event.index;
+        this.sawToolUse = true;
         return [
           ...opening,
           ...closing,
@@ -165,6 +168,16 @@ export class ChatToAnthropicTranslator {
       case 'done':
         return this.finish();
     }
+  }
+
+  /**
+   * The Messages stop reason. A stream that called a tool and then stopped
+   * normally is a tool turn: Gemini sends STOP on a later chunk than its call,
+   * and some OpenAI-compatible servers send `stop` with tool calls (Task 75.5).
+   */
+  private stopReason(): AnthropicStopReason {
+    const reason = toStopReason(this.finishReason);
+    return reason === 'end_turn' && this.sawToolUse ? 'tool_use' : reason;
   }
 
   /**
@@ -223,7 +236,7 @@ export class ChatToAnthropicTranslator {
       ...closing,
       {
         type: 'message_delta',
-        stopReason: toStopReason(this.finishReason),
+        stopReason: this.stopReason(),
         stopSequence: null,
         ...(this.anthropicUsage ? { usage: this.anthropicUsage } : {}),
       },

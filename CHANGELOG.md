@@ -166,6 +166,11 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Streamed Gemini answers keep their tool calls and usage (Task 75.5).
+  Claude Code always streams, and the Google stream parser kept only text,
+  so a turn routed to Gemini lost every tool call, ended as `end_turn`, and
+  was recorded without tokens or cost. A Messages stream that opened a tool
+  block and then stopped normally now ends as `tool_use`.
 - Claude Code requests with tools to GPT-6 models no longer fail with 400
   (Task 75.4). In Chat Completions those models refuse function tools at
   every reasoning effort, so Messages requests to models matching

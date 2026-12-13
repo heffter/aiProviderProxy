@@ -9,6 +9,8 @@ import {
   extractGeminiUsage,
   classifyGeminiError,
 } from '../../../src/providers/google/adapter.js';
+import { chatToAnthropicStream } from '../../../src/gateway/stream-pipeline.js';
+import type { StreamCompletion } from '../../../src/gateway/stream-pipeline.js';
 import {
   chatToGeminiRequest,
   geminiResponseToChat,
@@ -109,6 +111,196 @@ describe('chatToGeminiRequest', () => {
     expect(body.contents[1].parts[0]).toEqual({
       functionResponse: { name: 'get_time', response: { content: '12:00' } },
     });
+  });
+});
+
+/** Gemini SSE frames, one `data:` line each. */
+function geminiSse(...chunks: unknown[]): string[] {
+  return chunks.map((c) => `data: ${JSON.stringify(c)}\r\n\r\n`);
+}
+
+async function* asStream(frames: string[]): AsyncIterable<string> {
+  for (const f of frames) {
+    yield f;
+  }
+}
+
+/** Run Gemini SSE through the Messages stream path Claude Code uses. */
+async function toAnthropic(frames: string[]) {
+  let done: StreamCompletion | undefined;
+  const out: string[] = [];
+  for await (const s of chatToAnthropicStream(asStream(frames), {
+    adapter: adapter(),
+    model: 'gemini-3.5-flash',
+    onComplete: (c) => {
+      done = c;
+    },
+  })) {
+    out.push(s);
+  }
+  const events = out
+    .join('')
+    .split('\n')
+    .filter((l) => l.startsWith('data: '))
+    .map(
+      (l) => JSON.parse(l.slice('data: '.length)) as Record<string, unknown>,
+    );
+  return { events, done };
+}
+
+describe('Gemini streamed tool calls (Task 75.5)', () => {
+  const readCall = {
+    candidates: [
+      {
+        content: {
+          parts: [
+            { text: 'Reading it.' },
+            { functionCall: { name: 'Read', args: { file_path: 'a.ts' } } },
+          ],
+        },
+        finishReason: 'STOP',
+      },
+    ],
+    usageMetadata: {
+      promptTokenCount: 120,
+      candidatesTokenCount: 30,
+      totalTokenCount: 150,
+    },
+  };
+
+  it('turns a functionCall part into a tool_calls delta', () => {
+    const [event] = adapter().parseStreamEvent(geminiSse(readCall)[0]);
+    const choice = (
+      event.data as {
+        choices: Array<{
+          delta: {
+            content?: string;
+            tool_calls?: Array<Record<string, unknown>>;
+          };
+          finish_reason: string | null;
+        }>;
+        usage?: Record<string, unknown>;
+      }
+    ).choices[0];
+    expect(choice.delta.content).toBe('Reading it.');
+    expect(choice.delta.tool_calls).toEqual([
+      {
+        index: 0,
+        id: 'call_id1',
+        type: 'function',
+        function: { name: 'Read', arguments: '{"file_path":"a.ts"}' },
+      },
+    ]);
+    expect(choice.finish_reason).toBe('tool_calls');
+    expect((event.data as { usage?: unknown }).usage).toEqual({
+      prompt_tokens: 120,
+      completion_tokens: 30,
+      total_tokens: 150,
+    });
+  });
+
+  it('streams a Gemini tool call to Claude Code as tool_use', async () => {
+    const { events, done } = await toAnthropic(
+      geminiSse(
+        { candidates: [{ content: { parts: [{ text: 'Reading it.' }] } }] },
+        {
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    functionCall: { name: 'Read', args: { file_path: 'a.ts' } },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { functionCall: { name: 'Grep', args: { pattern: 'x' } } },
+                ],
+              },
+              finishReason: 'STOP',
+            },
+          ],
+          usageMetadata: readCall.usageMetadata,
+        },
+      ),
+    );
+    const starts = events
+      .filter((e) => e.type === 'content_block_start')
+      .map((e) => e.content_block as Record<string, unknown>);
+    expect(starts.map((b) => [b.type, b.name])).toEqual([
+      ['text', undefined],
+      ['tool_use', 'Read'],
+      ['tool_use', 'Grep'],
+    ]);
+    // Calls in separate chunks keep separate ids.
+    expect(new Set(starts.slice(1).map((b) => b.id)).size).toBe(2);
+    const json = events
+      .filter(
+        (e) =>
+          e.type === 'content_block_delta' &&
+          (e.delta as { type: string }).type === 'input_json_delta',
+      )
+      .map((e) => (e.delta as { partial_json: string }).partial_json);
+    expect(json).toEqual(['{"file_path":"a.ts"}', '{"pattern":"x"}']);
+    const delta = events.find((e) => e.type === 'message_delta') as {
+      delta: { stop_reason: string };
+    };
+    expect(delta.delta.stop_reason).toBe('tool_use');
+    expect(done?.usage.inputTokens).toBe(120);
+    expect(done?.usage.outputTokens).toBe(30);
+  });
+});
+
+describe('Gemini stop after an earlier call (Task 75.5)', () => {
+  it('reports tool_use when STOP arrives in a chunk without the call', async () => {
+    const { events } = await toAnthropic(
+      geminiSse(
+        {
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    functionCall: { name: 'Read', args: { file_path: 'a.ts' } },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          candidates: [
+            { content: { parts: [{ text: '' }] }, finishReason: 'STOP' },
+          ],
+          usageMetadata: { promptTokenCount: 9, candidatesTokenCount: 4 },
+        },
+      ),
+    );
+    const delta = events.find((e) => e.type === 'message_delta') as {
+      delta: { stop_reason: string };
+    };
+    expect(delta.delta.stop_reason).toBe('tool_use');
+  });
+
+  it('keeps end_turn for a plain text answer', async () => {
+    const { events } = await toAnthropic(
+      geminiSse({
+        candidates: [
+          { content: { parts: [{ text: 'Done.' }] }, finishReason: 'STOP' },
+        ],
+      }),
+    );
+    const delta = events.find((e) => e.type === 'message_delta') as {
+      delta: { stop_reason: string };
+    };
+    expect(delta.delta.stop_reason).toBe('end_turn');
   });
 });
 

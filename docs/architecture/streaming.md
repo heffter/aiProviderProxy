@@ -44,6 +44,7 @@ Key modules:
 | ---------------- | ---------------- | ---------------------------------------- |
 | Messages         | Anthropic        | verbatim pass-through                    |
 | Messages         | OpenAI chat      | incremental translation                  |
+| Messages         | Gemini           | incremental translation                  |
 | Chat Completions | OpenAI chat      | verbatim pass-through                    |
 | Chat Completions | Anthropic        | incremental translation                  |
 | Chat Completions | Gemini, Ollama   | **buffered** (no incremental translator) |
@@ -53,6 +54,18 @@ Key modules:
 Gemini and Ollama chat upstreams are the only remaining buffered streaming
 paths: their transcript is still synthesized from a completed body. They are
 correct, just not incremental.
+
+On the Messages surface the Google adapter turns each Gemini SSE chunk into a
+chat chunk: text parts become content, and each `functionCall` part becomes a
+complete tool call (Gemini sends a call whole, never in argument fragments)
+with its own `call_` id. The final chunk's `usageMetadata` becomes the chunk's
+`usage`, so streamed Gemini answers are priced and logged (Task 75.5).
+
+**A stream that called a tool ends as `tool_use`.** Gemini reports `STOP`, not
+a tool reason, and may send it on a later chunk than the call; some
+OpenAI-compatible servers send `stop` with tool calls. The Messages translator
+therefore reports `tool_use` whenever it opened a tool block and the upstream
+finished normally, so Claude Code runs the tools.
 
 ## Invariants
 
