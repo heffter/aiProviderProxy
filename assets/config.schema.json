@@ -412,6 +412,13 @@
             },
             "subscriptionPassthrough": {
               "type": "boolean"
+            },
+            "responsesModels": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           },
           "additionalProperties": {}

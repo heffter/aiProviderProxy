@@ -162,8 +162,22 @@ export const anthropicProviderSchema = providerSchema.extend({
  * forwards a ChatGPT-login Codex's own traffic, unchanged, to
  * chatgpt.com/backend-api/codex; unset means true, false refuses it.
  */
+/**
+ * OpenAI models whose translated requests go through the Responses API
+ * (Task 75.4). In Chat Completions, gpt-6.x refuses function tools with any
+ * reasoning effort and refuses `reasoning_effort: "none"`; verified
+ * 2026-12-13 against gpt-6.2-sol, gpt-6.2-astra and gpt-6.1-sol, while
+ * gpt-5.4 and gpt-5.4-mini take tools there. A trailing `*` matches any rest.
+ */
+export const DEFAULT_RESPONSES_MODELS: readonly string[] = ['gpt-6*'];
+
 export const openaiProviderSchema = providerSchema.extend({
   subscriptionPassthrough: z.boolean().optional(),
+  /**
+   * Models whose Messages requests are sent to OpenAI's Responses API instead
+   * of Chat Completions (Task 75.4); default {@link DEFAULT_RESPONSES_MODELS}.
+   */
+  responsesModels: z.array(z.string().min(1)).optional(),
 });
 
 /**

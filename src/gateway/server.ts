@@ -21,6 +21,14 @@ import {
 } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Config } from '../config/index.js';
+import { DEFAULT_RESPONSES_MODELS } from '../config/schema.js';
+import {
+  chatToResponsesRequest,
+  isResponsesObject,
+  responsesSseToChatSse,
+  responsesToChatCompletion,
+  usesResponsesApi,
+} from './responses-bridge.js';
 import {
   RequestContext,
   buildUsageEvent,
@@ -2883,7 +2891,22 @@ export class Gateway {
       }
 
       const verbatim = hop.provider === 'anthropic';
-      const upstreamProtocol = verbatim ? 'anthropic' : 'openai_chat';
+      // Task 75.4: OpenAI models that take tools only through the Responses
+      // API get the translated chat body re-shaped for it, and their reply
+      // re-shaped back into chat before the usual Anthropic translation.
+      const viaResponses =
+        !verbatim &&
+        hop.provider === 'openai' &&
+        usesResponsesApi(
+          hop.model,
+          this.deps.config.providers.openai?.responsesModels ??
+            DEFAULT_RESPONSES_MODELS,
+        );
+      const upstreamProtocol = verbatim
+        ? 'anthropic'
+        : viaResponses
+          ? 'openai_responses'
+          : 'openai_chat';
       // Task 38: what this hop must drop of the bound state, and declare.
       const continuation = this.continuationCheck(guard, hop, verbatim);
       const strip = continuation.action === 'allow' ? continuation.strip : [];
@@ -2914,19 +2937,22 @@ export class Gateway {
             // A translated upstream streams too: its chat SSE is decoded and
             // re-encoded as Anthropic events chunk by chunk (subtask 17.5).
             stream: parsed.request.stream,
-            body: withStreamUsage(
-              {
-                ...withChatMaxTokensField(
-                  anthropicToOpenAIRequest(parsed.request, hop.model)
-                    .body as unknown as Record<string, unknown>,
-                  adapter,
-                ),
-                stream: parsed.request.stream,
-              },
-              parsed.request.stream,
+            body: ((chat: Record<string, unknown>) =>
+              viaResponses ? chatToResponsesRequest(chat) : chat)(
+              withStreamUsage(
+                {
+                  ...withChatMaxTokensField(
+                    anthropicToOpenAIRequest(parsed.request, hop.model)
+                      .body as unknown as Record<string, unknown>,
+                    adapter,
+                  ),
+                  stream: parsed.request.stream,
+                },
+                parsed.request.stream,
+              ),
             ),
             headers: hopAuth.headers,
-            upstreamProtocol: 'openai_chat',
+            upstreamProtocol: viaResponses ? 'openai_responses' : 'openai_chat',
           };
 
       // GLM (Z.ai) reasoning: map the Anthropic thinking budget onto GLM's
@@ -3189,7 +3215,9 @@ export class Gateway {
                 onComplete,
               })
             : chatToAnthropicStream(
-                transportResponse.stream,
+                viaResponses
+                  ? responsesSseToChatSse(transportResponse.stream)
+                  : transportResponse.stream,
                 { adapter, model: hop.model, onComplete },
                 { genId: this.deps.genId },
               ),
@@ -3201,7 +3229,12 @@ export class Gateway {
       // Fast path: return the Anthropic body verbatim; otherwise translate.
       const responseBody = verbatim
         ? parsedResponse.body
-        : openAIResponseToAnthropic(parsedResponse.body, hop.model);
+        : openAIResponseToAnthropic(
+            viaResponses && isResponsesObject(parsedResponse.body)
+              ? responsesToChatCompletion(parsedResponse.body)
+              : parsedResponse.body,
+            hop.model,
+          );
       // GLM reasoning: surface reasoning_content as a leading (unsigned) thinking
       // block on the translated Anthropic message (subtask 9.3).
       if (!verbatim && hop.provider === 'zai') {

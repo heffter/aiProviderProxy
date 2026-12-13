@@ -166,6 +166,12 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Claude Code requests with tools to GPT-6 models no longer fail with 400
+  (Task 75.4). In Chat Completions those models refuse function tools at
+  every reasoning effort, so Messages requests to models matching
+  `providers.openai.responsesModels` (default `gpt-6*`) now go to the
+  Responses API with `store: false`, and the reply, JSON or a stream, is
+  mapped back. See `docs/integrations/openai.md`.
 - Tool-using requests routed to Gemini no longer fail with 400 (Task 75.3).
   A tool's JSON Schema now goes in `parametersJsonSchema`, which takes JSON
   Schema, instead of `parameters`, which takes only an OpenAPI subset and

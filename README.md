@@ -208,7 +208,7 @@ definition for a manual install.
 ## Documentation
 
 - Integrations: [Claude Code](docs/integrations/claude-code.md),
-  [Codex](docs/integrations/codex.md), [Z.ai / GLM](docs/integrations/zai.md),
+  [Codex](docs/integrations/codex.md), [OpenAI](docs/integrations/openai.md), [Z.ai / GLM](docs/integrations/zai.md),
   [Amazon Bedrock / Ergo](docs/integrations/bedrock.md),
   [Tokemetry](docs/integrations/tokemetry.md)
 - [The council](docs/council.md), [replay evaluation](docs/replay.md)
