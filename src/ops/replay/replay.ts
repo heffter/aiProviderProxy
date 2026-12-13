@@ -156,7 +156,12 @@ export async function selectTurns(
       typeof request !== 'object' ||
       request === null ||
       !Array.isArray((request as { messages?: unknown }).messages) ||
-      !reference
+      !reference ||
+      !(
+        (request as { max_tokens?: unknown }).max_tokens === undefined ||
+        Number((request as { max_tokens?: unknown }).max_tokens) >=
+          MIN_TURN_MAX_TOKENS
+      )
     ) {
       continue;
     }
@@ -235,6 +240,7 @@ export function toolCallProblems(
 export function candidateRequest(
   original: Record<string, unknown>,
   model: string,
+  maxTokens?: number,
 ): Record<string, unknown> {
   // Anthropic-only beta fields a translated route would not understand, and
   // metadata that names the original session, are dropped; streaming is off
@@ -246,8 +252,31 @@ export function candidateRequest(
     stream: _stream,
     ...rest
   } = original;
-  return { ...rest, model };
+  if (maxTokens === undefined) {
+    return { ...rest, model };
+  }
+  // The run's output allowance caps the original's, so the cost estimate,
+  // which assumes it, holds (Task 71.5).
+  const asked =
+    typeof rest.max_tokens === 'number' ? rest.max_tokens : maxTokens;
+  const capped = Math.min(asked, maxTokens);
+  const thinking = rest.thinking as { budget_tokens?: unknown } | undefined;
+  if (
+    typeof thinking?.budget_tokens === 'number' &&
+    thinking.budget_tokens >= capped
+  ) {
+    // A thinking budget must stay under max_tokens; past the cap it is dropped.
+    delete rest.thinking;
+  }
+  return { ...rest, model, max_tokens: capped };
 }
+
+/**
+ * Requests asking for fewer output tokens than this are Claude Code's own
+ * probes (quota and connectivity checks with max_tokens 1), not turns of a
+ * session, and are never replayed (Task 71.5).
+ */
+export const MIN_TURN_MAX_TOKENS = 256;
 
 const JUDGE_LIMIT = 6000;
 
@@ -517,7 +546,9 @@ export async function runReplay(
         stopped = true;
         break;
       }
-      const res = await deps.send(candidateRequest(turn.request, model));
+      const res = await deps.send(
+        candidateRequest(turn.request, model, settings.maxTokens),
+      );
       if (res.status !== 200) {
         results.push({
           turn: turn.id,

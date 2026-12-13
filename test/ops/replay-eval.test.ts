@@ -77,6 +77,15 @@ function historyLine(o: {
   });
 }
 
+/** A Claude Code probe call (max_tokens 1): not a turn (Task 71.5). */
+function probeLine(id: string, session: string): string {
+  const line = JSON.parse(historyLine({ id, session })) as {
+    content: { request: { max_tokens: number } };
+  };
+  line.content.request.max_tokens = 1;
+  return JSON.stringify(line);
+}
+
 let root: string;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'aipp-replay-'));
@@ -125,6 +134,7 @@ describe('turn selection', () => {
         JSON.stringify({ id: 'e1', sessionId: 's5', success: true }),
         '{broken',
         historyLine({ id: 'f1' }),
+        probeLine('g1', 's6'),
       ].join('\n'),
     );
     const turns = await selectTurns(file, { limit: 10, seed: 7 });
@@ -169,6 +179,23 @@ describe('scoring', () => {
     expect(body).not.toHaveProperty('metadata');
     expect(body).not.toHaveProperty('context_management');
     expect(body.tools).toEqual(TOOLS);
+    expect(body.max_tokens).toBe(1000);
+  });
+
+  it('caps max_tokens at the run allowance and drops a thinking budget past it', () => {
+    const original = {
+      ...request('x'),
+      max_tokens: 32000,
+      thinking: { type: 'enabled', budget_tokens: 8000 },
+    };
+    const capped = candidateRequest(original, 'm', 4096);
+    expect(capped.max_tokens).toBe(4096);
+    expect(capped).not.toHaveProperty('thinking');
+    const roomy = candidateRequest(original, 'm', 16000);
+    expect(roomy.max_tokens).toBe(16000);
+    expect(roomy.thinking).toEqual({ type: 'enabled', budget_tokens: 8000 });
+    expect(candidateRequest(request('x'), 'm', 4096).max_tokens).toBe(1000);
+    expect(original.max_tokens).toBe(32000);
   });
 
   it('reads the last user message, tool results included', () => {
@@ -304,8 +331,15 @@ describe('run', () => {
 
   it('judges blind: the same verdict wins or loses by position', async () => {
     const { d, sent } = deps({ verdict: '1' });
-    const { reports, stopped } = await runReplay(turns(2), settings, d);
+    const { reports, stopped } = await runReplay(
+      turns(2),
+      { ...settings, maxTokens: 500 },
+      d,
+    );
     expect(stopped).toBe(false);
+    for (const b of sent.filter((b) => b.model === 'gpt-6.2-sol')) {
+      expect(b.max_tokens).toBe(500);
+    }
     // Turn 1: candidate shown first, wins; turn 2: shown second, loses.
     expect(reports[0].results.map((r) => r.verdict)).toEqual(['win', 'loss']);
     const judgeCalls = sent.filter((b) => b.model === 'gemini-judge');

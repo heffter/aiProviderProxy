@@ -166,6 +166,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- `aipp replay-eval` skips Claude Code's probe requests (`max_tokens` below 256) and caps each candidate's `max_tokens` at `--max-tokens` (Task 71.5).
+  Before, a 1-token probe could be picked as a turn, and the original
+  allowance (up to 32,000) was sent while the spend check assumed
+  `--max-tokens`.
 - Together, Perplexity, Fireworks and Mistral can be named as
   `<provider>/<model>` (Task 75.2). They were missing from the providers a
   slash name may use, and a slash name kept only its first two parts, so a

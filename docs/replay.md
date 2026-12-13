@@ -28,11 +28,16 @@ aipp replay-eval --candidates claude-haiku-5-5,gpt-6.2-sol --judge gemini-3.1-pr
 
 Turns come from `history.jsonl`, so content logging must be on. A turn is
 used when it succeeded, went to Anthropic, and has its request and answer
-recorded. At most one turn is taken per session, picked at random with the
-seed, so no single long session dominates.
+recorded. Requests asking for fewer than 256 output tokens are skipped:
+they are Claude Code's own probes (quota and connectivity checks with
+`max_tokens` 1), not turns of a session. At most one turn is taken per
+session, picked at random with the seed, so no single long session
+dominates.
 
 Each candidate gets the exact request Claude Code sent: system prompt,
-tools and messages, with the candidate's model name. Streaming is off, and
+tools and messages, with the candidate's model name. Its `max_tokens` is
+capped at `--max-tokens`, so the worst-case estimate holds; a thinking
+budget that no longer fits under the cap is dropped. Streaming is off, and
 `metadata` (it names the original session) and Anthropic-only beta fields
 are dropped. The requests go through the running gateway with aipp's own
 provider keys, so translation, routing and data-region rules apply. A real
