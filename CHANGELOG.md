@@ -6,6 +6,11 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- `aipp balance` shows the money left on each provider account (Task 81):
+  live from DeepSeek and OpenRouter, which publish a balance endpoint, and
+  estimated elsewhere from `providers.<id>.prepaid` (amount and date) minus
+  aipp's recorded spend. See `docs/balance.md`.
+
 - Monthly budget window (Task 75.1): `budget.monthlyUsd` caps spend through
   aipp's own keys per UTC calendar month, checked after the hourly and daily
   ceilings, with the same breach actions and alerts. `0`, the default, means

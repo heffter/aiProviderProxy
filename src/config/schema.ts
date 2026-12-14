@@ -141,6 +141,19 @@ export const providerSchema = z
      * in routing; only API spend counts, never subscription use.
      */
     limits: providerLimitsSchema.optional(),
+    /**
+     * Money put on this provider's prepaid account (Task 81): the amount in
+     * USD and the date it was true. `aipp balance` subtracts aipp's recorded
+     * spend since then to estimate what is left, for providers without a
+     * balance API.
+     */
+    prepaid: z
+      .object({
+        amountUsd: z.number().nonnegative(),
+        asOf: z.iso.date().or(z.iso.datetime({ offset: true })),
+      })
+      .strict()
+      .optional(),
   })
   .passthrough();
 

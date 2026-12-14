@@ -775,6 +775,39 @@ export class SqliteLedgerStore implements LedgerStore {
     );
   }
 
+  /**
+   * API spend per provider since a time (Task 81): reconciled actual cost,
+   * and the liability of calls whose cost is unknown (`uncertain`), apart.
+   * Rows older than `budget.retentionDays` are compacted away, so a
+   * window reaching further back undercounts.
+   */
+  spendByProvider(
+    sinceMs: number,
+  ): Record<string, { spentUsd: number; uncertainUsd: number }> {
+    const rows = this.db
+      .prepare(
+        `SELECT provider,
+                SUM(CASE WHEN state = 'reconciled' THEN COALESCE(actual_usd, 0) ELSE 0 END) AS spent,
+                SUM(CASE WHEN state = 'uncertain' THEN liability_usd ELSE 0 END) AS uncertain
+         FROM reservations
+         WHERE created_at >= ? AND state IN ('reconciled', 'uncertain')
+         GROUP BY provider`,
+      )
+      .all(sinceMs) as Array<{
+      provider: string;
+      spent: number | null;
+      uncertain: number | null;
+    }>;
+    const out: Record<string, { spentUsd: number; uncertainUsd: number }> = {};
+    for (const r of rows) {
+      out[r.provider] = {
+        spentUsd: r.spent ?? 0,
+        uncertainUsd: r.uncertain ?? 0,
+      };
+    }
+    return out;
+  }
+
   async listOpen(): Promise<Reservation[]> {
     return guarded(() =>
       (

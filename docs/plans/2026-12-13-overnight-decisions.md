@@ -205,3 +205,24 @@ just the API keys.
   **Result:** left for the owner, with the steps in the morning summary.
   Nothing changed tonight in the gateway's `/backend-api/codex`
   pass-through.
+
+## Corrections, 2026-12-14
+
+- **Together was wrong.** The key works: a serverless model
+  (`deepseek-ai/DeepSeek-V4.1-Flash-1017`) answered 200. The models I tried
+  are dedicated-endpoint-only on Together, which gives "non-serverless
+  model"; it had nothing to do with credits. Serverless models are listed
+  by `GET /v1/models?serverless=true`.
+- **Google tier: the owner says the account is paid.** What Google returned:
+  the key aipp uses (from `secrets.env`) got 429 on gemini-3.1-pro-preview,
+  quota metric `generate_content_free_tier_requests`, on both days. A
+  different, invalid `GOOGLE_API_KEY` is set in the Windows environment;
+  aipp does not use it. The likely explanation is that the `secrets.env` key
+  belongs to a project without billing, while billing is on another project.
+  AI Studio's API keys page shows each key's project and tier. Set B is the
+  owner's to run.
+- **Remote Control.** Claude Code turns Remote Control off whenever
+  `ANTHROPIC_BASE_URL` points at a gateway. At the owner's request it was
+  removed from this project's `.claude/settings.json`, so this project now
+  connects to Claude directly. Remote Control and routing through aipp
+  cannot both be on in the same session.

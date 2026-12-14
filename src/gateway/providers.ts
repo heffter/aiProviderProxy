@@ -77,7 +77,7 @@ export const PROVIDER_KEY_ENV: Readonly<Record<string, string>> = {
  * original env object when nothing is configured.
  * @throws {Error} naming the config path when a reference resolves to nothing.
  */
-function envWithCredentials(
+export function envWithCredentials(
   env: NodeJS.ProcessEnv,
   providers: Record<string, ProviderEntryConfig | undefined>,
   warn: (message: string) => void,

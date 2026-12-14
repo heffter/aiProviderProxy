@@ -127,7 +127,7 @@ Eligibility records decide which provider, account and credential
 combinations may be used at all; see [docs/eligibility.md](docs/eligibility.md).
 
 Budgets and cost alerts price requests from a local snapshot of Tokemetry's
-rate cards; see [docs/budget.md](docs/budget.md).
+rate cards; see [docs/budget.md](docs/budget.md). `aipp balance` shows the money left on each provider account ([docs/balance.md](docs/balance.md)).
 
 In the model-switching routing modes a session keeps its first model, and
 provider-bound conversation state (signed thinking, encrypted reasoning) is

@@ -71,12 +71,18 @@ import { userInfo } from 'node:os';
 import { SqliteLedgerStore } from '../ops/budget/ledger.js';
 import { dailyWindow, hourlyWindow } from '../ops/budget/index.js';
 import { openDb } from '../ops/sqlite.js';
+import {
+  balanceReportLines,
+  collectBalances,
+  type BalanceFetch,
+} from '../ops/balance/balance.js';
 import { estimateLiability } from '../ops/budget/liability.js';
 import type { Reservation, WindowTotals } from '../ops/budget/ledger.js';
 import { PriceSnapshotStore } from '../ops/pricing/store.js';
 import { createGateway } from '../gateway/server.js';
 import {
   buildProviderRegistry,
+  envWithCredentials,
   PROVIDER_KEY_ENV,
   type ProviderEntryConfig,
 } from '../gateway/providers.js';
@@ -297,6 +303,7 @@ function helpText(): string {
     '  cache stats|clear         Show cache stats or clear the cache',
     '  budget status|release     Show spend and open reservations, or release one',
     '  quota status              Budget headroom, liability, subscription windows',
+    '  balance                   Money left on each provider account (live or estimated)',
     '  window-burn               Subscription window use per 1%, by model (Task 72)',
     '  mcp                       Serve the council tool over MCP stdio (Task 74)',
     '  replay-eval               Replay real turns against candidates (dry run unless --approve-usd)',
@@ -970,6 +977,67 @@ async function cmdQuota(
   }
 }
 
+/** Providers that never hold prepaid money: local runtimes. */
+const NO_ACCOUNT_PROVIDERS = new Set(['ollama']);
+
+/**
+ * `aipp balance` (Task 81): money left on each provider account. Live where
+ * the provider has a balance endpoint, otherwise estimated from
+ * `providers.<id>.prepaid`. Reads only; spends nothing.
+ */
+async function cmdBalance(
+  io: CliIO,
+  file: string,
+  fetchFn: BalanceFetch = (url, init) => fetch(url, init),
+): Promise<number> {
+  try {
+    const { config } = loadConfig(file);
+    const providers = config.providers as Record<
+      string,
+      | {
+          enabled?: boolean;
+          prepaid?: { amountUsd: number; asOf: string };
+        }
+      | undefined
+    >;
+    const env = envWithCredentials(process.env, providers, () => undefined);
+    const ids = Object.keys(PROVIDER_KEY_ENV).filter((id) => {
+      const entry = providers[id];
+      if (NO_ACCOUNT_PROVIDERS.has(id) || entry?.enabled === false) {
+        return false;
+      }
+      const keyEnv = PROVIDER_KEY_ENV[id];
+      return Boolean((keyEnv && env[keyEnv]) || entry?.prepaid);
+    });
+    const ledgerFile = dataFile('budget.db');
+    const db = existsSync(ledgerFile) ? openDb(ledgerFile) : undefined;
+    try {
+      const ledger = db ? new SqliteLedgerStore(db) : undefined;
+      const now = new Date();
+      const rows = await collectBalances({
+        providers: ids,
+        keyFor: (id) => {
+          const keyEnv = PROVIDER_KEY_ENV[id];
+          return keyEnv ? env[keyEnv] : undefined;
+        },
+        prepaidFor: (id) => providers[id]?.prepaid,
+        spendSince: (since) => ledger?.spendByProvider(since) ?? {},
+        monthStartMs: new Date(now.getFullYear(), now.getMonth(), 1).getTime(),
+        fetchFn,
+      });
+      for (const line of balanceReportLines(rows)) {
+        io.out(line);
+      }
+      return 0;
+    } finally {
+      db?.close();
+    }
+  } catch (err) {
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  }
+}
+
 const CONNECT_USAGE =
   'usage: aipp connect claude [--project] | aipp connect codex | aipp connect --status\n' +
   '       aipp disconnect claude [--project] | aipp disconnect codex';
@@ -1603,6 +1671,8 @@ export async function runCli(
         : cmdPolicy(args, io);
     case 'quota':
       return cmdQuota(args, io, file);
+    case 'balance':
+      return cmdBalance(io, file);
     case 'savings':
       return cmdSavings(args, io, file);
     case 'window-burn':
