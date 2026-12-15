@@ -7,7 +7,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import tls from 'node:tls';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -390,6 +390,43 @@ describe('Claude Code proxy end to end', () => {
     expect(anthropicSeen[0].headers['x-aipp-project']).toBeUndefined();
     t.destroy();
   });
+
+  // git and curl (libcurl with --proxy-anyauth) first CONNECT without
+  // credentials and retry after the 407. Without `Connection: close` they
+  // retried on the closed socket and git failed: "Proxy CONNECT aborted".
+  const curl = spawnSync('curl', ['--version']).status === 0;
+  it.skipIf(!curl)(
+    'lets libcurl retry with credentials after a 407',
+    async () => {
+      gatewaySeen = [];
+      const gwPort = (gateway.address() as AddressInfo).port;
+      const run = () =>
+        new Promise<{ status: number | null; out: string }>((resolve) => {
+          const child = spawn('curl', [
+            '-s',
+            '-m',
+            '10',
+            '--noproxy',
+            '',
+            '--proxy-anyauth',
+            '-p',
+            '-x',
+            `http://aipp:${TOKEN}@127.0.0.1:${proxyPort}`,
+            '-X',
+            'POST',
+            '-d',
+            '{}',
+            `http://127.0.0.1:${gwPort}/x`,
+          ]);
+          let out = '';
+          child.stdout.on('data', (d: Buffer) => (out += d.toString()));
+          child.on('close', (status) => resolve({ status, out }));
+        });
+      const r = await run();
+      expect(r.status).toBe(0);
+      expect(r.out).toContain('data: 2');
+    },
+  );
 
   it('tunnels other hosts without opening them', async () => {
     const port = (echo.address() as AddressInfo).port;

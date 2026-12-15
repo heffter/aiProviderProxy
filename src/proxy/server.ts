@@ -242,9 +242,13 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
     const target = req.url ?? '';
     if (!timingSafeEqualStr(auth, expected)) {
       log(`CONNECT ${target} refused 407`);
+      // `Connection: close` matters: libcurl (git, curl) first probes
+      // without credentials, and without this header it retries the
+      // CONNECT on the socket we are closing ("Proxy CONNECT aborted").
       client.end(
         'HTTP/1.1 407 Proxy Authentication Required\r\n' +
           'Proxy-Authenticate: Basic realm="aipp"\r\n' +
+          'Connection: close\r\nProxy-Connection: close\r\n' +
           'Content-Length: 0\r\n\r\n',
       );
       return;

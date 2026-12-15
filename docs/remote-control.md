@@ -83,6 +83,12 @@ Claude Code ──CONNECT any other host──────────▶ tunnel
 - Requests relayed to Anthropic lose the proxy credential and any `x-aipp-*`
   header; nothing else is changed. WebSocket and other upgrades are spliced
   through byte for byte.
+- Claude Code passes its settings `env` to every process it starts, so
+  `git`, `npm`, `curl` and other tools run from a Claude Code session also go
+  through the proxy. Their hosts are tunnelled unread; only
+  `api.anthropic.com` is opened. Tools that probe a proxy without
+  credentials first (libcurl, so git) get a 407 that closes the connection,
+  and retry with the token on a new one.
 - The proxy keeps no request log of its own; the gateway records model
   requests as it always does. Its diagnostic hook, used by the tests, carries
   method, path, status and host only, never headers or bodies.
@@ -134,4 +140,5 @@ the base-URL mode.
 | A certificate verification error for `api.anthropic.com`                             | `NODE_EXTRA_CA_CERTS` is missing or points at an old `ca.pem`: run `aipp connect claude` again. The variable is read only when Claude Code starts.                                                                                                   |
 | Model requests fail with `api_error` "aipp proxy: the aipp gateway is not answering" | The proxy is up but the gateway is not answering on `server.port`.                                                                                                                                                                                   |
 | `/remote-control` is still missing                                                   | Something else disables it: `ANTHROPIC_BASE_URL` in any settings file (`aipp connect --status` shows it), `ANTHROPIC_API_KEY`, `apiKeyHelper`, or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`. Also check you are signed in with a claude.ai account. |
+| `git push` in a Claude Code session fails with `Proxy CONNECT aborted`               | An aipp older than this fix closed the connection after its 407 without saying so; update and restart the gateway.                                                                                                                                   |
 | A corporate proxy is already in `HTTPS_PROXY`                                        | aipp's proxy does not chain to another proxy. `connect` keeps your value as the one `disconnect` restores; use `--base-url` on such a network.                                                                                                       |
