@@ -160,7 +160,7 @@ How an unauthorized request is refused differs by route:
 | POST   | `/v1/estimate`              | Cost estimate for a Chat-shaped body (JSON with a string `model`). Priced from the Tokemetry snapshot when it has the model, otherwise unpriced. Limited to 60 requests per minute per client (429 `rate_limited` beyond). 400 for an unknown model.                                                          | Token             |
 | POST   | `/api/council`              | Runs the council on one question. 403 when `council.enabled` is false. Spends API money, so it is gated like inference. See [council.md](council.md).                                                                                                                                                         | Token             |
 | GET    | `/`, `/dashboard`           | The local dashboard (HTML).                                                                                                                                                                                                                                                                                   | Token (403)       |
-| GET    | `/api/summary`              | Summary of the history log.                                                                                                                                                                                                                                                                                   | Token (403)       |
+| GET    | `/api/summary`              | Summary of every entry in the history log. The first request after startup scans the log once; later requests read only what was appended.                                                                                                                                                                                                                                                                                   | Token (403)       |
 | GET    | `/api/runs`                 | List of recorded runs. Request and response content is included only when `contentLog.enabled` is true.                                                                                                                                                                                                       | Token (403)       |
 | GET    | `/api/runs/:id`             | One run by id, or 404 `run not found`. Content is included only when `contentLog.enabled` is true.                                                                                                                                                                                                            | Token (403)       |
 | GET    | `/api/exporter`             | Tokemetry exporter health: `pending`, `exported`, `dead`, `healthy`. Without an outbox: zeros and `healthy: true`.                                                                                                                                                                                            | Token (403)       |
@@ -175,6 +175,11 @@ Any other `GET /api/...` path answers 404 (`no dashboard route`) after the
 token check. Any other path or method answers 404 `not_found_error` and is not
 token-checked. POST bodies are limited in size and JSON depth before they are
 parsed; an oversized body is rejected.
+
+A request whose handler fails answers 500 with an `api_error` body, and the
+gateway writes `[gateway] <METHOD> <path> failed: <reason>` (query string left
+out) to its error log. A failure after the response has started closes the
+connection instead, so a client never waits for a response that will not come.
 
 ## Troubleshooting: upstream connections that hang for 10 seconds
 

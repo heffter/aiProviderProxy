@@ -53,8 +53,11 @@ subscription`.
   `update-subtask` for notes.
 - `??` treats `null` as missing: a recorded "no previous value" must be
   checked with `in` or an explicit test (the connect restore bug).
-- `/api/*` on the live gateway hangs (Task 84): do not rely on the dashboard
-  JSON until it is fixed; read `history.jsonl` or the CLI instead.
+- `/api/*` on the live gateway hung (Task 84, fixed): `/api/summary` and
+  `/api/runs` read the 1.2 GB `history.jsonl` whole, which throws
+  ERR_STRING_TOO_LONG, and the error path left the connection open. The
+  readers are now chunked and the error path answers 500. A running gateway
+  needs a restart to pick the fix up.
 - A session keeps the environment it was started with; settings changes
   apply to new sessions only.
 

@@ -151,7 +151,7 @@ import {
   dashboardHtml,
   listRuns,
   getRun,
-  summarize,
+  HistorySummarizer,
 } from '../ops/dashboard/index.js';
 import { dataFile, DATA_FILES } from '../ops/trackers/paths.js';
 import { tapExchange } from '../fixtures/gateway-tap.js';
@@ -935,6 +935,12 @@ export class Gateway {
   private cachedPolicyVersion?: string;
   /** The gateway access token, resolved once from inline or a credentialRef. */
   private readonly accessToken: string | undefined;
+  /**
+   * The dashboard summary, folded forward over the append-only history log
+   * so a poll reads only what was appended since the last one (Task 84).
+   * Created on first use: the data directory is only needed by the dashboard.
+   */
+  private historySummarizer?: HistorySummarizer;
   private server?: Server;
 
   constructor(deps: GatewayDeps) {
@@ -2034,12 +2040,13 @@ export class Gateway {
   /**
    * The local dashboard's read-only JSON API (behind the management-auth rule).
    * Request/response content is exposed only when content logging is on. Never
-   * performs network I/O.
+   * performs network I/O. History reads are chunked and asynchronous (Task 84):
+   * the log can be gigabytes, so it is never loaded whole.
    */
-  private handleDashboardApi(
+  private async handleDashboardApi(
     request: GatewayRequest,
     path: string,
-  ): GatewayResponse {
+  ): Promise<GatewayResponse> {
     if (
       !gatewayAuthorized(request.headers, this.deps.config, this.accessToken)
     ) {
@@ -2049,14 +2056,15 @@ export class Gateway {
     const contentOn = this.deps.config.contentLog.enabled;
 
     if (path === '/api/summary') {
-      return json(200, summarize(historyPath));
+      this.historySummarizer ??= new HistorySummarizer(historyPath);
+      return json(200, await this.historySummarizer.read());
     }
     if (path === '/api/runs') {
-      return json(200, listRuns(historyPath, contentOn));
+      return json(200, await listRuns(historyPath, contentOn));
     }
     if (path.startsWith('/api/runs/')) {
       const id = decodeURIComponent(path.slice('/api/runs/'.length));
-      const run = getRun(historyPath, id, contentOn);
+      const run = await getRun(historyPath, id, contentOn);
       return run ? json(200, run) : json(404, { error: 'run not found' });
     }
     if (path === '/api/exporter') {
@@ -4983,11 +4991,16 @@ export class Gateway {
             ),
           );
         })
-        .catch(() => {
-          // The body stream failed or the response could not be written; close
-          // the socket instead of leaving the connection hanging.
-          req.destroy();
-        });
+        .catch((cause: unknown) =>
+          // The body stream failed, a handler threw, or the response could
+          // not be written: answer or close, never leave the client waiting.
+          // The query string is left out: it can carry a key (?key=...).
+          failResponse(
+            res,
+            `${req.method ?? 'GET'} ${(req.url ?? '/').split('?')[0]}`,
+            cause,
+          ),
+        );
     });
     await new Promise<void>((resolve) =>
       this.server!.listen(port, host, resolve),
@@ -5125,6 +5138,54 @@ export async function writeResponse(
   }
   if (!res.writableEnded) {
     res.end();
+  }
+}
+
+/**
+ * Finish a request whose handler threw or whose body could not be read (Task
+ * 84). Before any byte of the response went out, the client gets a complete
+ * 500; after that, the socket is destroyed so the client sees the response cut
+ * short.
+ *
+ * `req.destroy()` is not enough: once a request body has been read to the end,
+ * node:http no longer treats the request as aborted and leaves the socket
+ * open, so the client waits for a response that never comes.
+ *
+ * @param res The node response.
+ * @param context What failed, e.g. `GET /api/summary`, for the log line.
+ * @param cause The thrown value.
+ * @param warn Where the log line goes; stderr (the gateway's error log) by
+ *   default.
+ */
+export function failResponse(
+  res: ServerResponse,
+  context: string,
+  cause: unknown,
+  warn: (message: string) => void = (m) =>
+    process.stderr.write(`[gateway] ${m}\n`),
+): void {
+  warn(
+    `${context} failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+  );
+  if (res.writableEnded) {
+    return;
+  }
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
+  try {
+    res.writeHead(500, { 'content-type': 'application/json' });
+    res.end(
+      JSON.stringify(
+        anthropicError(
+          'api_error',
+          'internal gateway error; see the gateway log',
+        ),
+      ),
+    );
+  } catch {
+    res.destroy();
   }
 }
 

@@ -1386,7 +1386,11 @@ function positiveInt(value: string | undefined): number | undefined {
  * and at the requested model and report the naive routing saving, overall
  * and per session. Reads local files only; no egress.
  */
-function cmdSavings(args: string[], io: CliIO, file: string): number {
+async function cmdSavings(
+  args: string[],
+  io: CliIO,
+  file: string,
+): Promise<number> {
   let days = 30;
   let top = 10;
   let json = false;
@@ -1411,25 +1415,25 @@ function cmdSavings(args: string[], io: CliIO, file: string): number {
     });
     pricing.load();
     const snapshot = pricing.current();
-    const report = buildSavingsReport(
-      readHistory(dataFile(DATA_FILES.history), Number.POSITIVE_INFINITY),
-      snapshot,
-      {
-        since: new Date(Date.now() - days * 86_400_000),
-        resolveRequested: (model) =>
-          resolveModel(model, { overrides: config.models.overrides }) ??
-          undefined,
-      },
+    // Read once, without request content: the reports need metadata only and
+    // the log can be gigabytes when content logging is on (Task 84).
+    const history = await readHistory(
+      dataFile(DATA_FILES.history),
+      Number.POSITIVE_INFINITY,
+      { dropContent: true },
     );
+    const report = buildSavingsReport(history, snapshot, {
+      since: new Date(Date.now() - days * 86_400_000),
+      resolveRequested: (model) =>
+        resolveModel(model, { overrides: config.models.overrides }) ??
+        undefined,
+    });
     // Task 68.3: dynamic routing's shadow decisions, when any were logged.
     const shadowFile = dataFile(SHADOW_FILE);
     const shadow = existsSync(shadowFile)
-      ? buildShadowReport(
-          readShadowDecisions(shadowFile),
-          readHistory(dataFile(DATA_FILES.history), Number.POSITIVE_INFINITY),
-          snapshot,
-          { since: new Date(Date.now() - days * 86_400_000) },
-        )
+      ? buildShadowReport(readShadowDecisions(shadowFile), history, snapshot, {
+          since: new Date(Date.now() - days * 86_400_000),
+        })
       : undefined;
     if (json) {
       io.out(

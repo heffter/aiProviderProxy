@@ -35,6 +35,13 @@ upstream exchange to store).
 - **Retention:** entries are pruned to `contentLog.retentionDays` (default 7)
   and capped at `contentLog.maxEntries` (default 10000). Pruning runs on gateway
   startup.
+- **Size:** each entry holds the whole request, and an agent such as Claude
+  Code resends the conversation so far on every turn, so entries from long
+  sessions are large: about 150 KB each on average, 1.2 GB for 8,000 entries,
+  was measured on 2026-12-15. Retention limits age and count, not bytes. The
+  dashboard and `aipp savings` read the log in chunks, so its size slows them
+  down (a first dashboard summary of that log took about 14 seconds) but does
+  not break them.
 
 ## Turning it on or off
 
