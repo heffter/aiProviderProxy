@@ -1373,23 +1373,13 @@
         "complexity": {
           "default": {},
           "type": "object",
-          "properties": {
-            "enabled": {
-              "default": false,
-              "type": "boolean"
-            }
-          },
+          "properties": {},
           "additionalProperties": {}
         },
         "cascade": {
           "default": {},
           "type": "object",
-          "properties": {
-            "enabled": {
-              "default": false,
-              "type": "boolean"
-            }
-          },
+          "properties": {},
           "additionalProperties": {}
         },
         "crossProviderCascade": {

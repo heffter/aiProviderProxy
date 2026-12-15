@@ -32,7 +32,6 @@ const glmOk = JSON.stringify({
 function cascadeConfig(): Config {
   const config = defaultConfig();
   config.routing.mode = 'cascade';
-  (config.routing.cascade as Record<string, unknown>).enabled = true;
   (config.routing.cascade as Record<string, unknown>).models = [
     'claude-sonnet-4-5',
     'glm-5.2',

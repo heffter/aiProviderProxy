@@ -71,6 +71,26 @@ function formatIssues(error: import('zod').ZodError): string {
     .join('\n');
 }
 
+/**
+ * Flag `routing.complexity.enabled` / `routing.cascade.enabled` (Task 83).
+ * Nothing ever read them: `routing.mode` alone selects complexity or cascade
+ * routing, so a file saying `"mode": "complexity"` next to
+ * `"complexity": {"enabled": false}` routes by complexity while reading as
+ * off. They still load (old files and migrated RelayPlane configs carry
+ * them), but every load says they do nothing and which mode is in effect.
+ */
+function warnIgnoredRoutingFlags(config: Config, warnings: string[]): void {
+  for (const key of ['complexity', 'cascade'] as const) {
+    const section = config.routing[key] as Record<string, unknown>;
+    if ('enabled' in section) {
+      warnings.push(
+        `routing.${key}.enabled has no effect and can be removed; ` +
+          `routing.mode selects the routing mode (now "${config.routing.mode}").`,
+      );
+    }
+  }
+}
+
 function applyEnvOverrides(config: Config, warnings: string[]): void {
   const envPort = process.env.AIPP_PORT;
   if (envPort !== undefined) {
@@ -139,6 +159,7 @@ export function loadConfig(path: string = configPath()): LoadResult {
   const config = parsed.data;
 
   applyEnvOverrides(config, warnings);
+  warnIgnoredRoutingFlags(config, warnings);
 
   if (typeof config.server.accessToken === 'string') {
     warnings.push(

@@ -190,7 +190,7 @@ describe('providers.<id>.enabled (24.3)', () => {
       routing: {
         ...config.routing,
         mode: 'cascade',
-        cascade: { enabled: true, models: ['claude-sonnet-4-5', 'gpt-4o'] },
+        cascade: { models: ['claude-sonnet-4-5', 'gpt-4o'] },
       } as RoutePlannerContext['routing'],
       overrides: config.models.overrides,
       registry: buildModelRegistry(),

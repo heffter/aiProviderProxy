@@ -200,7 +200,6 @@ describe('declared transformations', () => {
   it('a fallback hop declares the model change with its trigger', async () => {
     const config = allowChinaHosted(defaultConfig());
     config.routing.mode = 'cascade';
-    (config.routing.cascade as Record<string, unknown>).enabled = true;
     (config.routing.cascade as Record<string, unknown>).models = [
       'claude-haiku-4-5',
       'glm-5.2',

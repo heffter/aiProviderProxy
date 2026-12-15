@@ -111,7 +111,6 @@ const glmOk = JSON.stringify({
 function cascadeConfig(models: string[]): Config {
   const config = allowChinaHosted(defaultConfig());
   config.routing.mode = 'cascade';
-  (config.routing.cascade as Record<string, unknown>).enabled = true;
   (config.routing.cascade as Record<string, unknown>).models = models;
   return config;
 }

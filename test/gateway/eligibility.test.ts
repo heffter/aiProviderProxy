@@ -54,7 +54,6 @@ function disallow(
 function cascadeConfig(records: EligibilityRecord[]): Config {
   const config = allowChinaHosted(defaultConfig());
   config.routing.mode = 'cascade';
-  (config.routing.cascade as Record<string, unknown>).enabled = true;
   (config.routing.cascade as Record<string, unknown>).models = [
     'claude-sonnet-4-5',
     'glm-5.2',

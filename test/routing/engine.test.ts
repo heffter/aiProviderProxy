@@ -115,10 +115,7 @@ describe('planRoute mode behaviour', () => {
   });
 
   it('complexity mode keeps the requested model when the tier is unmapped', () => {
-    const d = planRoute(
-      req(),
-      ctx({ mode: 'complexity', complexity: { enabled: true } }),
-    );
+    const d = planRoute(req(), ctx({ mode: 'complexity', complexity: {} }));
     expect(d!.primary.model).toBe('claude-sonnet-4-5');
     expect(d!.reason).toMatch(
       /^complexity:(simple|moderate|complex):unmapped$/,
@@ -130,7 +127,7 @@ describe('planRoute mode behaviour', () => {
       req({ messages: [{ role: 'user', text: 'hello' }] }),
       ctx({
         mode: 'auto',
-        complexity: { enabled: true, simple: 'glm-5-turbo' },
+        complexity: { simple: 'glm-5-turbo' },
       }),
     );
     expect(d!.complexity).toBe('simple');
@@ -158,10 +155,7 @@ describe('planRoute mode behaviour', () => {
   });
 
   it('cascade mode falls back to the requested model when unconfigured', () => {
-    const d = planRoute(
-      req(),
-      ctx({ mode: 'cascade', cascade: { enabled: true } }),
-    );
+    const d = planRoute(req(), ctx({ mode: 'cascade', cascade: {} }));
     expect(d!.primary.model).toBe('claude-sonnet-4-5');
     expect(d!.fallbacks).toEqual([]);
     expect(d!.reason).toBe('cascade:unconfigured');
@@ -190,7 +184,7 @@ describe('capability-preserving candidate filter', () => {
       req({ requiredCapabilities: ['reasoning'] }),
       ctx({
         mode: 'cascade',
-        cascade: { enabled: true, models: ['glm-5.2', 'claude-opus-4-5'] },
+        cascade: { models: ['glm-5.2', 'claude-opus-4-5'] },
       }),
     );
     // The Claude model is not in the built-in registry -> kept despite the

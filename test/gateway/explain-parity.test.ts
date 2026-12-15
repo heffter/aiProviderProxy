@@ -17,7 +17,6 @@ const env = {
 function complexity(): Config {
   const config = defaultConfig();
   config.routing.mode = 'complexity';
-  (config.routing.complexity as Record<string, unknown>).enabled = true;
   (config.routing.complexity as Record<string, unknown>).complex = 'glm-5.2';
   (config.routing.complexity as Record<string, unknown>).simple = 'glm-5.2';
   return config;

@@ -89,7 +89,6 @@ const glmOk = JSON.stringify({
 function cascadeConfig(models: string[]): Config {
   const config = allowChinaHosted(defaultConfig());
   config.routing.mode = 'cascade';
-  (config.routing.cascade as Record<string, unknown>).enabled = true;
   (config.routing.cascade as Record<string, unknown>).models = models;
   return config;
 }
@@ -117,7 +116,7 @@ describe('FR-ROUTE requirement coverage', () => {
       },
       plannerCtx({
         mode: 'cascade',
-        cascade: { enabled: true, models: ['glm-5.2', 'glm-5-turbo'] },
+        cascade: { models: ['glm-5.2', 'glm-5-turbo'] },
       }),
     );
     // glm-5-turbo (reasoning unsupported) is filtered out of the fallback set.

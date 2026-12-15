@@ -150,7 +150,6 @@ function cascade(
 ): Config {
   const config = allowChinaHosted(defaultConfig());
   config.routing.mode = 'cascade';
-  (config.routing.cascade as Record<string, unknown>).enabled = true;
   (config.routing.cascade as Record<string, unknown>).models = models;
   if (onBoundState) {
     config.routing.continuation.onBoundState = onBoundState;
@@ -161,7 +160,6 @@ function cascade(
 function complexity(): Config {
   const config = allowChinaHosted(defaultConfig());
   config.routing.mode = 'complexity';
-  (config.routing.complexity as Record<string, unknown>).enabled = true;
   (config.routing.complexity as Record<string, unknown>).complex = 'glm-5.2';
   (config.routing.complexity as Record<string, unknown>).simple =
     'claude-sonnet-4-5';

@@ -86,6 +86,64 @@ describe('Z.ai Coding Plan gate (AIPP-9, 9.5)', () => {
   });
 });
 
+describe('ignored routing flags (Task 83)', () => {
+  it('warns that routing.complexity.enabled and routing.cascade.enabled do nothing, naming the mode', () => {
+    writeFileSync(
+      path,
+      JSON.stringify({
+        routing: {
+          mode: 'complexity',
+          complexity: { enabled: false, complex: 'glm-5.2' },
+          cascade: { enabled: true, models: ['glm-5.2'] },
+        },
+      }),
+      'utf8',
+    );
+    const { config, warnings } = loadConfig(path);
+    expect(warnings).toContain(
+      'routing.complexity.enabled has no effect and can be removed; ' +
+        'routing.mode selects the routing mode (now "complexity").',
+    );
+    expect(warnings).toContain(
+      'routing.cascade.enabled has no effect and can be removed; ' +
+        'routing.mode selects the routing mode (now "complexity").',
+    );
+    // The file still loads, and the settings that do work are kept.
+    expect(config.routing.mode).toBe('complexity');
+    expect((config.routing.complexity as { complex?: string }).complex).toBe(
+      'glm-5.2',
+    );
+    expect((config.routing.cascade as { models?: string[] }).models).toEqual([
+      'glm-5.2',
+    ]);
+  });
+
+  it('names the mode an environment override put in effect', () => {
+    process.env.AIPP_ROUTING_MODE = 'cascade';
+    writeFileSync(
+      path,
+      JSON.stringify({ routing: { cascade: { enabled: true } } }),
+      'utf8',
+    );
+    const { warnings } = loadConfig(path);
+    expect(warnings).toEqual([
+      'routing.cascade.enabled has no effect and can be removed; ' +
+        'routing.mode selects the routing mode (now "cascade").',
+    ]);
+  });
+
+  it('stays quiet without the flags, including after a save of the defaults', () => {
+    writeFileSync(
+      path,
+      JSON.stringify({ routing: { mode: 'complexity', complexity: {} } }),
+      'utf8',
+    );
+    expect(loadConfig(path).warnings).toEqual([]);
+    saveConfig(defaultConfig(), path);
+    expect(loadConfig(path).warnings).toEqual([]);
+  });
+});
+
 describe('loadConfig', () => {
   it('returns defaults with no warnings when no file exists', () => {
     const { config, warnings } = loadConfig(path);

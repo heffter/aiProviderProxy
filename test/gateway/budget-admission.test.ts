@@ -338,7 +338,6 @@ describe('fallback hops are admitted separately', () => {
   it('a complete upstream error releases its liability, the winner settles', async () => {
     const config = allowChinaHosted(defaultConfig());
     config.routing.mode = 'cascade';
-    (config.routing.cascade as Record<string, unknown>).enabled = true;
     (config.routing.cascade as Record<string, unknown>).models = [
       'claude-haiku-4-5',
       'glm-5.2',

@@ -94,7 +94,6 @@ describe('complexity mode re-selects the primary', () => {
   function complexityConfig(): Config {
     const config = allowChinaHosted(defaultConfig());
     config.routing.mode = 'complexity';
-    (config.routing.complexity as Record<string, unknown>).enabled = true;
     (config.routing.complexity as Record<string, unknown>).complex = 'glm-5.2';
     (config.routing.complexity as Record<string, unknown>).simple =
       'claude-sonnet-4-5';

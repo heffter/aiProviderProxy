@@ -236,14 +236,19 @@ export const modelsSchema = z
 export const routingSchema = z
   .object({
     mode: z.enum(ROUTING_MODES).default('standard'),
-    complexity: z
-      .object({ enabled: z.boolean().default(false) })
-      .passthrough()
-      .prefault({}),
-    cascade: z
-      .object({ enabled: z.boolean().default(false) })
-      .passthrough()
-      .prefault({}),
+    /**
+     * Model per prompt tier for `complexity` and `auto` modes:
+     * `{simple, moderate, complex}`, each a model id or alias. `routing.mode`
+     * is the only switch; the former `enabled` flag was never read and now
+     * draws a load warning (Task 83).
+     */
+    complexity: z.object({}).passthrough().prefault({}),
+    /**
+     * `cascade` mode's escalation chain: `{models: [...]}`, the first model
+     * primary and the rest fallbacks in order. Switched by `routing.mode`
+     * alone, like `complexity` (Task 83).
+     */
+    cascade: z.object({}).passthrough().prefault({}),
     crossProviderCascade: z
       .object({
         enabled: z.boolean().default(false),

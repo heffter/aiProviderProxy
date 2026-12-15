@@ -138,8 +138,8 @@ How a request picks its provider and model, and what happens when a hop fails.
 | Field                                          | Default                           | Meaning                                                                                                                                                                                                         |
 | ---------------------------------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `routing.mode`                                 | `"standard"`                      | One of `standard`, `cascade`, `auto`, `passthrough`, `complexity`.                                                                                                                                              |
-| `routing.complexity.enabled`                   | `false`                           | Accepted by the schema, with no further description in the schema.                                                                                                                                              |
-| `routing.cascade.enabled`                      | `false`                           | Accepted by the schema, with no further description in the schema.                                                                                                                                              |
+| `routing.complexity.simple` / `.moderate` / `.complex` | unset | In `complexity` and `auto` modes, the model (id or alias) for prompts classified into that tier. An unset tier keeps the requested model. |
+| `routing.cascade.models`                       | unset                             | In `cascade` mode, the escalation chain: the first model is tried first, the rest are fallbacks in order. Unset keeps the requested model. |
 | `routing.crossProviderCascade.enabled`         | `false`                           | Enable the cross-provider cascade.                                                                                                                                                                              |
 | `routing.crossProviderCascade.triggerStatuses` | `[429, 529, 503]`                 | Upstream HTTP statuses that trigger a move to the next provider.                                                                                                                                                |
 | `routing.crossProviderCascade.providers`       | `[]`                              | Ordered provider ids to try; the primary first, the rest are fallbacks.                                                                                                                                         |
@@ -165,6 +165,11 @@ How a request picks its provider and model, and what happens when a hop fails.
 | `routing.dataRegion.projects`                  | `{}`                              | Map from a project name to its allowed regions (list of strings).                                                                                                                                               |
 | `routing.dataRegion.providers`                 | `{}`                              | Map from a provider id to its region (string).                                                                                                                                                                  |
 | `routing.dataRegion.models`                    | `[]`                              | Per-model region overrides; each entry is `{ provider, modelPrefix, region }`.                                                                                                                                  |
+
+`routing.mode` is the only switch for complexity and cascade routing.
+`routing.complexity.enabled` and `routing.cascade.enabled`, which earlier
+versions wrote, were never read. A file that still has them loads with a
+warning that they can be removed (Task 83).
 
 A hop is sent only when its provider's region is allowed for the request's
 project (`x-aipp-project`, written by `aipp connect --project`).
