@@ -93,6 +93,89 @@ It plans the route with the request path's own code (Task 58):
   `routing.downgrade`, and a reached ceiling when `budget.onBreach` is
   `downgrade`.
 
+## `aipp policy replay`
+
+```bash
+aipp policy replay [--policy <file>] [--log <file>]
+```
+
+Simulates a routing policy over the routing-log v2 records and reports which
+routed models it would have changed. It reads only local files, makes no
+network calls and writes nothing. `--policy` defaults to the policy file in
+the home directory (`<home>/policy.yaml`) and `--log` to the routing log in
+the data directory. It exits 1 when there is no valid policy file (missing,
+unparseable or wrong version) or no routing log.
+
+## `aipp service template`
+
+```bash
+aipp service template [--platform systemd|launchd|windows]
+```
+
+Prints a service definition for a manual run-at-boot install, with the paths
+of the current Node binary and CLI filled in. Without `--platform`, or with a
+value that is not one of the three, the platform is detected. The install
+hint is printed to stderr. `aipp service install` and `uninstall` do the
+install for you; see [connect.md](connect.md).
+
+## `aipp tokemetry status|dlq`
+
+```bash
+aipp tokemetry status
+aipp tokemetry dlq
+```
+
+`status` prints the Tokemetry exporter's health. `dlq` prints the number of
+dead-lettered events and, for the first 50, each event id and its last error.
+Both read the local outbox (`<home>/tokemetry-outbox.db`) and send nothing.
+See [integrations/tokemetry.md](integrations/tokemetry.md).
+
+## HTTP routes
+
+Every route the gateway serves. The gateway listens on `server.host` and
+`server.port` (default `127.0.0.1:4100`).
+
+Authorization depends on where the gateway is bound. On a loopback host every
+caller is local and no token is needed. On any other host the gateway access
+token is required on every route below except `/health` and `/healthz`. A
+client presents the token in the `x-aipp-token` header, as
+`Authorization: Bearer <token>`, or in `x-api-key`. The gateway removes its
+own token before anything is forwarded upstream.
+
+How an unauthorized request is refused differs by route:
+
+- Inference routes (`POST /v1/*`, `GET /v1/models`, `POST /api/council`):
+  401 `authentication_error`, in the error shape of the surface.
+- The Codex pass-through: 401.
+- The dashboard, `/api/*` and the mesh and memory routes: 403.
+
+| Method | Path                        | Returns                                                                                                                                                                                                                                                                                                       | Auth off loopback |
+| ------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| GET    | `/health`, `/healthz`       | `{"status":"ok","service":"aiproviderproxy"}`. `/healthz` is an alias.                                                                                                                                                                                                                                        | None              |
+| POST   | `/v1/messages`              | Anthropic Messages request.                                                                                                                                                                                                                                                                                   | Token             |
+| POST   | `/v1/messages/count_tokens` | Token count for an Anthropic Messages body; the body must be JSON with a string `model`.                                                                                                                                                                                                                      | Token             |
+| POST   | `/v1/responses`             | OpenAI Responses request.                                                                                                                                                                                                                                                                                     | Token             |
+| POST   | `/v1/chat/completions`      | OpenAI Chat Completions request.                                                                                                                                                                                                                                                                              | Token             |
+| GET    | `/v1/models`                | The model list.                                                                                                                                                                                                                                                                                               | Token             |
+| POST   | `/v1/estimate`              | Cost estimate for a Chat-shaped body (JSON with a string `model`). Priced from the Tokemetry snapshot when it has the model, otherwise unpriced. Limited to 60 requests per minute per client (429 `rate_limited` beyond). 400 for an unknown model.                                                          | Token             |
+| POST   | `/api/council`              | Runs the council on one question. 403 when `council.enabled` is false. Spends API money, so it is gated like inference. See [council.md](council.md).                                                                                                                                                         | Token             |
+| GET    | `/`, `/dashboard`           | The local dashboard (HTML).                                                                                                                                                                                                                                                                                   | Token (403)       |
+| GET    | `/api/summary`              | Summary of the history log.                                                                                                                                                                                                                                                                                   | Token (403)       |
+| GET    | `/api/runs`                 | List of recorded runs. Request and response content is included only when `contentLog.enabled` is true.                                                                                                                                                                                                       | Token (403)       |
+| GET    | `/api/runs/:id`             | One run by id, or 404 `run not found`. Content is included only when `contentLog.enabled` is true.                                                                                                                                                                                                            | Token (403)       |
+| GET    | `/api/exporter`             | Tokemetry exporter health: `pending`, `exported`, `dead`, `healthy`. Without an outbox: zeros and `healthy: true`.                                                                                                                                                                                            | Token (403)       |
+| GET    | `/api/subscription-windows` | `enabled`, `thresholds` and the latest window snapshots. See [subscription-windows.md](subscription-windows.md).                                                                                                                                                                                              | Token (403)       |
+| GET    | `/api/budget`               | Budget status, or `{"enabled":false}` when budgets are not wired. See [budget.md](budget.md).                                                                                                                                                                                                                 | Token (403)       |
+| GET    | `/v1/mesh/stats`            | Mesh store statistics. 404 `mesh is disabled` unless `mesh.enabled` is true.                                                                                                                                                                                                                                  | Token (403)       |
+| GET    | `/v1/memory/semantic`       | `{"atoms": [...]}` from the semantic memory. Same 404 rule as mesh stats.                                                                                                                                                                                                                                     | Token (403)       |
+| GET    | `/v1/memory/episodic`       | `{"events": [...]}` from the episodic memory; optional `?session=<id>` filter. Same 404 rule as mesh stats.                                                                                                                                                                                                   | Token (403)       |
+| any    | `/backend-api/codex/*`      | The ChatGPT-login Codex pass-through: the request is forwarded unchanged to `chatgpt.com/backend-api/codex`, and the answer is streamed back. 403 when `providers.openai.subscriptionPassthrough` is false; 400 if the path leaves `/backend-api/codex/`. See [integrations/codex.md](integrations/codex.md). | Token (401)       |
+
+Any other `GET /api/...` path answers 404 (`no dashboard route`) after the
+token check. Any other path or method answers 404 `not_found_error` and is not
+token-checked. POST bodies are limited in size and JSON depth before they are
+parsed; an oversized body is rejected.
+
 ## Troubleshooting: upstream connections that hang for 10 seconds
 
 Some requests fail as `provider_connection_error` after about 10 seconds,

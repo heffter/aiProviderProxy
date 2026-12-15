@@ -69,6 +69,8 @@ aipp alerts recent|counts      Recent alerts or counts by type
 aipp cache stats|clear         Response-cache stats / clear
 aipp budget status|release     Spend, open reservations; release an uncertain one
 aipp quota status              Budget headroom, liability, subscription windows
+aipp balance                   Money left on each provider account (live or estimated)
+aipp window-burn               Subscription window use per 1%, by model
 aipp doctor                    Check exposure, durability, credentials, guarantees
 aipp mesh status|on|off        Toggle the local mesh learning store
 aipp savings [--days n]        Naive routing savings, overall and per session
@@ -80,10 +82,12 @@ aipp replay-eval               Replay real turns against candidate models
 aipp service install|uninstall Start the gateway at logon (no elevation)
 aipp service template          Print a run-at-boot service definition
 aipp migrate-from-relayplane   Import an existing ~/.relayplane install
+aipp version                   Print the version
+aipp help                      Show the command list
 ```
 
-See [docs/operator.md](docs/operator.md) for `doctor`, `quota` and
-`policy explain`.
+See [docs/operator.md](docs/operator.md) for `doctor`, `quota`, `policy explain`,
+`policy replay`, `service template`, `tokemetry dlq` and the HTTP routes.
 
 ## Configuration
 
@@ -118,7 +122,8 @@ sections:
 }
 ```
 
-`aipp config show` prints the resolved config with secrets redacted.
+`aipp config show` prints the resolved config with secrets redacted. The full
+reference for every field is [docs/configuration.md](docs/configuration.md).
 
 On native routes aipp forwards the client's request bytes unchanged unless it
 has to rewrite something, and says so in `x-aipp-transform`; see
@@ -174,7 +179,7 @@ warning.
   requires `server.accessToken` (preferably a credential reference such as
   `{"type":"env","name":"AIPP_ACCESS_TOKEN"}`), and every inference, model-list,
   management, dashboard and memory endpoint then requires that token (compared
-  in constant time; only `/health` stays open). Clients send it in the `x-aipp-token` header or as their API key; the
+  in constant time; only `/health` and `/healthz` stay open). Clients send it in the `x-aipp-token` header or as their API key; the
   gateway strips it before anything is forwarded upstream.
 - **SSRF-safe.** Provider base URLs, the Tokemetry endpoint and the alert
   webhook must be https public hosts; private, loopback, or metadata addresses
@@ -219,12 +224,24 @@ definition for a manual install.
   [Codex](docs/integrations/codex.md), [OpenAI](docs/integrations/openai.md), [Z.ai / GLM](docs/integrations/zai.md),
   [Amazon Bedrock / Ergo](docs/integrations/bedrock.md),
   [Tokemetry](docs/integrations/tokemetry.md)
+- [Configuration reference](docs/configuration.md),
+  [operator commands and HTTP routes](docs/operator.md),
+  [release acceptance](docs/release-acceptance.md)
+- [Dynamic routing](docs/dynamic-routing.md),
+  [subscription windows](docs/subscription-windows.md),
+  [balance](docs/balance.md),
+  [Remote Control through the proxy](docs/remote-control.md)
 - [The council](docs/council.md), [replay evaluation](docs/replay.md)
 - [Migration from RelayPlane](docs/migration.md)
 - Architecture: [threat model](docs/architecture/threat-model.md),
   [performance baseline](docs/architecture/performance-baseline.md),
   [parity sign-off](docs/architecture/parity-signoff.md),
-  [Tokemetry dedup](docs/architecture/tokemetry-dedup.md)
+  [Tokemetry dedup](docs/architecture/tokemetry-dedup.md),
+  [streaming](docs/architecture/streaming.md),
+  [storage durability](docs/architecture/storage-durability.md),
+  [feature matrix v2.3](docs/architecture/feature-matrix-v2.3.md),
+  [PRD v2.3 errata](docs/architecture/prd-v2.3-errata.md),
+  [decision records](docs/architecture/decisions/README.md)
 
 ## License
 

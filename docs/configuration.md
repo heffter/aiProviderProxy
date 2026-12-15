@@ -1,0 +1,433 @@
+# Configuration reference
+
+aipp reads one file, `~/.aiproviderproxy/config.json`. Set `$AIPP_HOME` to move
+the whole home directory, or `$AIPP_CONFIG_PATH` to point at a different config
+file (the file defaults to `<home>/config.json`).
+
+Every field has a default, so `{}` is a valid config. Unknown keys are kept
+rather than dropped; the loader reports them as warnings.
+
+- `aipp config show` prints the effective config (your file merged with the
+  defaults) with secrets redacted.
+- `aipp config schema` prints the JSON Schema of the file, for editor
+  completion. The same schema is shipped as `assets/config.schema.json`.
+
+## Credential references
+
+Secrets are never written into the config. A field that takes a credential
+(`providers.<id>.credential`, `integrations.tokemetry.credential`,
+`integrations.tokemetry.limits.credential`, `server.accessToken`) takes one of
+these references:
+
+| Form                                                    | Meaning                                                                                                                                                                                                      |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `{ "type": "env", "name": "MY_KEY" }`                   | Read the secret from an environment variable.                                                                                                                                                                |
+| `{ "type": "file", "path": "/path/to/key" }`            | Read the secret from a file.                                                                                                                                                                                 |
+| `{ "type": "dotenv", "path": "<file>", "name": "KEY" }` | Read one entry of a dotenv file, so several keys share one user-only file such as `~/.aiproviderproxy/secrets.env`. An empty or absent entry means no key yet. `name` must match `[A-Za-z_][A-Za-z0-9_.-]*`. |
+
+`server.accessToken` also accepts an inline string, which is deprecated.
+
+## `version`
+
+| Field     | Default | Meaning                                   |
+| --------- | ------- | ----------------------------------------- |
+| `version` | `1`     | Config schema version. Only `1` is valid. |
+
+## `server`
+
+The gateway's listen address and access token. Binding to a non-loopback host
+requires a token; see [operator.md](operator.md) for which routes the token
+protects.
+
+| Field                | Default       | Meaning                                                                                                           |
+| -------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `server.port`        | `4100`        | Listen port (1-65535).                                                                                            |
+| `server.host`        | `"127.0.0.1"` | Listen host.                                                                                                      |
+| `server.accessToken` | `null`        | Gateway access token: a credential reference (preferred) or an inline string (deprecated). `null` means no token. |
+
+See [operator.md](operator.md#http-routes).
+
+## `proxy`
+
+The Claude Code HTTPS proxy (Task 82, D-022), which Claude Code uses instead of
+`ANTHROPIC_BASE_URL` so Remote Control stays available while aipp routes its
+requests. On by default: the gateway starts it and, on its first start,
+creates its authority and token, which nothing trusts until `aipp connect
+claude` names them in Claude Code's settings. Loopback only: a non-loopback
+host is refused at startup. Unknown keys are rejected in this section.
+
+| Field           | Default       | Meaning                      |
+| --------------- | ------------- | ---------------------------- |
+| `proxy.enabled` | `true`        | Start the proxy.             |
+| `proxy.host`    | `"127.0.0.1"` | Proxy listen host.           |
+| `proxy.port`    | `4101`        | Proxy listen port (1-65535). |
+
+See [remote-control.md](remote-control.md) and
+[architecture/decisions/D-022-claude-proxy.md](architecture/decisions/D-022-claude-proxy.md).
+
+## `protocols`
+
+Which client surfaces the gateway accepts.
+
+| Field                                          | Default | Meaning                                                                                                                                                                                                                          |
+| ---------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `protocols.anthropicMessages`                  | `true`  | Anthropic Messages surface.                                                                                                                                                                                                      |
+| `protocols.openaiChat`                         | `true`  | OpenAI Chat Completions surface.                                                                                                                                                                                                 |
+| `protocols.openaiResponses.enabled`            | `true`  | OpenAI Responses surface.                                                                                                                                                                                                        |
+| `protocols.openaiResponses.allowedHostedTools` | `[]`    | Hosted-tool types (`web_search`, `file_search`, ...) allowed to pass through to a direct OpenAI upstream that executes them. Empty means every hosted tool is rejected with a capability error; the gateway never emulates them. |
+
+See [integrations/openai.md](integrations/openai.md).
+
+## `providers`
+
+A map from provider id to its settings. The built-in ids with their own entry
+type are `anthropic`, `openai`, `zai`, `google`, `ollama` and `bedrock`. Any
+other id is validated as a generic provider entry (for an OpenAI-compatible
+custom provider). An entry for a provider id that has no adapter is ignored
+with a startup warning. Unknown keys inside an entry are kept.
+
+Fields common to every `providers.<id>` entry:
+
+| Field                                   | Default                      | Meaning                                                                                                                                                                                                 |
+| --------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `providers.<id>.enabled`                | `true`                       | `false` turns the provider off. Requests for its models are answered with an error that names the setting, and it is never used as a fallback.                                                          |
+| `providers.<id>.baseUrl`                | unset                        | Send this provider's traffic to another endpoint. Must be `https` unless `allowPrivateNetwork` is set; every connection is still checked by the egress guard.                                           |
+| `providers.<id>.credential`             | unset                        | Where the API key comes from (a credential reference). Without it the provider's own variable (`OPENAI_API_KEY`, ...) is used.                                                                          |
+| `providers.<id>.allowPrivateNetwork`    | `false`                      | Opt in to a private, loopback or plain-http base URL for this provider. Otherwise SSRF validation rejects private destinations.                                                                         |
+| `providers.<id>.credentialMode`         | unset (`client-passthrough`) | `client-passthrough` forwards a client's own credential, but only on a native, primary route to the provider it belongs to. `configured` always uses the configured key and ignores client credentials. |
+| `providers.<id>.limits.budgetUsd`       | unset                        | USD per `period`; reaching it skips the provider until the period ends.                                                                                                                                 |
+| `providers.<id>.limits.period`          | `"1mo"`                      | One of `1d`, `7d`, `30d`, `1mo`. `1d` and `1mo` are UTC calendar periods; `7d` and `30d` roll by UTC day.                                                                                               |
+| `providers.<id>.limits.rpm`             | unset                        | Requests per minute.                                                                                                                                                                                    |
+| `providers.<id>.limits.tpm`             | unset                        | Tokens per minute, input (cached included) plus output.                                                                                                                                                 |
+| `providers.<id>.limits.models`          | unset (all)                  | Allowed models; a trailing `*` matches a prefix.                                                                                                                                                        |
+| `providers.<id>.limits.alertThresholds` | `[50, 80, 95]`               | Percent-of-budget thresholds that alert once per period.                                                                                                                                                |
+| `providers.<id>.prepaid.amountUsd`      | unset                        | Money put on this provider's prepaid account, in USD.                                                                                                                                                   |
+| `providers.<id>.prepaid.asOf`           | unset                        | The date (or datetime with offset) `amountUsd` was true. `aipp balance` subtracts aipp's recorded spend since then to estimate what is left, for providers without a balance API.                       |
+
+A provider over a limit is skipped in routing; only API spend counts, never
+subscription use. `limits` and `prepaid` reject unknown keys.
+
+Fields specific to one provider:
+
+| Field                                         | Default              | Meaning                                                                                                                                                       |
+| --------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `providers.anthropic.subscriptionPassthrough` | unset (`true`)       | Forward a Claude subscription OAuth token sent by the client, on the native Anthropic route only. When `false` such a request is refused with an explanation. |
+| `providers.openai.subscriptionPassthrough`    | unset (`true`)       | Forward a ChatGPT-login Codex's own traffic, unchanged, to `chatgpt.com/backend-api/codex`. `false` refuses it.                                               |
+| `providers.openai.responsesModels`            | unset (`["gpt-6*"]`) | Models whose Messages requests are sent to OpenAI's Responses API instead of Chat Completions; a trailing `*` matches any rest.                               |
+| `providers.zai.codingPlan.enabled`            | `false`              | Z.ai Coding Plan gate. There is no implementation behind it and startup validation rejects enabling it.                                                       |
+| `providers.bedrock.region`                    | unset                | The AWS Region (for example `us-east-1`) whose Bedrock Runtime endpoint is used.                                                                              |
+
+See [subscription-credentials.md](subscription-credentials.md),
+[provider-limits.md](provider-limits.md), [balance.md](balance.md),
+[integrations/openai.md](integrations/openai.md),
+[integrations/codex.md](integrations/codex.md),
+[integrations/zai.md](integrations/zai.md) and
+[integrations/bedrock.md](integrations/bedrock.md).
+
+## `models`
+
+| Field              | Default | Meaning                                                                              |
+| ------------------ | ------- | ------------------------------------------------------------------------------------ |
+| `models.overrides` | `{}`    | Map from a requested model name to the model name to use instead (string to string). |
+
+## `routing`
+
+How a request picks its provider and model, and what happens when a hop fails.
+`routing.mode` selects the strategy; the nested sections tune it.
+
+| Field                                          | Default                           | Meaning                                                                                                                                                                                                         |
+| ---------------------------------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `routing.mode`                                 | `"standard"`                      | One of `standard`, `cascade`, `auto`, `passthrough`, `complexity`.                                                                                                                                              |
+| `routing.complexity.enabled`                   | `false`                           | Accepted by the schema, with no further description in the schema.                                                                                                                                              |
+| `routing.cascade.enabled`                      | `false`                           | Accepted by the schema, with no further description in the schema.                                                                                                                                              |
+| `routing.crossProviderCascade.enabled`         | `false`                           | Enable the cross-provider cascade.                                                                                                                                                                              |
+| `routing.crossProviderCascade.triggerStatuses` | `[429, 529, 503]`                 | Upstream HTTP statuses that trigger a move to the next provider.                                                                                                                                                |
+| `routing.crossProviderCascade.providers`       | `[]`                              | Ordered provider ids to try; the primary first, the rest are fallbacks.                                                                                                                                         |
+| `routing.crossProviderCascade.modelMapping`    | `{}`                              | Custom `[from][to][model]` mappings overlaid on the built-in ones.                                                                                                                                              |
+| `routing.cooldown.enabled`                     | `true`                            | Per-provider cooldown circuit breaker.                                                                                                                                                                          |
+| `routing.cooldown.allowedFails`                | `3`                               | Failures allowed inside the window (minimum 1).                                                                                                                                                                 |
+| `routing.cooldown.windowSeconds`               | `60`                              | Length of the failure-counting window, in seconds (minimum 1).                                                                                                                                                  |
+| `routing.cooldown.cooldownSeconds`             | `120`                             | Cooldown length, in seconds (minimum 1).                                                                                                                                                                        |
+| `routing.downgrade.enabled`                    | `false`                           | Budget-driven auto-downgrade to a cheaper model.                                                                                                                                                                |
+| `routing.downgrade.thresholdPercent`           | `80`                              | Percent threshold (minimum 0) at which the downgrade applies.                                                                                                                                                   |
+| `routing.downgrade.mapping`                    | `{}`                              | Map from a model to the cheaper model to use (string to string).                                                                                                                                                |
+| `routing.retry.maxRetries`                     | `2`                               | Pre-stream same-model retries (minimum 0).                                                                                                                                                                      |
+| `routing.retry.baseDelayMs`                    | `250`                             | Base backoff delay, in ms (minimum 0).                                                                                                                                                                          |
+| `routing.retry.maxDelayMs`                     | `4000`                            | Maximum backoff delay, in ms (minimum 0).                                                                                                                                                                       |
+| `routing.retry.jitter`                         | `true`                            | Add jitter to the backoff.                                                                                                                                                                                      |
+| `routing.policy.enforce`                       | `false`                           | Apply the agent-routing policy file (`<home>/policy.yaml`) to live requests. `aipp doctor` warns when this is on but no valid file exists.                                                                      |
+| `routing.session.ttlMinutes`                   | `120`                             | In `complexity`, `auto` and `cascade` modes a session keeps the model its first turn was routed to; this is how long a pin lasts. Sessions are identified by `x-aipp-session-id` or `x-claude-code-session-id`. |
+| `routing.session.maxSessions`                  | `2000`                            | Maximum pinned sessions.                                                                                                                                                                                        |
+| `routing.session.breakOnCompaction`            | `false`                           | Re-route a pinned session after a context compaction.                                                                                                                                                           |
+| `routing.continuation.onBoundState`            | `"reject"`                        | Provider-bound conversation state (signed thinking, encrypted reasoning) is refused on a hop that would drop or replay it elsewhere (`reject`), or dropped with a declared transform (`transform`).             |
+| `routing.eligibility`                          | `[]`                              | Eligibility records; see below.                                                                                                                                                                                 |
+| `routing.dataRegion.default`                   | `["us", "eu", "global", "local"]` | Regions allowed for a project with no entry in `projects`. China-hosted (`cn`) is not in the default list.                                                                                                      |
+| `routing.dataRegion.projects`                  | `{}`                              | Map from a project name to its allowed regions (list of strings).                                                                                                                                               |
+| `routing.dataRegion.providers`                 | `{}`                              | Map from a provider id to its region (string).                                                                                                                                                                  |
+| `routing.dataRegion.models`                    | `[]`                              | Per-model region overrides; each entry is `{ provider, modelPrefix, region }`.                                                                                                                                  |
+
+A hop is sent only when its provider's region is allowed for the request's
+project (`x-aipp-project`, written by `aipp connect --project`).
+
+### `routing.eligibility[]`
+
+Hard filters on the (provider, account, credential) tuple of every hop,
+fallbacks included. `unknown` and `disallowed` are never dispatched. Built-in
+records allow the configured key, the client's own key on its native primary
+route and an Anthropic subscription; entries here override them. Unknown keys
+are rejected.
+
+| Field         | Default  | Meaning                                   |
+| ------------- | -------- | ----------------------------------------- |
+| `provider`    | required | Provider id.                              |
+| `account`     | unset    | Account name.                             |
+| `credential`  | required | `subscription`, `client` or `configured`. |
+| `status`      | required | `allowed`, `disallowed` or `unknown`.     |
+| `evidence`    | unset    | Free text.                                |
+| `reviewer`    | unset    | Free text.                                |
+| `date`        | unset    | Free text.                                |
+| `billingPool` | unset    | Free text.                                |
+
+### `routing.dynamic`
+
+Dynamic cheapest-adequate routing (Task 68). `shadow` records, once per
+session, where it would route without moving traffic. Prices come from the
+Tokemetry snapshot. `softLimit` must be below `hardLimit`.
+
+| Field                                  | Default                               | Meaning                                                                                                                                                                          |
+| -------------------------------------- | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `routing.dynamic.mode`                 | `"off"`                               | `off` or `shadow`.                                                                                                                                                               |
+| `routing.dynamic.softLimit`            | `0.8`                                 | Projected end-of-window use (0..1) where the shadow price starts.                                                                                                                |
+| `routing.dynamic.hardLimit`            | `1`                                   | Projected use (above 0, up to 1) where the subscription costs its full list price.                                                                                               |
+| `routing.dynamic.expectedOutputTokens` | `1000`                                | Output tokens assumed per request when estimating cost.                                                                                                                          |
+| `routing.dynamic.cachedShare`          | `0.95`                                | Share of input a warm model reads from its prompt cache (0..1).                                                                                                                  |
+| `routing.dynamic.sessionTurns`         | `14`                                  | Expected turns per session, over which a switch's one-time cache rewrite is spread.                                                                                              |
+| `routing.dynamic.downshift.mode`       | `"shadow"`                            | `off` or `shadow`. Subscription downshift is shadow only: a live move rewrites subscription traffic, which D-012 forbids until the owner amends it after the window measurement. |
+| `routing.dynamic.downshift.from`       | `["claude-opus-*", "claude-fable-*"]` | Requested models that may move; a trailing `*` is a prefix.                                                                                                                      |
+| `routing.dynamic.downshift.simple`     | `"claude-haiku-5-5"`                  | Model an easy session would move to.                                                                                                                                             |
+| `routing.dynamic.downshift.moderate`   | `"claude-sonnet-5-5"`                 | Model a moderate session would move to.                                                                                                                                          |
+| `routing.dynamic.qualityTiers`         | `{}`                                  | Owner ratings keyed `provider/model`, overlaid on the built-in ones; `null` removes a built-in rating. Entry fields below.                                                       |
+
+Each `routing.dynamic.qualityTiers.<provider/model>` entry:
+
+| Field           | Default  | Meaning                                    |
+| --------------- | -------- | ------------------------------------------ |
+| `tier`          | required | `fast`, `strong` or `frontier`.            |
+| `tools`         | `true`   | The model supports tools.                  |
+| `vision`        | `false`  | The model supports images.                 |
+| `contextTokens` | required | Context size in tokens (positive integer). |
+| `score`         | unset    | A number.                                  |
+| `source`        | unset    | Free text.                                 |
+| `asOf`          | unset    | Free text.                                 |
+
+See [dynamic-routing.md](dynamic-routing.md), [eligibility.md](eligibility.md),
+[sessions.md](sessions.md) and [subscription-windows.md](subscription-windows.md).
+
+## `budget`
+
+Unified spend enforcement: one hourly, daily, monthly and per-request ceiling
+with a breach action.
+
+| Field                                     | Default               | Meaning                                                                                                                                                                                                                                                        |
+| ----------------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `budget.enabled`                          | `false`               | Enforce budgets.                                                                                                                                                                                                                                               |
+| `budget.dailyUsd`                         | `50`                  | Daily ceiling, USD.                                                                                                                                                                                                                                            |
+| `budget.hourlyUsd`                        | `10`                  | Hourly ceiling, USD.                                                                                                                                                                                                                                           |
+| `budget.perRequestUsd`                    | `2`                   | Per-request ceiling, USD.                                                                                                                                                                                                                                      |
+| `budget.monthlyUsd`                       | `0`                   | Ceiling for the UTC calendar month; `0` means no monthly ceiling.                                                                                                                                                                                              |
+| `budget.onBreach`                         | `"block"`             | What a breach does: `block`, `warn`, `downgrade` or `alert`.                                                                                                                                                                                                   |
+| `budget.downgradeTo`                      | `"claude-sonnet-4-6"` | Model used for the `downgrade` action.                                                                                                                                                                                                                         |
+| `budget.alertThresholds`                  | `[50, 80, 95]`        | Percent thresholds for budget alerts.                                                                                                                                                                                                                          |
+| `budget.retentionDays`                    | `90`                  | Ledger rows older than this are compacted: spend is rolled up per hour, closed reservations are deleted, stale uncertain ones are written off with an audit row.                                                                                               |
+| `budget.useTokemetryPricing`              | `true`                | Price events from a local snapshot of Tokemetry's rate cards. Needs `integrations.tokemetry.baseUrl` and a credential with the `query:read` scope. There is no built-in price table: without a snapshot every event is unpriced (counted, never booked as $0). |
+| `budget.pricingTtlMinutes`                | `60`                  | How long a fetched price snapshot is used before it is refreshed.                                                                                                                                                                                              |
+| `budget.admission.charsPerToken`          | `3`                   | Soft admission: characters per token when estimating a hop's worst-case cost before it is sent.                                                                                                                                                                |
+| `budget.admission.defaultMaxOutputTokens` | `4096`                | Soft admission: output tokens assumed when the request sets no maximum.                                                                                                                                                                                        |
+| `budget.admission.imageTokens`            | `1600`                | Soft admission: tokens counted per image.                                                                                                                                                                                                                      |
+
+`budget.admission` rejects unknown keys.
+
+See [budget.md](budget.md).
+
+## `cache`
+
+Response cache: exact-match, gated on determinism. Off by default, because
+coding-agent turns almost never repeat exactly while a wrong replay is costly.
+
+| Field                                   | Default | Meaning                                                 |
+| --------------------------------------- | ------- | ------------------------------------------------------- |
+| `cache.enabled`                         | `false` | Enable the cache.                                       |
+| `cache.maxSizeMb`                       | `100`   | Maximum cache size, in MB.                              |
+| `cache.defaultTtlSeconds`               | `3600`  | Entry lifetime, in seconds.                             |
+| `cache.onlyWhenDeterministic`           | `true`  | Cache only deterministic requests.                      |
+| `cache.unsetTemperatureIsDeterministic` | `false` | Treat a request with no `temperature` as deterministic. |
+
+See the Configuration section of the [README](../README.md).
+
+## `alerts`
+
+Threshold, anomaly and breach alerts, with an opt-in webhook.
+
+| Field                               | Default  | Meaning                                                                            |
+| ----------------------------------- | -------- | ---------------------------------------------------------------------------------- |
+| `alerts.enabled`                    | `false`  | Enable alerts.                                                                     |
+| `alerts.webhookUrl`                 | unset    | Opt-in user webhook; the only egress of the alert system. Unset means no delivery. |
+| `alerts.webhookAllowPrivateNetwork` | `false`  | Opt in to a webhook on a private or loopback host.                                 |
+| `alerts.cooldownMs`                 | `300000` | Per-key dedup cooldown, in ms.                                                     |
+| `alerts.maxHistory`                 | `500`    | Maximum retained alerts.                                                           |
+
+See [budget.md](budget.md).
+
+## `subscriptionWindows`
+
+Subscription-window awareness (Task 67): read the plan's rolling-window
+utilization from subscription responses and alert at these percentages.
+
+| Field                            | Default    | Meaning                                                           |
+| -------------------------------- | ---------- | ----------------------------------------------------------------- |
+| `subscriptionWindows.enabled`    | `true`     | Track window utilization.                                         |
+| `subscriptionWindows.thresholds` | `[80, 95]` | Percentages (above 0, up to 100; at least one) at which to alert. |
+
+See [subscription-windows.md](subscription-windows.md).
+
+## `subscriptions`
+
+Per-subscription settings (Task 77), keyed by subscription: `claude` (the
+Claude plan through OAuth passthrough) and `codex`. Each field overrides the
+global default it names. Unknown keys are rejected.
+
+| Field                                  | Default | Meaning                                                             |
+| -------------------------------------- | ------- | ------------------------------------------------------------------- |
+| `subscriptions.<name>.softLimit`       | unset   | Overrides `routing.dynamic.softLimit` for this subscription (0..1). |
+| `subscriptions.<name>.hardLimit`       | unset   | Overrides `routing.dynamic.hardLimit` for this subscription (0..1). |
+| `subscriptions.<name>.alertThresholds` | unset   | Overrides `subscriptionWindows.thresholds` for this subscription.   |
+
+`<name>` is `claude` or `codex`.
+
+See [provider-limits.md](provider-limits.md) and
+[subscription-windows.md](subscription-windows.md).
+
+## `anomaly`
+
+Anomaly detection: sliding-window heuristics for velocity spikes, repetition
+(a likely loop) and cost.
+
+| Field                         | Default  | Meaning                                                                    |
+| ----------------------------- | -------- | -------------------------------------------------------------------------- |
+| `anomaly.enabled`             | `false`  | Enable detection.                                                          |
+| `anomaly.velocityThreshold`   | `50`     | Requests in the window before a velocity spike is considered.              |
+| `anomaly.tokenExplosionUsd`   | `5`      | Single-request cost (USD) that flags a token explosion.                    |
+| `anomaly.repetitionThreshold` | `20`     | Same model-and-token pattern count in the window before a repetition flag. |
+| `anomaly.windowMs`            | `300000` | Analysis window, in ms.                                                    |
+
+See [budget.md](budget.md).
+
+## `council`
+
+The council (Task 74): several answers to one hard question, ranked by judges
+of another family, synthesized by a chairman. Off by default because every
+call spends API money. The defaults are Self-MoA: one strong model sampled
+three times. Unknown keys are rejected.
+
+| Field                        | Default                                                     | Meaning                                                                 |
+| ---------------------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `council.enabled`            | `false`                                                     | Enable the council.                                                     |
+| `council.proposers`          | `["claude-opus-5-5", "claude-opus-5-5", "claude-opus-5-5"]` | Proposer models (1 to 26 entries).                                      |
+| `council.judges`             | `["gpt-6.2-sol"]`                                           | Judge models (at least one).                                            |
+| `council.chairman`           | `"claude-opus-5-5"`                                         | Chairman model.                                                         |
+| `council.maxCostUsd`         | `1`                                                         | Hard cap per council call, USD; a stage that could pass it is skipped.  |
+| `council.maxRounds`          | `2`                                                         | Answer rounds (1 to 3); 2 allows one revision when the judges disagree. |
+| `council.agreementThreshold` | `0.6`                                                       | Kendall's W (0..1) at or above which the judges agree.                  |
+| `council.maxTokens`          | `4096`                                                      | Token limit (positive integer).                                         |
+
+See [council.md](council.md).
+
+## `contentLog`
+
+Local logging of request and response content to `history.jsonl`. On by
+default; it never leaves the machine.
+
+| Field                      | Default | Meaning                                             |
+| -------------------------- | ------- | --------------------------------------------------- |
+| `contentLog.enabled`       | `true`  | Log content. `aipp content-log on\|off` toggles it. |
+| `contentLog.retentionDays` | `7`     | Retention window, in days.                          |
+| `contentLog.maxEntries`    | `10000` | Maximum entries.                                    |
+
+See [content-logging.md](content-logging.md).
+
+## `mesh`
+
+The local mesh learning store. Mesh is local-only in v1: no remote URL is
+accepted.
+
+| Field          | Default | Meaning                                           |
+| -------------- | ------- | ------------------------------------------------- |
+| `mesh.enabled` | `false` | Enable the store. `aipp mesh on\|off` toggles it. |
+
+See [operator.md](operator.md#http-routes) for the read-only mesh and memory
+routes.
+
+## `tools`
+
+Tool authorization. Deny-by-default when enabled. Order of precedence, highest
+last: deny all, active packs (resolved from the `X-Task-Type` and `X-Agent-Id`
+headers), agent-level tool overrides, the explicit deny list (which always
+wins).
+
+| Field                             | Default | Meaning                                                                                  |
+| --------------------------------- | ------- | ---------------------------------------------------------------------------------------- |
+| `tools.enabled`                   | `false` | Enable tool authorization.                                                               |
+| `tools.packs`                     | `[]`    | Custom packs; overlay (and may override) the built-in packs by name. Entry fields below. |
+| `tools.agents`                    | `{}`    | Map from agent id to its auth config.                                                    |
+| `tools.agents.<id>.allowPacks`    | `[]`    | Packs added for this agent.                                                              |
+| `tools.agents.<id>.denyPacks`     | `[]`    | Packs removed for this agent.                                                            |
+| `tools.agents.<id>.toolOverrides` | `{}`    | Map from a tool name to `allow` or `deny`.                                               |
+| `tools.denyList`                  | `[]`    | Global explicit deny list; always wins over pack and agent policy.                       |
+
+Each `tools.packs[]` entry:
+
+| Field           | Default   | Meaning                                                                                                                                                                                                |
+| --------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`          | required  | Pack name.                                                                                                                                                                                             |
+| `description`   | `""`      | Free text.                                                                                                                                                                                             |
+| `tools`         | `[]`      | Tool entries: `{ name, policy, requiresConfirmation }`. `policy` is `allow`, `deny` or `inherit` (default `inherit`, which defers to the pack default); `requiresConfirmation` is an optional boolean. |
+| `defaultPolicy` | `"deny"`  | Policy for tools not listed in the pack: `allow` or `deny`.                                                                                                                                            |
+| `version`       | `"1.0.0"` | Pack version string.                                                                                                                                                                                   |
+
+See [native-relay.md](native-relay.md), which lists `tools(policy)` among the
+transforms the gateway declares in `x-aipp-transform`.
+
+## `integrations`
+
+### `integrations.tokemetry`
+
+Export of usage events to Tokemetry, and the pricing source for budgets.
+
+| Field                                        | Default    | Meaning                                                                                                                       |
+| -------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `integrations.tokemetry.enabled`             | `false`    | Export usage events.                                                                                                          |
+| `integrations.tokemetry.baseUrl`             | unset      | The Tokemetry endpoint: the ingest destination, and the pricing source when budgets use it.                                   |
+| `integrations.tokemetry.allowPrivateNetwork` | `false`    | Opt in to an endpoint on a private or loopback host.                                                                          |
+| `integrations.tokemetry.credential`          | unset      | Credential reference for the token.                                                                                           |
+| `integrations.tokemetry.machine`             | unset      | The machine identity reported with each event.                                                                                |
+| `integrations.tokemetry.project.mode`        | `"hash"`   | How the project dimension is reported: `raw`, `alias`, `hash` or `omit`.                                                      |
+| `integrations.tokemetry.project.value`       | unset      | A fixed project value used in place of the event's project.                                                                   |
+| `integrations.tokemetry.queuePath`           | unset      | Path of the export outbox database; when unset, `<home>/tokemetry-outbox.db`.                                                 |
+| `integrations.tokemetry.batchMaxEvents`      | `100`      | Maximum events per batch.                                                                                                     |
+| `integrations.tokemetry.batchMaxBytes`       | `1000000`  | Maximum bytes per batch.                                                                                                      |
+| `integrations.tokemetry.queueMaxBytes`       | `50000000` | Maximum outbox size, in bytes.                                                                                                |
+| `integrations.tokemetry.limits.enabled`      | `false`    | Push subscription-window readings as limit snapshots. Uses `baseUrl`. Independent of `enabled`, which exports usage events.   |
+| `integrations.tokemetry.limits.credential`   | unset      | Token for limit snapshots; should have only the `ingest:limits` scope. Falls back to the integration's credential when unset. |
+
+See [integrations/tokemetry.md](integrations/tokemetry.md).
+
+## `storage`
+
+Local storage settings.
+
+| Field                          | Default  | Meaning                                                                                                                                             |
+| ------------------------------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `storage.sqlite.synchronous`   | `"full"` | `full` keeps committed rows on power loss; `normal` is an explicit opt-in trade-off (faster, may lose recent commits on OS crash or power failure). |
+| `storage.sqlite.busyTimeoutMs` | `1000`   | How long a write waits for a competing writer, in ms (0 to 60000).                                                                                  |
+
+See [architecture/storage-durability.md](architecture/storage-durability.md).
