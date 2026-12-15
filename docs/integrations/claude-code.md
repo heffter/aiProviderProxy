@@ -1,18 +1,26 @@
 # Using aiproviderproxy with Claude Code
 
 The gateway exposes an Anthropic Messages surface at `POST /v1/messages` (plus
-`POST /v1/messages/count_tokens` and `GET /health`). Point Claude Code at the
-gateway by setting `ANTHROPIC_BASE_URL` to the gateway address; Claude Code then
-sends all Messages traffic through it.
+`POST /v1/messages/count_tokens` and `GET /health`). Claude Code reaches it in
+one of two ways:
+
+| Mode                | Set up with                      | Remote Control | How                                                                                                                         |
+| ------------------- | -------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| **Proxy** (default) | `aipp connect claude`            | available      | `HTTPS_PROXY` to aipp's local proxy, which passes `/v1/messages` to the gateway ([remote-control.md](../remote-control.md)) |
+| **Base URL**        | `aipp connect claude --base-url` | off            | `ANTHROPIC_BASE_URL` set to the gateway                                                                                     |
+
+Claude Code switches Remote Control off whenever `ANTHROPIC_BASE_URL` points
+anywhere but Anthropic, which is why proxy mode is the default
+([D-022](../architecture/decisions/D-022-claude-proxy.md)). Both modes send the
+gateway the same requests, so everything below applies to both. For a quick
+one-off session without changing settings:
 
 ```bash
 aipp start                       # listens on http://127.0.0.1:4100 by default
 ANTHROPIC_BASE_URL=http://127.0.0.1:4100 claude
 ```
 
-To make it permanent, `aipp connect claude` writes the base URL into
-`~/.claude/settings.json` and `aipp disconnect claude` removes it again; see
-[connect.md](../connect.md).
+`aipp disconnect claude` undoes either mode; see [connect.md](../connect.md).
 
 - **Anthropic models** (`claude-*`) take the fast path: the request and response
   are forwarded verbatim, so behavior is identical to talking to the Anthropic
@@ -21,6 +29,9 @@ To make it permanent, `aipp connect claude` writes the base URL into
   translated to and from the Anthropic Messages shape.
 
 ### Reaching a gateway on another machine
+
+(Base-URL mode. In proxy mode the gateway runs on this machine and the proxy
+adds the gateway token itself.)
 
 When the gateway is bound to a non-loopback host it requires its access token
 on every request. Send it in the `x-aipp-token` header so Claude Code keeps its
@@ -66,6 +77,9 @@ Prerequisites:
 
 Checklist:
 
+- [ ] **Proxy mode and Remote Control** — `aipp connect claude`, restart the
+      gateway, start `claude`: `/remote-control` is offered, a prompt is
+      answered, and the gateway's dashboard shows the request.
 - [ ] **Health** — `curl -s http://127.0.0.1:4100/health` returns
       `{"status":"ok",...}`.
 - [ ] **Anthropic fast path, plain chat** — with

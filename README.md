@@ -72,8 +72,9 @@ aipp quota status              Budget headroom, liability, subscription windows
 aipp doctor                    Check exposure, durability, credentials, guarantees
 aipp mesh status|on|off        Toggle the local mesh learning store
 aipp savings [--days n]        Naive routing savings, overall and per session
-aipp connect claude|codex      Point Claude Code or Codex at the gateway
+aipp connect claude|codex      Point Claude Code (via the aipp proxy) or Codex at aipp
 aipp disconnect claude|codex   Put back what the tool used before
+aipp proxy init|status         The Claude Code proxy's authority and token
 aipp mcp                       Serve the council tool over MCP stdio
 aipp replay-eval               Replay real turns against candidate models
 aipp service install|uninstall Start the gateway at logon (no elevation)
@@ -202,7 +203,14 @@ prints a warning: the log then holds content from every client on the network
 Startup-folder supervisor on Windows (no elevation), a systemd user unit on
 Linux, a launchd agent on macOS. `aipp connect claude` (or `codex`) then points
 the tool at it, and `aipp disconnect` puts the old setting back. See
-[docs/connect.md](docs/connect.md). `aipp service template` still prints a
+[docs/connect.md](docs/connect.md).
+
+Claude Code is connected through a local HTTPS proxy that aipp runs next to
+the gateway (`127.0.0.1:4101`), not through `ANTHROPIC_BASE_URL`, so its
+Remote Control keeps working while aipp routes and records its model
+requests. The proxy opens only `api.anthropic.com`, needs a token, and its
+certificate authority is name-constrained to that one host. See
+[docs/remote-control.md](docs/remote-control.md). `aipp service template` still prints a
 definition for a manual install.
 
 ## Documentation

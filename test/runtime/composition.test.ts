@@ -8,6 +8,8 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { connect as netConnect } from 'node:net';
+import { initProxyState, loadProxyState } from '../../src/proxy/state.js';
 import {
   existsSync,
   mkdtempSync,
@@ -536,5 +538,81 @@ describe('window readings reach Tokemetry (Task 67.3)', () => {
       rmSync(home, { recursive: true, force: true });
     }
     expect(requests.some((r) => r.url.includes('/ingest/limits'))).toBe(false);
+  });
+});
+
+describe('Claude Code proxy lifecycle (Task 82)', () => {
+  let home: string;
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'aipp-runtime-proxy-'));
+  });
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  /** Status line a CONNECT without the proxy token gets, or the error. */
+  const probe = (port: number) =>
+    new Promise<string>((resolve) => {
+      const s = netConnect(port, '127.0.0.1', () =>
+        s.write('CONNECT api.anthropic.com:443 HTTP/1.1\r\n\r\n'),
+      );
+      s.once('data', (d) => {
+        resolve(d.toString().split('\r\n')[0]);
+        s.destroy();
+      });
+      s.once('error', (e: NodeJS.ErrnoException) => resolve(e.code ?? 'error'));
+    });
+
+  const runWith = async (setup: (c: Config) => void, init: boolean) => {
+    if (init) {
+      initProxyState(home);
+    }
+    const config = defaultConfig();
+    config.server.port = 0;
+    config.proxy.port = 0;
+    setup(config);
+    const warnings: string[] = [];
+    const runtime = createGatewayRuntime(config, {
+      home,
+      warn: (m) => warnings.push(m),
+    });
+    await runtime.listen();
+    return { runtime, warnings };
+  };
+
+  it('starts with the gateway once initialized, and stops with it', async () => {
+    const { runtime, warnings } = await runWith(() => undefined, true);
+    const line = warnings.find((w) => w.includes('proxy listening')) ?? '';
+    const port = Number(/:(\d+)$/.exec(line)?.[1]);
+    expect(port).toBeGreaterThan(0);
+    expect(await probe(port)).toBe(
+      'HTTP/1.1 407 Proxy Authentication Required',
+    );
+    await runtime.stop();
+    expect(await probe(port)).toBe('ECONNREFUSED');
+  });
+
+  it('creates its authority and token on first start, so connect needs no restart', async () => {
+    const { runtime, warnings } = await runWith(() => undefined, false);
+    await runtime.stop();
+    expect(warnings.join('\n')).toContain('proxy listening');
+    const state = loadProxyState(home);
+    expect(state?.token).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    // The next start reuses them: Claude Code's settings stay valid.
+    const again = await runWith(() => undefined, false);
+    await again.runtime.stop();
+    expect(loadProxyState(home)?.token).toBe(state?.token);
+  });
+
+  it('stays off when disabled, or bound beyond loopback', async () => {
+    const off = await runWith((c) => {
+      c.proxy.enabled = false;
+    }, true);
+    await off.runtime.stop();
+    expect(off.warnings.join('\n')).not.toContain('proxy');
+    const lan = await runWith((c) => {
+      c.proxy.host = '0.0.0.0';
+    }, true);
+    await lan.runtime.stop();
+    expect(lan.warnings.join('\n')).toContain('is not loopback');
+    expect(lan.warnings.join('\n')).not.toContain('proxy listening');
   });
 });

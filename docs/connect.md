@@ -6,22 +6,39 @@ Both are reversible.
 ## `aipp connect` and `aipp disconnect`
 
 ```bash
-aipp connect claude            # user scope: ~/.claude/settings.json
-aipp connect claude --project  # this repository: .claude/settings.json
-aipp connect codex             # ~/.codex/config.toml
+aipp connect claude                       # user scope, through the aipp proxy
+aipp connect claude --project             # this repository: .claude/settings.local.json
+aipp connect claude --base-url [--project] # the older ANTHROPIC_BASE_URL mode
+aipp connect codex                        # ~/.codex/config.toml
 aipp connect --status          # what each tool points at now
 aipp disconnect claude         # put back what was there before
 aipp disconnect codex
 ```
 
-- **Claude Code**: sets `env.ANTHROPIC_BASE_URL` to
-  `http://127.0.0.1:<port>`. A subscription login keeps working: Claude Code
+- **Claude Code, proxy mode (the default, Task 82)**: sets `HTTPS_PROXY`,
+  `NODE_EXTRA_CA_CERTS` and `NO_PROXY` so Claude Code reaches
+  `api.anthropic.com` through aipp's local proxy, which hands its model
+  requests to the gateway. Claude Code's endpoint does not change, so
+  **Remote Control stays available**. The gateway creates the proxy's
+  authority and token on its first start; a gateway started before the
+  upgrade needs one restart. Project scope writes `.claude/settings.local.json` (kept out of git)
+  because the value holds the proxy token. Everything about this mode,
+  including its security model and troubleshooting, is in
+  [remote-control.md](remote-control.md) and
+  [D-022](architecture/decisions/D-022-claude-proxy.md).
+- **Claude Code, `--base-url` mode**: sets `env.ANTHROPIC_BASE_URL` to
+  `http://127.0.0.1:<port>` in `settings.json` (project scope:
+  `.claude/settings.json`). Claude Code then turns Remote Control off. It is
+  also the mode used when `proxy.enabled` is false. Connecting in one mode
+  undoes the other for the same scope. A subscription login keeps working: Claude Code
   sends its OAuth token to the gateway, which passes it through to Anthropic
   ([D-012](architecture/decisions/D-012-subscription-passthrough.md)). New
   sessions use the gateway; running ones keep their connection.
   With `--project` it also adds the line `x-aipp-project: <folder name>` to
   `env.ANTHROPIC_CUSTOM_HEADERS` (other header lines are kept). The gateway
   uses it for the per-project data-region rule and never forwards it upstream
+  (both modes write it; in proxy mode the proxy also strips it from traffic
+  that goes to Anthropic)
   ([eligibility.md](eligibility.md#data-regions-per-project)). `disconnect`
   removes only that line. User scope sends no project, so the default regions
   apply. A folder name that is not a plain name (letters, digits, `.`, `_`,
@@ -34,7 +51,9 @@ Safety rules:
 
 - **The gateway must be answering.** `connect` probes `/health` first and
   refuses otherwise, so a tool is never pointed at a dead port.
-- **Loopback only.** When the gateway binds a non-loopback host, clients must
+- **Loopback only (`--base-url` and Codex).** Proxy mode is not affected: the
+  proxy adds the gateway token itself, so it never lands in a settings file.
+  When the gateway binds a non-loopback host, clients must
   send its access token ([D-011](architecture/decisions/D-011-gateway-token-on-inference.md)).
   aipp will not write that token into a tool's plain-text config; set
   `ANTHROPIC_CUSTOM_HEADERS="x-aipp-token: ..."` (Claude Code) or
@@ -47,7 +66,9 @@ Safety rules:
   ChatGPT unchanged ([integrations/codex.md](integrations/codex.md)).
   `auth.json` is read only for its login mode and never written.
 - **Only aipp's own keys are touched.** The previous value is recorded in
-  `connect-state.json` in the aipp home and restored exactly by `disconnect`.
+  `connect-state.json` in the aipp home and restored exactly by `disconnect`
+  (in proxy mode, per key, with only a SHA-256 of what aipp wrote, so the
+  proxy token is not copied there).
   The first time aipp changes a file it also keeps a copy as
   `<file>.aipp-backup`. If you changed the value yourself after connecting,
   `disconnect` leaves it alone and says so.

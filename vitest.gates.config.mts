@@ -33,6 +33,7 @@ export default defineConfig({
       'test/net/**/*.test.ts',
       'test/runtime/**/*.test.ts',
       'test/council/**/*.test.ts',
+      'test/proxy/**/*.test.ts',
       'test/skeleton.test.ts',
     ],
     coverage: {
@@ -53,6 +54,7 @@ export default defineConfig({
         'src/net/**',
         'src/runtime/**',
         'src/council/**',
+        'src/proxy/**',
         'src/identity.ts',
       ],
       // The executable entrypoint self-executes on import and cannot be unit-tested.

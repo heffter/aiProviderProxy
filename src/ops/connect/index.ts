@@ -20,6 +20,7 @@ import {
   readFileSync,
   writeFileSync,
 } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import {
   PROJECT_HEADER,
@@ -58,6 +59,12 @@ export interface ConnectRecord {
    * its pass-through instead of selecting the aipp provider.
    */
   mode?: 'chatgpt';
+  /**
+   * Claude Code proxy mode (Task 82): the env keys aipp wrote, each with the
+   * value that was there before (null: none) and a SHA-256 of what aipp
+   * wrote, so the token itself is never kept here.
+   */
+  proxyEnv?: Record<string, { previous: string | null; written: string }>;
 }
 
 /** The outcome of a connect or disconnect. */
@@ -82,6 +89,20 @@ export class ConnectError extends Error {
 const STATE_FILE = 'connect-state.json';
 /** The Codex model provider id aipp adds. */
 export const CODEX_PROVIDER_ID = 'aipp';
+
+/**
+ * The settings file proxy mode writes (Task 82). It holds the proxy token,
+ * so project scope uses `settings.local.json`, which Claude Code keeps out
+ * of git, never the shared `settings.json`.
+ */
+export function claudeProxySettingsFile(
+  paths: ConnectPaths,
+  project = false,
+): string {
+  return project
+    ? join(paths.cwd, '.claude', 'settings.local.json')
+    : join(paths.home, '.claude', 'settings.json');
+}
 
 /** The Claude Code settings file, user scope or project scope. */
 export function claudeSettingsFile(
@@ -184,6 +205,15 @@ export function connectClaude(
   url: string,
   projectScope = false,
 ): ConnectResult {
+  // One routing mode per scope: undo a proxy connection first (Task 82).
+  // At user scope both modes share a file, so the record must be proxy's.
+  const proxyRecord =
+    readState(paths)[
+      stateKey('claude', claudeProxySettingsFile(paths, projectScope))
+    ];
+  if (proxyRecord?.proxyEnv) {
+    disconnectClaudeProxy(paths, projectScope);
+  }
   const file = claudeSettingsFile(paths, projectScope);
   const settings = readSettings(file);
   const env = envOf(settings);
@@ -215,7 +245,13 @@ export function connectClaude(
     tool: 'claude',
     file,
     url,
-    previous: prior?.previous ?? (typeof current === 'string' ? current : null),
+    // `null` (no value before aipp) is a recorded answer, not a gap: with
+    // `??` a second connect recorded aipp's own URL as the one to restore.
+    previous: prior
+      ? prior.previous
+      : typeof current === 'string'
+        ? current
+        : null,
     createdEnv: prior?.createdEnv ?? env === undefined,
     projectHeader: project !== undefined || prior?.projectHeader === true,
   };
@@ -278,6 +314,10 @@ export function disconnectClaude(
   if (!record) {
     return { tool: 'claude', file, outcome: 'not-connected' };
   }
+  // User scope: both modes share the file, and this one is proxy mode.
+  if (record.proxyEnv) {
+    return disconnectClaudeProxy(paths, project);
+  }
   const settings = readSettings(file);
   const env = envOf(settings) ?? {};
   if (env.ANTHROPIC_BASE_URL !== record.url) {
@@ -315,6 +355,185 @@ export function disconnectClaude(
   delete state[key];
   writeState(paths, state);
   return { tool: 'claude', file, outcome: 'disconnected' };
+}
+
+// ------------------------------------------------------ Claude Code, proxy
+
+/** What proxy mode writes into Claude Code's `env`. */
+export interface ClaudeProxyTarget {
+  /** `http://aipp:<token>@127.0.0.1:<port>`. */
+  proxyUrl: string;
+  /** The authority's certificate, for `NODE_EXTRA_CA_CERTS`. */
+  caFile: string;
+}
+
+/** Hosts Claude Code reaches without the proxy (local MCP servers). */
+export const CLAUDE_NO_PROXY = 'localhost,127.0.0.1,::1';
+
+const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
+
+/** The proxy URL with the password hidden, for messages and state. */
+export function redactProxyUrl(url: string): string {
+  return url.replace(/\/\/([^:@/]+):[^@/]*@/, '//$1:***@');
+}
+
+/** Whether a settings file points Claude Code at the aipp proxy. */
+export function claudeProxyUrl(file: string): string | undefined {
+  const value = envOf(readSettings(file))?.HTTPS_PROXY;
+  return typeof value === 'string' ? redactProxyUrl(value) : undefined;
+}
+
+/**
+ * Point Claude Code at the aipp proxy (Task 82): `HTTPS_PROXY`,
+ * `NODE_EXTRA_CA_CERTS` and `NO_PROXY` in its settings. Claude Code keeps
+ * `api.anthropic.com` as its endpoint, so Remote Control stays available,
+ * and the proxy hands its model requests to the gateway. A base-URL
+ * connection to the same scope is undone first.
+ */
+export function connectClaudeProxy(
+  paths: ConnectPaths,
+  target: ClaudeProxyTarget,
+  projectScope = false,
+): ConnectResult {
+  const notes: string[] = [];
+  // One routing mode per scope: undo a base-URL connection first.
+  const baseFile = claudeSettingsFile(paths, projectScope);
+  const baseRecord = readState(paths)[stateKey('claude', baseFile)];
+  if (baseRecord && !baseRecord.proxyEnv) {
+    const undone = disconnectClaude(paths, projectScope);
+    if (undone.outcome === 'disconnected') {
+      notes.push(`Removed the ANTHROPIC_BASE_URL connection from ${baseFile}.`);
+    }
+  }
+  const file = claudeProxySettingsFile(paths, projectScope);
+  const settings = readSettings(file);
+  const env = envOf(settings);
+  if (settings.env !== undefined && env === undefined) {
+    throw new ConnectError(`${file}: "env" is not an object`);
+  }
+  const wanted: Record<string, string> = {
+    HTTPS_PROXY: target.proxyUrl,
+    NODE_EXTRA_CA_CERTS: target.caFile,
+    NO_PROXY: CLAUDE_NO_PROXY,
+  };
+  // Task 69 in proxy mode: the project header reaches the gateway through
+  // the proxy, which strips it before anything goes to Anthropic.
+  const project = projectScope
+    ? projectFromHeader(basename(paths.cwd))
+    : undefined;
+  if (project !== undefined) {
+    const currentHeaders = env?.ANTHROPIC_CUSTOM_HEADERS;
+    wanted.ANTHROPIC_CUSTOM_HEADERS = withProjectHeader(
+      typeof currentHeaders === 'string' ? currentHeaders : undefined,
+      project,
+    );
+  } else if (projectScope) {
+    notes.push(
+      `The folder name "${basename(paths.cwd)}" is not a plain project name, ` +
+        'so no x-aipp-project header was written and the default data ' +
+        'regions apply (docs/eligibility.md).',
+    );
+  }
+  const state = readState(paths);
+  const key = stateKey('claude', file);
+  const prior = state[key]?.proxyEnv;
+  if (Object.entries(wanted).every(([k, v]) => env?.[k] === v)) {
+    return { tool: 'claude', file, outcome: 'already' };
+  }
+  const proxyEnv: Record<string, { previous: string | null; written: string }> =
+    {};
+  for (const [k, v] of Object.entries(wanted)) {
+    const current = env?.[k];
+    proxyEnv[k] = {
+      // A reconnect (new token after a rotation) keeps the pre-aipp value.
+      // `null` (no value before aipp) is a recorded answer, not a gap.
+      previous:
+        prior && k in prior
+          ? prior[k].previous
+          : typeof current === 'string'
+            ? current
+            : null,
+      written: sha256(v),
+    };
+  }
+  state[key] = {
+    tool: 'claude',
+    file,
+    url: redactProxyUrl(target.proxyUrl),
+    previous: null,
+    createdEnv: state[key]?.createdEnv ?? env === undefined,
+    proxyEnv,
+  };
+  backupOnce(file);
+  settings.env = { ...(env ?? {}), ...wanted };
+  writeSettings(file, settings);
+  writeState(paths, state);
+  // A base URL set by hand would still switch Remote Control off.
+  for (const f of new Set([file, baseFile, claudeSettingsFile(paths)])) {
+    const base = envOf(readSettings(f))?.ANTHROPIC_BASE_URL;
+    if (typeof base === 'string') {
+      notes.push(
+        `${f} still sets ANTHROPIC_BASE_URL=${base}; Remote Control stays off ` +
+          'until it is removed.',
+      );
+    }
+  }
+  return {
+    tool: 'claude',
+    file,
+    outcome: 'connected',
+    note: [
+      'New Claude Code sessions use the aipp proxy, with Remote Control available; running ones keep their connection.',
+      ...notes,
+    ].join(' '),
+  };
+}
+
+/** Undo {@link connectClaudeProxy}. */
+export function disconnectClaudeProxy(
+  paths: ConnectPaths,
+  projectScope = false,
+): ConnectResult {
+  const file = claudeProxySettingsFile(paths, projectScope);
+  const state = readState(paths);
+  const key = stateKey('claude', file);
+  const record = state[key];
+  if (!record?.proxyEnv) {
+    return { tool: 'claude', file, outcome: 'not-connected' };
+  }
+  const settings = readSettings(file);
+  const env = envOf(settings) ?? {};
+  const changed: string[] = [];
+  for (const [k, { previous, written }] of Object.entries(record.proxyEnv)) {
+    const current = env[k];
+    if (typeof current !== 'string' || sha256(current) !== written) {
+      changed.push(k);
+      continue;
+    }
+    if (previous === null) {
+      delete env[k];
+    } else {
+      env[k] = previous;
+    }
+  }
+  if (record.createdEnv && Object.keys(env).length === 0) {
+    delete settings.env;
+  } else {
+    settings.env = env;
+  }
+  writeSettings(file, settings);
+  delete state[key];
+  writeState(paths, state);
+  return {
+    tool: 'claude',
+    file,
+    outcome: changed.length > 0 ? 'changed' : 'disconnected',
+    ...(changed.length > 0
+      ? {
+          note: `${changed.join(', ')} changed since aipp wrote them; left as they are.`,
+        }
+      : {}),
+  };
 }
 
 // ---------------------------------------------------------------------- Codex

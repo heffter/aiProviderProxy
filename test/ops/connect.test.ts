@@ -21,9 +21,12 @@ import {
   codexBaseUrl,
   codexConfigFile,
   connectClaude,
+  connectClaudeProxy,
   connectCodex,
   disconnectClaude,
+  disconnectClaudeProxy,
   disconnectCodex,
+  redactProxyUrl,
   type ConnectPaths,
 } from '../../src/ops/connect/index.js';
 
@@ -315,5 +318,80 @@ describe('connect codex', () => {
     );
     expect(disconnectCodex(paths).outcome).toBe('changed');
     expect(readFileSync(file, 'utf8')).toContain('model_provider = "openai"');
+  });
+});
+
+describe('Claude Code proxy mode (Task 82)', () => {
+  const target = {
+    proxyUrl: 'http://aipp:secret-token@127.0.0.1:4101',
+    caFile: 'C:/aipp/proxy/ca.pem',
+  };
+  const read = (f: string) =>
+    JSON.parse(readFileSync(f, 'utf8')) as { env?: Record<string, string> };
+
+  it('restores the values that were there before', () => {
+    const file = claudeSettingsFile(paths);
+    mkdirSync(join(paths.home, '.claude'), { recursive: true });
+    writeFileSync(
+      file,
+      JSON.stringify({ env: { NO_PROXY: 'corp.local', KEEP: '1' } }),
+    );
+    expect(connectClaudeProxy(paths, target).outcome).toBe('connected');
+    expect(read(file).env?.NO_PROXY).toBe('localhost,127.0.0.1,::1');
+    expect(connectClaudeProxy(paths, target).outcome).toBe('already');
+    expect(disconnectClaudeProxy(paths).outcome).toBe('disconnected');
+    expect(read(file).env).toEqual({ NO_PROXY: 'corp.local', KEEP: '1' });
+  });
+
+  it('a reconnect with a new token still restores the pre-aipp state', () => {
+    const file = claudeSettingsFile(paths);
+    connectClaudeProxy(paths, target);
+    // Token rotation: same keys, new value.
+    connectClaudeProxy(paths, {
+      ...target,
+      proxyUrl: 'http://aipp:rotated-token@127.0.0.1:4101',
+    });
+    expect(read(file).env?.HTTPS_PROXY).toContain('rotated-token');
+    expect(disconnectClaudeProxy(paths).outcome).toBe('disconnected');
+    // Nothing was there before aipp, so nothing is left, not the old token.
+    expect(read(file).env).toBeUndefined();
+  });
+
+  it('leaves a value the user changed since, and says so', () => {
+    const file = claudeSettingsFile(paths);
+    connectClaudeProxy(paths, target);
+    const s = read(file);
+    s.env = { ...s.env, HTTPS_PROXY: 'http://corp-proxy:8080' };
+    writeFileSync(file, JSON.stringify(s));
+    const r = disconnectClaudeProxy(paths);
+    expect(r.outcome).toBe('changed');
+    expect(r.note).toContain('HTTPS_PROXY');
+    expect(read(file).env?.HTTPS_PROXY).toBe('http://corp-proxy:8080');
+    expect(read(file).env?.NODE_EXTRA_CA_CERTS).toBeUndefined();
+  });
+
+  it('warns about an ANTHROPIC_BASE_URL it did not write', () => {
+    const file = claudeSettingsFile(paths);
+    mkdirSync(join(paths.home, '.claude'), { recursive: true });
+    writeFileSync(file, JSON.stringify({ env: { ANTHROPIC_BASE_URL: URL } }));
+    const r = connectClaudeProxy(paths, target);
+    expect(r.note).toContain('Remote Control stays off');
+  });
+
+  it('base-URL mode: a reconnect to a new port does not restore aipp itself', () => {
+    expect(connectClaude(paths, URL).outcome).toBe('connected');
+    expect(connectClaude(paths, 'http://127.0.0.1:4200').outcome).toBe(
+      'connected',
+    );
+    expect(disconnectClaude(paths).outcome).toBe('disconnected');
+    expect(claudeBaseUrl(claudeSettingsFile(paths))).toBeUndefined();
+  });
+
+  it('hides the token in messages', () => {
+    expect(redactProxyUrl(target.proxyUrl)).toBe(
+      'http://aipp:***@127.0.0.1:4101',
+    );
+    expect(connectClaude(paths, URL).outcome).toBe('connected');
+    expect(disconnectClaude(paths).outcome).toBe('disconnected');
   });
 });

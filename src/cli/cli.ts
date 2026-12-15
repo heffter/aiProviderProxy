@@ -112,13 +112,17 @@ import {
 import {
   ConnectError,
   claudeBaseUrl,
+  claudeProxySettingsFile,
+  claudeProxyUrl,
   claudeSettingsFile,
   codexAuthMode,
   codexBaseUrl,
   codexConfigFile,
   connectClaude,
+  connectClaudeProxy,
   connectCodex,
   disconnectClaude,
+  disconnectClaudeProxy,
   disconnectCodex,
   type ConnectPaths,
   type ConnectResult,
@@ -131,6 +135,15 @@ import {
   type ServiceHost,
 } from '../ops/service/install.js';
 import { spawn, spawnSync } from 'node:child_process';
+import { X509Certificate } from 'node:crypto';
+import { connect as netConnect } from 'node:net';
+import { PROXY_USER } from '../proxy/server.js';
+import {
+  INTERCEPT_HOSTS,
+  initProxyState,
+  loadProxyState,
+  proxyFiles,
+} from '../proxy/state.js';
 import { homedir } from 'node:os';
 import { isLoopbackHost } from '../config/loader.js';
 import { gatewayCouncil, serveMcp } from '../council/mcp.js';
@@ -193,6 +206,8 @@ export interface CliDeps {
   startGateway?: (io: CliIO, configFile?: string) => Promise<number>;
   /** Whether the gateway answers at a base URL; injected in tests (Task 66). */
   probeHealth?: (baseUrl: string) => Promise<boolean>;
+  /** Port probe for the Claude Code proxy (Task 82); tests inject one. */
+  probePort?: (host: string, port: number) => Promise<boolean>;
   /** Runs service-manager commands; injected in tests (Task 66). */
   serviceHost?: ServiceHost;
   /** The user's home, working directory and %APPDATA%; injected in tests. */
@@ -310,8 +325,9 @@ function helpText(): string {
     '  savings [--days n]        Naive routing savings, overall and per session',
     '  doctor                    Check versions, exposure, durability and credentials',
     '  mesh status|on|off        Toggle the local mesh learning store',
-    '  connect claude|codex      Point Claude Code or Codex at the gateway (--status, --project)',
+    '  connect claude|codex      Point Claude Code or Codex at aipp (--status, --project, --base-url)',
     '  disconnect claude|codex   Put back what the tool used before connect',
+    '  proxy init|status         The Claude Code proxy: create its authority and token, or show it',
     '  service install|uninstall Start the gateway at logon, or stop doing so',
     '  service status|template   Show whether it is installed, or print a definition',
     '  migrate-from-relayplane   Import an existing ~/.relayplane install',
@@ -1038,9 +1054,98 @@ async function cmdBalance(
   }
 }
 
+/**
+ * `aipp proxy init [--rotate]` and `aipp proxy status` (Task 82): the Claude
+ * Code proxy's authority and token. `connect claude` runs init itself; a
+ * rotation needs `aipp connect claude` again so Claude Code gets the new
+ * token, and a gateway restart so the proxy loads it.
+ */
+async function cmdProxy(
+  args: string[],
+  io: CliIO,
+  file: string,
+  deps: CliDeps,
+): Promise<number> {
+  const sub = args[0];
+  if (
+    !(sub === 'init' || sub === 'status') ||
+    args.slice(1).some((a) => a !== '--rotate') ||
+    (sub === 'status' && args.length > 1)
+  ) {
+    io.err('usage: aipp proxy init [--rotate] | aipp proxy status');
+    return 2;
+  }
+  try {
+    const { config } = loadConfig(file);
+    const files = proxyFiles(configHome());
+    if (sub === 'init') {
+      const r = initProxyState(configHome(), {
+        rotate: args.includes('--rotate'),
+      });
+      for (const f of r.unsecured) {
+        io.err(
+          `warning: could not restrict ${f} to your user; check its permissions`,
+        );
+      }
+      io.out(
+        r.created
+          ? `proxy: authority and token written to ${files.dir}`
+          : `proxy: already initialized (${files.dir}); --rotate replaces both`,
+      );
+      if (r.created) {
+        io.out(
+          '  Run aipp connect claude again for each connected scope, then restart the gateway.',
+        );
+      }
+      return 0;
+    }
+    const state = loadProxyState(configHome());
+    const listening = await (deps.probePort ?? defaultPortProbe)(
+      config.proxy.host,
+      config.proxy.port,
+    );
+    io.out(
+      `proxy: ${config.proxy.enabled ? 'enabled' : 'disabled'} in config, ` +
+        `${state ? 'initialized' : 'not initialized'}, port ${config.proxy.port} ` +
+        `${listening ? 'answering' : 'not answering'}`,
+    );
+    if (state) {
+      const cert = new X509Certificate(state.authority.certPem);
+      io.out(`  authority: ${cert.subject.replace(/^CN=/, '')}`);
+      io.out(`  valid until ${cert.validTo}; certificate ${files.caCert}`);
+      io.out(
+        `  intercepts: ${INTERCEPT_HOSTS.join(', ')}; every other host is tunnelled unread`,
+      );
+    }
+    return 0;
+  } catch (err) {
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  }
+}
+
 const CONNECT_USAGE =
-  'usage: aipp connect claude [--project] | aipp connect codex | aipp connect --status\n' +
+  'usage: aipp connect claude [--project] [--base-url] | aipp connect codex | aipp connect --status\n' +
   '       aipp disconnect claude [--project] | aipp disconnect codex';
+
+/** A host for a URL: IPv6 literals go in brackets. */
+function urlHost(host: string): string {
+  return host.includes(':') ? `[${host}]` : host;
+}
+
+/** Whether something accepts TCP connections on host:port (2 s timeout). */
+function defaultPortProbe(host: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = netConnect({ host, port });
+    const done = (ok: boolean) => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(2000, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
+}
 
 /** Probe the gateway's health endpoint (3 s timeout). */
 async function defaultProbe(baseUrl: string): Promise<boolean> {
@@ -1091,13 +1196,17 @@ async function cmdConnect(
 ): Promise<number> {
   const tool = args[0] as ConnectTool | '--status' | undefined;
   const project = args.includes('--project');
-  const extra = args.slice(1).filter((a) => a !== '--project');
+  const baseUrlMode = args.includes('--base-url');
+  const extra = args
+    .slice(1)
+    .filter((a) => a !== '--project' && a !== '--base-url');
   if (
     (tool !== 'claude' &&
       tool !== 'codex' &&
       !(connect && tool === '--status')) ||
     extra.length > 0 ||
-    (project && tool !== 'claude')
+    (project && tool !== 'claude') ||
+    (baseUrlMode && (tool !== 'claude' || !connect))
   ) {
     io.err(CONNECT_USAGE);
     return 2;
@@ -1109,11 +1218,24 @@ async function cmdConnect(
     if (tool === '--status') {
       const up = await (deps.probeHealth ?? defaultProbe)(url);
       io.out(`gateway ${url}: ${up ? 'answering' : 'not answering'}`);
-      const user = claudeSettingsFile(paths);
-      const proj = claudeSettingsFile(paths, true);
-      io.out(`claude (user):    ${claudeBaseUrl(user) ?? 'direct'}  ${user}`);
-      if (proj !== user) {
-        io.out(`claude (project): ${claudeBaseUrl(proj) ?? 'direct'}  ${proj}`);
+      const describe = (projectScope: boolean): string => {
+        const base = claudeSettingsFile(paths, projectScope);
+        const local = claudeProxySettingsFile(paths, projectScope);
+        const proxied = claudeProxyUrl(local);
+        const baseUrl = claudeBaseUrl(base);
+        if (proxied && baseUrl) {
+          return `proxy ${proxied} AND base URL ${baseUrl} (Remote Control off)  ${local}`;
+        }
+        if (proxied) {
+          return `proxy ${proxied} (Remote Control available)  ${local}`;
+        }
+        return baseUrl
+          ? `${baseUrl} (base URL; Remote Control off)  ${base}`
+          : `direct  ${base}`;
+      };
+      io.out(`claude (user):    ${describe(false)}`);
+      if (claudeSettingsFile(paths, true) !== claudeSettingsFile(paths)) {
+        io.out(`claude (project): ${describe(true)}`);
       }
       const mode = codexAuthMode(paths);
       io.out(
@@ -1123,12 +1245,56 @@ async function cmdConnect(
       return 0;
     }
     if (!connect) {
+      if (tool === 'claude') {
+        // Either mode may be active; undo whichever aipp recorded.
+        const proxied = disconnectClaudeProxy(paths, project);
+        const based = disconnectClaude(paths, project);
+        const done = [proxied, based].filter(
+          (r) => r.outcome !== 'not-connected',
+        );
+        for (const r of done.length > 0 ? done : [based]) {
+          printConnect(io, r);
+        }
+      } else {
+        printConnect(io, disconnectCodex(paths));
+      }
+      return 0;
+    }
+    if (tool === 'claude' && !baseUrlMode && config.proxy.enabled) {
+      if (!(await (deps.probeHealth ?? defaultProbe)(url))) {
+        io.err(
+          `error: no gateway answers at ${url}. Start it first (aipp start, or ` +
+            'aipp service install), so Claude Code is never pointed at a dead proxy.',
+        );
+        return 1;
+      }
+      const init = initProxyState(configHome());
+      for (const f of init.unsecured) {
+        io.err(
+          `warning: could not restrict ${f} to your user; check its permissions`,
+        );
+      }
+      const proxyUrl = `http://${PROXY_USER}:${init.state.token}@${urlHost(config.proxy.host)}:${config.proxy.port}`;
       printConnect(
         io,
-        tool === 'claude'
-          ? disconnectClaude(paths, project)
-          : disconnectCodex(paths),
+        connectClaudeProxy(
+          paths,
+          { proxyUrl, caFile: init.state.files.caCert },
+          project,
+        ),
       );
+      if (
+        init.created ||
+        !(await (deps.probePort ?? defaultPortProbe)(
+          config.proxy.host,
+          config.proxy.port,
+        ))
+      ) {
+        io.out(
+          '  The gateway starts the proxy when it starts: restart it now ' +
+            '(stop and start aipp, or log off and on with the service).',
+        );
+      }
       return 0;
     }
     if (!isLoopbackHost(config.server.host)) {
@@ -1673,6 +1839,8 @@ export async function runCli(
       return cmdQuota(args, io, file);
     case 'balance':
       return cmdBalance(io, file);
+    case 'proxy':
+      return cmdProxy(args, io, file, deps);
     case 'savings':
       return cmdSavings(args, io, file);
     case 'window-burn':

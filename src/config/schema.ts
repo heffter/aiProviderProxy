@@ -674,10 +674,27 @@ export const storageSchema = z
   })
   .prefault({});
 
+/**
+ * The Claude Code proxy (Task 82, D-022): an HTTPS proxy Claude Code uses
+ * instead of `ANTHROPIC_BASE_URL`, so Remote Control stays available while
+ * aipp routes its requests. On by default: the gateway starts it and, on
+ * its first start, creates its authority and token, which nothing trusts
+ * until `aipp connect claude` names them in Claude Code's settings.
+ * Loopback only: a non-loopback host is refused at startup.
+ */
+export const proxySchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    host: z.string().min(1).default('127.0.0.1'),
+    port: port.default(4101),
+  })
+  .strict();
+
 export const configSchema = z
   .object({
     version: z.literal(CONFIG_VERSION).default(CONFIG_VERSION),
     server: serverSchema.prefault({}),
+    proxy: proxySchema.prefault({}),
     protocols: protocolsSchema.prefault({}),
     providers: providersSchema.prefault({}),
     models: modelsSchema.prefault({}),

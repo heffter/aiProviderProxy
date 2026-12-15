@@ -1,0 +1,312 @@
+/**
+ * The Claude Code proxy (Task 82, D-022): Remote Control and aipp routing in
+ * the same session.
+ *
+ * Claude Code turns Remote Control off when `ANTHROPIC_BASE_URL` points at a
+ * gateway, but supports an HTTPS proxy with its own certificate authority.
+ * So Claude Code keeps `api.anthropic.com` as its endpoint and sends its
+ * traffic through this proxy:
+ *
+ * - Every CONNECT must carry the proxy token (Basic proxy authentication,
+ *   constant-time compare); anything else gets 407 and nothing is opened.
+ * - `api.anthropic.com` is opened with a certificate from aipp's own
+ *   authority (name-constrained to that host). `POST /v1/messages` and
+ *   `POST /v1/messages/count_tokens` go to the aipp gateway, which routes
+ *   them as it routes any Claude Code request. Every other request on that
+ *   host (OAuth, Remote Control, settings, telemetry) is relayed to Anthropic
+ *   unchanged, byte for byte, including streams and upgrades.
+ * - Every other host is tunnelled without being opened.
+ *
+ * Nothing here logs a header or a body; the log has method, path, status and
+ * host names.
+ */
+
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+import tls from 'node:tls';
+import type { AddressInfo } from 'node:net';
+import { timingSafeEqualStr } from '../config/security.js';
+import { issueServerCert, type IssuedCert } from './certs.js';
+
+/** Paths sent to the aipp gateway instead of Anthropic. */
+export const GATEWAY_PATHS: ReadonlySet<string> = new Set([
+  '/v1/messages',
+  '/v1/messages/count_tokens',
+]);
+
+/** The username in the proxy URL; the token is the password. */
+export const PROXY_USER = 'aipp';
+
+/** Settings for {@link createClaudeProxy}. */
+export interface ClaudeProxyOptions {
+  host: string;
+  port: number;
+  /** The proxy password. */
+  token: string;
+  /** The certificate authority (name-constrained). */
+  authority: IssuedCert;
+  /** Hosts opened by the proxy; all others are tunnelled. */
+  interceptHosts: readonly string[];
+  /** The aipp gateway, e.g. `http://127.0.0.1:4100`. */
+  gatewayUrl: string;
+  /** The gateway access token, when the gateway requires one. */
+  gatewayToken?: string;
+  /** Where intercepted non-gateway requests go; tests point it elsewhere. */
+  upstream?: { port?: number; ca?: string; host?: string };
+  /** One line per event; never receives a header or body. */
+  log?: (line: string) => void;
+}
+
+/** A running proxy. */
+export interface ClaudeProxy {
+  listen(): Promise<{ host: string; port: number }>;
+  close(): Promise<void>;
+}
+
+/** The value Claude Code sends in Proxy-Authorization. */
+export function proxyAuthorization(token: string): string {
+  return `Basic ${Buffer.from(`${PROXY_USER}:${token}`).toString('base64')}`;
+}
+
+/** Hop-by-hop and aipp-only headers never relayed to Anthropic. */
+const DROP_TO_ANTHROPIC = new Set(['proxy-authorization', 'proxy-connection']);
+
+function anthropicHeaders(
+  headers: http.IncomingHttpHeaders,
+): http.OutgoingHttpHeaders {
+  const out: http.OutgoingHttpHeaders = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (!DROP_TO_ANTHROPIC.has(k) && !k.startsWith('x-aipp-')) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+/**
+ * Create the proxy. It does not listen until {@link ClaudeProxy.listen}.
+ */
+export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
+  const log = options.log ?? (() => undefined);
+  const expected = proxyAuthorization(options.token);
+  const gateway = new URL(options.gatewayUrl);
+  const intercept = new Set(options.interceptHosts);
+
+  // One TLS context per intercepted host, from a fresh short-lived certificate.
+  const contexts = new Map<string, tls.SecureContext>();
+  for (const host of intercept) {
+    const leaf = issueServerCert(options.authority, host);
+    contexts.set(
+      host,
+      tls.createSecureContext({ key: leaf.keyPem, cert: leaf.certPem }),
+    );
+  }
+
+  /** Relay a request decrypted from an intercepted connection. */
+  function relay(
+    host: string,
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): void {
+    const path = (req.url ?? '/').split('?')[0];
+    const toGateway = req.method === 'POST' && GATEWAY_PATHS.has(path);
+    const onResponse = (up: http.IncomingMessage) => {
+      log(
+        `${toGateway ? 'gateway' : host} ${req.method} ${path} -> ${up.statusCode}`,
+      );
+      res.writeHead(up.statusCode ?? 502, up.rawHeaders);
+      up.pipe(res);
+    };
+    const onError = (err: NodeJS.ErrnoException) => {
+      log(
+        `${toGateway ? 'gateway' : host} ${req.method} ${path} failed ${err.code ?? 'error'}`,
+      );
+      if (!res.headersSent) {
+        res.writeHead(502, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            type: 'error',
+            error: {
+              type: 'api_error',
+              message: toGateway
+                ? 'aipp proxy: the aipp gateway is not answering'
+                : `aipp proxy: ${host} could not be reached`,
+            },
+          }),
+        );
+      } else {
+        res.destroy();
+      }
+    };
+    let up: http.ClientRequest;
+    if (toGateway) {
+      // The gateway sees the request as Claude Code would send it with
+      // ANTHROPIC_BASE_URL: same path, headers and body.
+      const headers: http.OutgoingHttpHeaders = { ...req.headers };
+      delete headers['proxy-authorization'];
+      headers.host = gateway.host;
+      if (options.gatewayToken) {
+        headers['x-aipp-token'] = options.gatewayToken;
+      }
+      up = http.request(
+        {
+          host: gateway.hostname,
+          port: gateway.port || 80,
+          method: req.method,
+          path: req.url,
+          headers,
+        },
+        onResponse,
+      );
+    } else {
+      up = https.request(
+        {
+          host: options.upstream?.host ?? host,
+          servername: host,
+          port: options.upstream?.port ?? 443,
+          method: req.method,
+          path: req.url,
+          headers: anthropicHeaders(req.headers),
+          ...(options.upstream?.ca ? { ca: options.upstream.ca } : {}),
+        },
+        onResponse,
+      );
+    }
+    up.on('error', onError);
+    req.on('error', () => up.destroy());
+    req.pipe(up);
+  }
+
+  /** Splice an upgrade (WebSocket) straight through to Anthropic. */
+  function spliceUpgrade(
+    host: string,
+    req: http.IncomingMessage,
+    socket: net.Socket,
+    head: Buffer,
+  ): void {
+    const path = (req.url ?? '/').split('?')[0];
+    const up = tls.connect({
+      host: options.upstream?.host ?? host,
+      port: options.upstream?.port ?? 443,
+      servername: host,
+      ALPNProtocols: ['http/1.1'],
+      ...(options.upstream?.ca ? { ca: options.upstream.ca } : {}),
+    });
+    up.on('secureConnect', () => {
+      let raw = `${req.method} ${req.url} HTTP/1.1\r\n`;
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        const name = req.rawHeaders[i].toLowerCase();
+        if (!DROP_TO_ANTHROPIC.has(name) && !name.startsWith('x-aipp-')) {
+          raw += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;
+        }
+      }
+      up.write(`${raw}\r\n`);
+      if (head.length > 0) {
+        up.write(head);
+      }
+      up.pipe(socket);
+      socket.pipe(up);
+      log(`${host} UPGRADE ${path} spliced`);
+    });
+    up.on('error', (err: NodeJS.ErrnoException) => {
+      log(`${host} UPGRADE ${path} failed ${err.code ?? 'error'}`);
+      socket.destroy();
+    });
+    socket.on('error', () => up.destroy());
+  }
+
+  // Requests decrypted from intercepted connections, one server per host.
+  const inner = new Map<string, http.Server>();
+  for (const host of intercept) {
+    const server = http.createServer((req, res) => relay(host, req, res));
+    server.on('upgrade', (req, socket, head) =>
+      spliceUpgrade(host, req, socket as net.Socket, head),
+    );
+    server.on('clientError', (_err, socket) => socket.destroy());
+    inner.set(host, server);
+  }
+
+  const tunnels = new Set<net.Socket>();
+  const outer = http.createServer((_req, res) => {
+    // Plain-HTTP proxying is not offered; Claude Code only uses CONNECT.
+    res.writeHead(405, { 'content-type': 'text/plain' });
+    res.end('aipp proxy: only CONNECT is supported\n');
+  });
+  outer.on('clientError', (_err, socket) => socket.destroy());
+  outer.on('connect', (req, client: net.Socket, head: Buffer) => {
+    client.on('error', () => client.destroy());
+    tunnels.add(client);
+    client.on('close', () => tunnels.delete(client));
+    const auth = String(req.headers['proxy-authorization'] ?? '');
+    const target = req.url ?? '';
+    if (!timingSafeEqualStr(auth, expected)) {
+      log(`CONNECT ${target} refused 407`);
+      client.end(
+        'HTTP/1.1 407 Proxy Authentication Required\r\n' +
+          'Proxy-Authenticate: Basic realm="aipp"\r\n' +
+          'Content-Length: 0\r\n\r\n',
+      );
+      return;
+    }
+    const sep = target.lastIndexOf(':');
+    const host = sep > 0 ? target.slice(0, sep) : target;
+    const port = Number(sep > 0 ? target.slice(sep + 1) : 443);
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+      client.end('HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+    const server = port === 443 ? inner.get(host) : undefined;
+    const context = contexts.get(host);
+    if (server && context) {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      const secure = new tls.TLSSocket(client, {
+        isServer: true,
+        secureContext: context,
+        ALPNProtocols: ['http/1.1'],
+      });
+      secure.on('error', () => secure.destroy());
+      if (head.length > 0) {
+        client.unshift(head);
+      }
+      server.emit('connection', secure);
+      return;
+    }
+    const upstream = net.connect(port, host, () => {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length > 0) {
+        upstream.write(head);
+      }
+      upstream.pipe(client);
+      client.pipe(upstream);
+    });
+    upstream.on('error', (err: NodeJS.ErrnoException) => {
+      log(`CONNECT ${host}:${port} failed ${err.code ?? 'error'}`);
+      if (client.writable) {
+        client.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+      }
+    });
+    client.on('close', () => upstream.destroy());
+  });
+
+  return {
+    listen: () =>
+      new Promise((resolve, reject) => {
+        outer.once('error', reject);
+        outer.listen(options.port, options.host, () => {
+          const a = outer.address() as AddressInfo;
+          resolve({ host: a.address, port: a.port });
+        });
+      }),
+    close: () =>
+      new Promise((resolve) => {
+        for (const s of tunnels) {
+          s.destroy();
+        }
+        for (const s of inner.values()) {
+          s.close();
+        }
+        outer.close(() => resolve());
+      }),
+  };
+}

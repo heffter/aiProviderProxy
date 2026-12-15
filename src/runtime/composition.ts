@@ -25,7 +25,7 @@
 import { join } from 'node:path';
 
 import { configHome, type Config } from '../config/index.js';
-import { resolveCredential } from '../config/credentials.js';
+import { resolveCredential, resolveSecret } from '../config/credentials.js';
 import { configureSqlite } from '../ops/sqlite.js';
 import { PRODUCT_NAME, PRODUCT_VERSION } from '../identity.js';
 import { createGateway, type Gateway } from '../gateway/server.js';
@@ -84,6 +84,13 @@ import {
   LIMITS_INGEST_PATH,
 } from '../integrations/tokemetry/index.js';
 
+import { createClaudeProxy, type ClaudeProxy } from '../proxy/server.js';
+import {
+  INTERCEPT_HOSTS,
+  initProxyState,
+  loadProxyState,
+} from '../proxy/state.js';
+
 // Re-exported so existing importers of the composition root keep working.
 export { resolveCredential };
 
@@ -113,6 +120,8 @@ export interface RuntimeOptions {
   now?: () => number;
   /** Warning sink for misconfiguration; defaults to stderr. */
   warn?: (message: string) => void;
+  /** Start the Claude Code proxy with the gateway (default true; tests off). */
+  startProxy?: boolean;
 }
 
 /** A composed, lifecycle-owning gateway ready to serve and shut down cleanly. */
@@ -532,13 +541,70 @@ export function createGatewayRuntime(
     contentBuffer,
   });
 
+  // The Claude Code proxy (Task 82): started with the gateway when enabled
+  // and bound to loopback. A failure to start it is reported and never
+  // stops the gateway.
+  let proxy: ClaudeProxy | undefined;
+  const startProxy = async (gatewayHost: string, gatewayPort: number) => {
+    if (!config.proxy.enabled || options.startProxy === false) {
+      return;
+    }
+    if (!['127.0.0.1', '::1', 'localhost'].includes(config.proxy.host)) {
+      warn(
+        `proxy: host ${config.proxy.host} is not loopback; the Claude Code proxy stays off`,
+      );
+      return;
+    }
+    // First start: create the authority and token here, so the first
+    // `aipp connect claude` needs no gateway restart. Nothing trusts the
+    // authority until `connect` writes NODE_EXTRA_CA_CERTS, and the proxy
+    // refuses every client without the token.
+    let state = loadProxyState(home);
+    if (!state) {
+      try {
+        const init = initProxyState(home);
+        state = init.state;
+        for (const f of init.unsecured) {
+          warn(`proxy: could not restrict ${f} to the current user`);
+        }
+      } catch (err) {
+        warn(`proxy: could not create its authority: ${String(err)}`);
+        return;
+      }
+    }
+    const target = ['0.0.0.0', '::'].includes(gatewayHost)
+      ? '127.0.0.1'
+      : gatewayHost;
+    const gatewayToken = resolveSecret(config.server.accessToken);
+    proxy = createClaudeProxy({
+      host: config.proxy.host,
+      port: config.proxy.port,
+      token: state.token,
+      authority: state.authority,
+      interceptHosts: INTERCEPT_HOSTS,
+      gatewayUrl: `http://${target.includes(':') ? `[${target}]` : target}:${gatewayPort}`,
+      ...(gatewayToken ? { gatewayToken } : {}),
+    });
+    try {
+      const bound = await proxy.listen();
+      warn(`proxy: Claude Code proxy listening on ${bound.host}:${bound.port}`);
+    } catch (err) {
+      warn(
+        `proxy: could not listen on ${config.proxy.host}:${config.proxy.port}: ${String(err)}`,
+      );
+      proxy = undefined;
+    }
+  };
+
   let stopped = false;
   const runtime: GatewayRuntime = {
     gateway,
     sinks,
     outbox,
     async listen() {
-      return gateway.listen();
+      const bound = await gateway.listen();
+      await startProxy(bound.host, bound.port);
+      return bound;
     },
     async stop() {
       if (stopped) {
@@ -546,6 +612,7 @@ export function createGatewayRuntime(
       }
       stopped = true;
       // 1. Stop accepting new work.
+      await proxy?.close();
       gateway.close();
       // 2. Stop the export pump so no new flush starts during teardown.
       if (pump) {

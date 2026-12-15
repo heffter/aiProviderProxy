@@ -6,6 +6,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -60,9 +61,11 @@ afterEach(() => {
 const settings = () => join(root, 'home', '.claude', 'settings.json');
 
 describe('aipp connect', () => {
-  it('connects Claude Code to the configured loopback port and back', async () => {
+  it('connects Claude Code to the configured loopback port and back (--base-url)', async () => {
     const { io, out } = capture();
-    expect(await runCli(['connect', 'claude'], { ...deps, io })).toBe(0);
+    expect(
+      await runCli(['connect', 'claude', '--base-url'], { ...deps, io }),
+    ).toBe(0);
     expect(deps.probed).toEqual(['http://127.0.0.1:4100']);
     expect(claudeBaseUrl(settings())).toBe('http://127.0.0.1:4100');
     expect(out[0]).toContain('claude: now uses the gateway');
@@ -72,7 +75,7 @@ describe('aipp connect', () => {
       await runCli(['connect', '--status'], { ...deps, io: status.io }),
     ).toBe(0);
     expect(status.out.join('\n')).toContain(
-      'claude (user):    http://127.0.0.1:4100',
+      'claude (user):    http://127.0.0.1:4100 (base URL; Remote Control off)',
     );
 
     expect(await runCli(['disconnect', 'claude'], { ...deps, io })).toBe(0);
@@ -106,7 +109,7 @@ describe('aipp connect', () => {
       }),
     );
     const { io, err } = capture();
-    const code = await runCli(['connect', 'claude'], {
+    const code = await runCli(['connect', 'claude', '--base-url'], {
       ...deps,
       io,
       configFile,
@@ -162,5 +165,136 @@ describe('aipp service', () => {
     const { io, err } = capture();
     expect(await runCli(['service', 'bogus'], { ...deps, io })).toBe(2);
     expect(err[0]).toContain('usage: aipp service install');
+  });
+});
+
+describe('aipp connect claude, proxy mode (Task 82)', () => {
+  const userSettings = () =>
+    JSON.parse(readFileSync(settings(), 'utf8')) as {
+      env?: Record<string, string>;
+    };
+  const token = () =>
+    readFileSync(join(root, 'aipp', 'proxy', 'token'), 'utf8').trim();
+
+  it('is the default: writes the proxy, its authority and NO_PROXY, and undoes them', async () => {
+    const { io, out } = capture();
+    const code = await runCli(['connect', 'claude'], {
+      ...deps,
+      io,
+      probePort: async () => false,
+    });
+    expect(code).toBe(0);
+    const env = userSettings().env ?? {};
+    expect(env.HTTPS_PROXY).toBe(`http://aipp:${token()}@127.0.0.1:4101`);
+    expect(env.NODE_EXTRA_CA_CERTS).toBe(join(root, 'aipp', 'proxy', 'ca.pem'));
+    expect(env.NO_PROXY).toBe('localhost,127.0.0.1,::1');
+    expect(env.ANTHROPIC_BASE_URL).toBeUndefined();
+    expect(out.join('\n')).toContain('Remote Control available');
+    // A new authority means the running gateway has no proxy yet.
+    expect(out.join('\n')).toContain('restart it now');
+    // The token never reaches aipp's own connect state.
+    const state = readFileSync(
+      join(root, 'aipp', 'connect-state.json'),
+      'utf8',
+    );
+    expect(state).not.toContain(token());
+
+    const status = capture();
+    await runCli(['connect', '--status'], { ...deps, io: status.io });
+    const line = status.out.find((l) => l.startsWith('claude (user)')) ?? '';
+    expect(line).toContain('proxy http://aipp:***@127.0.0.1:4101');
+    expect(line).not.toContain(token());
+
+    expect(await runCli(['disconnect', 'claude'], { ...deps, io })).toBe(0);
+    expect(userSettings().env).toBeUndefined();
+  });
+
+  it('writes project scope to settings.local.json, never settings.json', async () => {
+    const { io } = capture();
+    await runCli(['connect', 'claude', '--project'], {
+      ...deps,
+      io,
+      probePort: async () => true,
+    });
+    const local = join(root, 'repo', '.claude', 'settings.local.json');
+    expect(readFileSync(local, 'utf8')).toContain('HTTPS_PROXY');
+    // The per-project data-region header rides along (Task 69).
+    expect(readFileSync(local, 'utf8')).toContain('x-aipp-project: repo');
+    expect(existsSync(join(root, 'repo', '.claude', 'settings.json'))).toBe(
+      false,
+    );
+  });
+
+  it('replaces a base-URL connection, which would switch Remote Control off', async () => {
+    const { io, out } = capture();
+    await runCli(['connect', 'claude', '--base-url'], { ...deps, io });
+    expect(claudeBaseUrl(settings())).toBe('http://127.0.0.1:4100');
+    await runCli(['connect', 'claude'], {
+      ...deps,
+      io,
+      probePort: async () => true,
+    });
+    expect(claudeBaseUrl(settings())).toBeUndefined();
+    expect(userSettings().env?.HTTPS_PROXY).toContain('@127.0.0.1:4101');
+    expect(out.join('\n')).toContain(
+      'Removed the ANTHROPIC_BASE_URL connection',
+    );
+    // And back: base-URL mode removes the proxy keys.
+    await runCli(['connect', 'claude', '--base-url'], { ...deps, io });
+    expect(userSettings().env?.HTTPS_PROXY).toBeUndefined();
+    expect(claudeBaseUrl(settings())).toBe('http://127.0.0.1:4100');
+  });
+
+  it('works with a LAN-bound gateway without writing its token anywhere', async () => {
+    mkdirSync(join(root, 'aipp'), { recursive: true });
+    const configFile = join(root, 'aipp', 'config.json');
+    writeFileSync(
+      configFile,
+      JSON.stringify({
+        version: 1,
+        server: {
+          host: '0.0.0.0',
+          port: 4100,
+          accessToken: 'tok-123456789012',
+        },
+      }),
+    );
+    const { io } = capture();
+    const code = await runCli(['connect', 'claude'], {
+      ...deps,
+      io,
+      configFile,
+      probePort: async () => true,
+    });
+    expect(code).toBe(0);
+    expect(readFileSync(settings(), 'utf8')).not.toContain('tok-123456789012');
+  });
+
+  it('aipp proxy init and status', async () => {
+    const init = capture();
+    expect(await runCli(['proxy', 'init'], { ...deps, io: init.io })).toBe(0);
+    expect(init.out[0]).toContain('authority and token written');
+    const first = token();
+    const again = capture();
+    await runCli(['proxy', 'init'], { ...deps, io: again.io });
+    expect(again.out[0]).toContain('already initialized');
+    expect(token()).toBe(first);
+    await runCli(['proxy', 'init', '--rotate'], { ...deps, io: again.io });
+    expect(token()).not.toBe(first);
+
+    const status = capture();
+    expect(
+      await runCli(['proxy', 'status'], {
+        ...deps,
+        io: status.io,
+        probePort: async () => true,
+      }),
+    ).toBe(0);
+    expect(status.out.join('\n')).toContain('initialized, port 4101 answering');
+    expect(status.out.join('\n')).toContain('intercepts: api.anthropic.com');
+    expect(status.out.join('\n')).not.toContain(token());
+    expect(await runCli(['proxy', 'bogus'], { ...deps, io: status.io })).toBe(
+      2,
+    );
   });
 });

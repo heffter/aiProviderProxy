@@ -121,3 +121,24 @@ constraint, given to Claude Code through `NODE_EXTRA_CA_CERTS`. One run of
    `HTTPS_PROXY` and `NODE_EXTRA_CA_CERTS` instead of `ANTHROPIC_BASE_URL`.
 5. Tests: CONNECT routing, the name constraint, pass-through of non-Messages
    paths, and upgrades. Then a live check of Remote Control.
+
+## Outcome, 2026-12-15
+
+Built as Task 82 and recorded as
+[D-022](../architecture/decisions/D-022-claude-proxy.md); the user guide is
+[remote-control.md](../remote-control.md). Differences from the plan above:
+
+- The proxy is **on by default** (owner: "why not enable the proxy by
+  default?"). The gateway creates its authority and token on its first start,
+  so the first `connect` needs no restart, and `connect claude` uses it
+  unless `--base-url` is given.
+- Project scope writes `.claude/settings.local.json`, not `settings.json`,
+  because the value carries the proxy token.
+- The proxy adds the gateway token (`server.accessToken`) itself, so a
+  LAN-bound gateway no longer blocks `connect claude`.
+- `connect-state.json` keeps a SHA-256 per written key, never the token.
+- Fixed on the way: a second `connect` (base-URL mode) recorded aipp's own
+  URL as the value to restore, which is why `disconnect` once put the gateway
+  URL back.
+- Still to confirm in use: Remote Control with `ANTHROPIC_CUSTOM_HEADERS`
+  present (project scope), which Anthropic does not document.

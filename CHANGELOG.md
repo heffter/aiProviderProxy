@@ -6,6 +6,21 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Claude Code proxy mode, with Remote Control (Task 82, D-022). aipp runs a
+  local HTTPS proxy (`proxy` config, `127.0.0.1:4101`, on by default) and
+  `aipp connect claude` now points Claude Code at it with `HTTPS_PROXY`,
+  `NODE_EXTRA_CA_CERTS` and `NO_PROXY` instead of `ANTHROPIC_BASE_URL`, so
+  Claude Code keeps `api.anthropic.com` as its endpoint and Remote Control
+  stays available. The proxy opens only `api.anthropic.com`, sends only
+  `POST /v1/messages` and `/v1/messages/count_tokens` to the gateway, relays
+  everything else to Anthropic unchanged and tunnels other hosts unread. It
+  needs a token (Basic auth, 407 without it), and its certificate authority
+  is name-constrained to `api.anthropic.com`; key and token are restricted to
+  the user. New: `aipp proxy init [--rotate]`, `aipp proxy status`,
+  `aipp connect claude --base-url` for the old mode. Project scope writes
+  `.claude/settings.local.json`. No new dependency. See
+  `docs/remote-control.md`.
+
 - `aipp balance` shows the money left on each provider account (Task 81):
   live from DeepSeek and OpenRouter, which publish a balance endpoint, and
   estimated elsewhere from `providers.<id>.prepaid` (amount and date) minus
@@ -156,6 +171,14 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 - `/v1/responses` and `/v1/chat/completions` use the retry, rotation and
   fallback hop loop of `/v1/messages`, with a distinct attempt id and budget
   admission per hop.
+
+### Changed
+
+- `aipp connect claude` uses proxy mode by default (Task 82); `--base-url`
+  keeps the previous behaviour. Connecting in one mode undoes the other for
+  the same scope, and `aipp connect --status` names the mode and whether
+  Remote Control is available. With the proxy, a LAN-bound gateway no longer
+  stops `connect`: the proxy adds the gateway token itself.
 
 ### Removed
 

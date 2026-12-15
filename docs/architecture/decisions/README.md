@@ -24,6 +24,7 @@ status.
 | [D-019](D-019-ergo.md)                       | Integrate Amazon Bedrock Ergo                                                      | OD-9                    | 39, 40   | Notes a deployment target for D-009        |
 | [D-020](D-020-deferral-register.md)          | Deferral register: work deferred from PRD v2.3, with revisit triggers              | -                       | 42 to 48 | New                                        |
 | [D-021](D-021-codex-passthrough.md)          | Pass-through of a ChatGPT-login Codex                                              | Decision 4 (2026-12-12) | 47       | Resolves D-020 item 47                     |
+| [D-022](D-022-claude-proxy.md)               | Claude Code reaches aipp through a local HTTPS proxy, keeping Remote Control       | 2026-12-15              | 82       | Replaces the base URL as `connect` default |
 
 ## Amendments to D-001 to D-010
 
