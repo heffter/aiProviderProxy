@@ -93,22 +93,34 @@ export interface EligibilityDecision {
 }
 
 /**
- * How specifically a record matches a tuple, or -1 when it does not: an exact
- * provider beats `*`, then an exact account beats `*`.
+ * How specifically a `{provider, account}` record matches a provider and
+ * account, or -1 when it does not: an exact provider beats `*`, then an exact
+ * account beats `*`. An omitted account means `default`. Shared with the
+ * content-use records (Task 80).
  */
+export function accountSpecificity(
+  record: { provider: string; account?: string },
+  provider: string,
+  account: string,
+): number {
+  const recordAccount = record.account ?? 'default';
+  if (
+    (record.provider !== '*' && record.provider !== provider) ||
+    (recordAccount !== '*' && recordAccount !== account)
+  ) {
+    return -1;
+  }
+  return (record.provider === '*' ? 0 : 2) + (recordAccount === '*' ? 0 : 1);
+}
+
+/** {@link accountSpecificity}, plus the credential class must match. */
 function specificity(
   record: EligibilityRecord,
   tuple: EligibilityTuple,
 ): number {
-  const account = record.account ?? 'default';
-  if (
-    record.credential !== tuple.credential ||
-    (record.provider !== '*' && record.provider !== tuple.provider) ||
-    (account !== '*' && account !== tuple.account)
-  ) {
-    return -1;
-  }
-  return (record.provider === '*' ? 0 : 2) + (account === '*' ? 0 : 1);
+  return record.credential === tuple.credential
+    ? accountSpecificity(record, tuple.provider, tuple.account)
+    : -1;
 }
 
 /** The most specific matching record; the first one wins a tie. */

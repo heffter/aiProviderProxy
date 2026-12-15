@@ -18,6 +18,7 @@ import {
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig, type Config } from '../../src/config/index.js';
 import { allowChinaHosted } from '../helpers/data-region.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
 import type {
@@ -95,7 +96,7 @@ function harness(
     return { ...r, body };
   };
   const gateway = createGateway({
-    config: extra.config ?? allowChinaHosted(defaultConfig()),
+    config: extra.config ?? attestNoTraining(allowChinaHosted(defaultConfig())),
     registry: buildProviderRegistry({ env }),
     transport,
     sleep: async () => {},
@@ -148,7 +149,7 @@ function cascade(
   models: string[],
   onBoundState?: 'reject' | 'transform',
 ): Config {
-  const config = allowChinaHosted(defaultConfig());
+  const config = attestNoTraining(allowChinaHosted(defaultConfig()));
   config.routing.mode = 'cascade';
   (config.routing.cascade as Record<string, unknown>).models = models;
   if (onBoundState) {
@@ -158,7 +159,7 @@ function cascade(
 }
 
 function complexity(): Config {
-  const config = allowChinaHosted(defaultConfig());
+  const config = attestNoTraining(allowChinaHosted(defaultConfig()));
   config.routing.mode = 'complexity';
   (config.routing.complexity as Record<string, unknown>).complex = 'glm-5.2';
   (config.routing.complexity as Record<string, unknown>).simple =

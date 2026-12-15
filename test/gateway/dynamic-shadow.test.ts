@@ -8,6 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGateway } from '../../src/gateway/server.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig } from '../../src/config/index.js';
 import type { Transport, TransportRequest } from '../../src/providers/types.js';
@@ -64,7 +65,7 @@ function setup(
   windowHeaders: Record<string, string> = {},
   tweak: (c: ReturnType<typeof defaultConfig>) => void = () => undefined,
 ) {
-  const config = defaultConfig();
+  const config = attestNoTraining(defaultConfig());
   config.routing.dynamic.mode = 'shadow';
   tweak(config);
   const sent: TransportRequest[] = [];
@@ -197,6 +198,34 @@ describe('dynamic routing shadow mode', () => {
     expect(none?.options.some((o) => o.id.startsWith('deepseek/'))).toBe(false);
     const oss = records().find((r) => r.sessionId === 'oss');
     expect(oss?.choice).toBe('deepseek/deepseek-chat');
+  });
+
+  it('never offers a provider without a no-training record (Task 80)', async () => {
+    const { send, records } = setup(
+      {
+        'anthropic-ratelimit-unified-5h-utilization': '1.0',
+        'anthropic-ratelimit-unified-5h-status': 'rejected',
+      },
+      (c) => {
+        c.routing.dynamic.qualityTiers = {
+          'deepseek/deepseek-chat': {
+            tier: 'fast',
+            tools: true,
+            vision: true,
+            contextTokens: 128_000,
+          },
+        };
+        // Region allowed, but the fixture's attestation is withdrawn:
+        // DeepSeek falls back to unknown, which is refused.
+        c.routing.dataRegion.projects = { oss: ['us', 'cn'] };
+        c.routing.contentUse = [];
+      },
+    );
+    await send('warm');
+    await send('oss', 'fix the typo in README', { 'x-aipp-project': 'oss' });
+    const oss = records().find((r) => r.sessionId === 'oss');
+    expect(oss?.choice).toBe('openai/gpt-5-mini');
+    expect(oss?.options.some((o) => o.id.startsWith('deepseek/'))).toBe(false);
   });
 
   it('uses subscriptions.claude limits over the global ones (Task 77)', async () => {

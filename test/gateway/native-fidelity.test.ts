@@ -16,6 +16,7 @@ import {
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig, type Config } from '../../src/config/index.js';
 import { allowChinaHosted } from '../helpers/data-region.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 import type { Transport, TransportRequest } from '../../src/providers/types.js';
 import {
   jsonEqual,
@@ -73,7 +74,7 @@ function harness(
     headers?: Record<string, string>;
     body?: string;
   } = () => ({ status: 200 }),
-  config: Config = allowChinaHosted(defaultConfig()),
+  config: Config = attestNoTraining(allowChinaHosted(defaultConfig())),
 ) {
   const sent: TransportRequest[] = [];
   const transport: Transport = async (req) => {
@@ -198,7 +199,7 @@ describe('declared transformations', () => {
   });
 
   it('a fallback hop declares the model change with its trigger', async () => {
-    const config = allowChinaHosted(defaultConfig());
+    const config = attestNoTraining(allowChinaHosted(defaultConfig()));
     config.routing.mode = 'cascade';
     (config.routing.cascade as Record<string, unknown>).models = [
       'claude-haiku-4-5',

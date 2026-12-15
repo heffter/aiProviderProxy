@@ -15,6 +15,7 @@ import {
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig } from '../../src/config/index.js';
 import { allowChinaHosted } from '../helpers/data-region.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 import type { Config } from '../../src/config/index.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import { TokemetryOutbox } from '../../src/integrations/tokemetry/index.js';
@@ -34,7 +35,7 @@ const glmOk = JSON.stringify({
 });
 
 function cascade(models: string[], allowedFails: number): Config {
-  const config = allowChinaHosted(defaultConfig());
+  const config = attestNoTraining(allowChinaHosted(defaultConfig()));
   config.routing.mode = 'cascade';
   (config.routing.cascade as Record<string, unknown>).models = models;
   (config.routing.cooldown as Record<string, unknown>).allowedFails =
@@ -97,7 +98,7 @@ describe('provider cooldown skip', () => {
       headers: {},
       body: '{}',
     });
-    const config = allowChinaHosted(defaultConfig());
+    const config = attestNoTraining(allowChinaHosted(defaultConfig()));
     (config.routing.cooldown as Record<string, unknown>).allowedFails = 1;
     const deps: GatewayDeps = {
       config,

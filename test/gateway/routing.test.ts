@@ -16,6 +16,7 @@ import {
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig } from '../../src/config/index.js';
 import { allowChinaHosted } from '../helpers/data-region.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 import type { Config } from '../../src/config/index.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import { TokemetryOutbox } from '../../src/integrations/tokemetry/index.js';
@@ -29,7 +30,7 @@ const env = {
 
 function harness(
   transport: Transport,
-  config: Config = allowChinaHosted(defaultConfig()),
+  config: Config = attestNoTraining(allowChinaHosted(defaultConfig())),
 ) {
   const events: CanonicalUsageEvent[] = [];
   const sinks = new EventSinkRegistry();
@@ -92,7 +93,7 @@ describe('routing metadata on the usage event', () => {
 
 describe('complexity mode re-selects the primary', () => {
   function complexityConfig(): Config {
-    const config = allowChinaHosted(defaultConfig());
+    const config = attestNoTraining(allowChinaHosted(defaultConfig()));
     config.routing.mode = 'complexity';
     (config.routing.complexity as Record<string, unknown>).complex = 'glm-5.2';
     (config.routing.complexity as Record<string, unknown>).simple =

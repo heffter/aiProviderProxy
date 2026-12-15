@@ -46,6 +46,15 @@ export {
 } from './eligibility.js';
 
 export {
+  checkContentUse,
+  BUILTIN_CONTENT_USE,
+  type ContentUse,
+  type ContentUseDecision,
+  type ContentUseRecord,
+  type ContentUseTuple,
+} from './content-use.js';
+
+export {
   checkDowngrade,
   applyDowngradeHeaders,
   isReliabilityStatus,

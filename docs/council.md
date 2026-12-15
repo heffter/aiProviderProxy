@@ -45,7 +45,9 @@ cap, nothing runs.
 **Through the gateway.** Every stage is an ordinary `POST /v1/messages`
 through the gateway. It is routed, checked against the project's data
 regions ([eligibility.md](eligibility.md#data-regions-per-project)), sent with aipp's own provider
-keys, priced and recorded like any other request. A client's subscription
+keys, priced and recorded like any other request. A member whose provider
+may train on content, or has no content-use record, is refused
+([eligibility.md](eligibility.md#content-use-task-80)). A client's subscription
 token is never used for council calls (D-012).
 
 ## Configuration

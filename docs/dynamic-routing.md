@@ -20,7 +20,9 @@ later. Live mode is not built yet.
    vision when it has images, and a context window that fits the input.
    Its data region must also be allowed for the request's project
    ([eligibility.md](eligibility.md#data-regions-per-project)), so a
-   China-hosted model is proposed only to an allowlisted project.
+   China-hosted model is proposed only to an allowlisted project. Its
+   provider must also be recorded as not training on content
+   ([eligibility.md](eligibility.md#content-use-task-80)).
 3. **Cost, prompt cache included** (Task 70). Each option is priced per turn
    of the session:
    - a warm model, which is the requested one, reads `cachedShare` of the

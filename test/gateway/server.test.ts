@@ -14,6 +14,7 @@ import {
   type GatewayRequest,
 } from '../../src/gateway/server.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 import { ProviderRegistry } from '../../src/providers/registry.js';
 import { createAnthropicAdapter } from '../../src/providers/anthropic/index.js';
 import { defaultConfig } from '../../src/config/index.js';
@@ -59,7 +60,7 @@ function harness(transport: Transport, toolAuthorizer?: ToolAuthorizer) {
   });
   const outbox = new TokemetryOutbox({ database: new Database(':memory:') });
   const gateway = createGateway({
-    config: defaultConfig(),
+    config: attestNoTraining(defaultConfig()),
     registry: buildProviderRegistry({ env }),
     transport,
     sinks,
@@ -436,7 +437,7 @@ describe('errors', () => {
     const registry = new ProviderRegistry();
     registry.register(createAnthropicAdapter({ env }));
     const gateway = createGateway({
-      config: defaultConfig(),
+      config: attestNoTraining(defaultConfig()),
       registry,
       transport: async () => ({ status: 200, headers: {}, body: '{}' }),
     });

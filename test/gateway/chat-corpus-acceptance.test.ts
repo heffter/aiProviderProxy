@@ -25,6 +25,7 @@
 import { describe, it, expect } from 'vitest';
 import { join } from 'node:path';
 import { readCorpusCase } from '../../src/fixtures/corpus.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 import {
   createGateway,
   type GatewayRequest,
@@ -64,7 +65,7 @@ function gatewayReturning(response: {
     body: JSON.stringify(response.body),
   });
   return createGateway({
-    config: defaultConfig(),
+    config: attestNoTraining(defaultConfig()),
     registry: buildProviderRegistry({ env }),
     transport,
   });

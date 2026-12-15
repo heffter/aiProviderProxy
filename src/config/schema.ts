@@ -415,6 +415,27 @@ export const routingSchema = z
       )
       .default([]),
     /**
+     * What each provider/account does with session content sent with aipp's
+     * configured key (Task 80). Only `no-training` is dispatched; `unknown`
+     * and `training` are refused. Built-in records cover Anthropic, OpenAI
+     * and Bedrock (no-training) and Google (training: unbilled project); see
+     * src/routing/content-use.ts.
+     */
+    contentUse: z
+      .array(
+        z
+          .object({
+            provider: z.string().min(1),
+            account: z.string().min(1).optional(),
+            use: z.enum(['no-training', 'training', 'unknown']),
+            evidence: z.string().optional(),
+            reviewer: z.string().optional(),
+            date: z.string().optional(),
+          })
+          .strict(),
+      )
+      .default([]),
+    /**
      * Per-project data-region rule (Task 69, owner Decision 2): a hop is sent
      * only when its provider's region is allowed for the request's project
      * (`x-aipp-project`, written by `aipp connect --project`). China-hosted

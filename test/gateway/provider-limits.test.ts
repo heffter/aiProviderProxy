@@ -21,6 +21,7 @@ import {
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
 import type { Transport, TransportRequest } from '../../src/providers/types.js';
 import { allowChinaHosted } from '../helpers/data-region.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 
 const env = {
   ANTHROPIC_API_KEY: 'sk-ant-api03-envkey',
@@ -45,7 +46,7 @@ const claudeOk = JSON.stringify({
 });
 
 function cascade(): Config {
-  const config = allowChinaHosted(defaultConfig());
+  const config = attestNoTraining(allowChinaHosted(defaultConfig()));
   config.routing.mode = 'cascade';
   (config.routing.cascade as Record<string, unknown>).models = [
     'claude-sonnet-4-5',
@@ -146,7 +147,7 @@ describe('provider limits at the gateway (Task 77)', () => {
 
   it('refuses a model outside the list and never sends it', async () => {
     const { gateway, calls } = harness(
-      allowChinaHosted(defaultConfig()),
+      attestNoTraining(allowChinaHosted(defaultConfig())),
       tracker({ zai: lim({ models: ['glm-flash*'] }) }),
     );
     const res = await gateway.handle(messages('glm-5.2'));
@@ -157,7 +158,7 @@ describe('provider limits at the gateway (Task 77)', () => {
 
   it('never limits a subscription request', async () => {
     const { gateway, calls } = harness(
-      defaultConfig(),
+      attestNoTraining(defaultConfig()),
       tracker({ anthropic: lim({ budgetUsd: 5 }) }, { anthropic: 50 }),
     );
     const res = await gateway.handle(

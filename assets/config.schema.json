@@ -1752,6 +1752,45 @@
             "additionalProperties": false
           }
         },
+        "contentUse": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string",
+                "minLength": 1
+              },
+              "account": {
+                "type": "string",
+                "minLength": 1
+              },
+              "use": {
+                "type": "string",
+                "enum": [
+                  "no-training",
+                  "training",
+                  "unknown"
+                ]
+              },
+              "evidence": {
+                "type": "string"
+              },
+              "reviewer": {
+                "type": "string"
+              },
+              "date": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider",
+              "use"
+            ],
+            "additionalProperties": false
+          }
+        },
         "dataRegion": {
           "default": {},
           "type": "object",

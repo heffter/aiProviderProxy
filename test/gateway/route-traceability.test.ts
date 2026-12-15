@@ -35,6 +35,7 @@ import {
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig } from '../../src/config/index.js';
 import { allowChinaHosted } from '../helpers/data-region.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 import type { Config } from '../../src/config/index.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import { TokemetryOutbox } from '../../src/integrations/tokemetry/index.js';
@@ -67,7 +68,7 @@ const env = {
 const registry = buildModelRegistry();
 
 function plannerCtx(routing: Record<string, unknown>): RoutePlannerContext {
-  const config = allowChinaHosted(defaultConfig());
+  const config = attestNoTraining(allowChinaHosted(defaultConfig()));
   return {
     routing: {
       ...config.routing,
@@ -87,7 +88,7 @@ const glmOk = JSON.stringify({
 });
 
 function cascadeConfig(models: string[]): Config {
-  const config = allowChinaHosted(defaultConfig());
+  const config = attestNoTraining(allowChinaHosted(defaultConfig()));
   config.routing.mode = 'cascade';
   (config.routing.cascade as Record<string, unknown>).models = models;
   return config;

@@ -11,6 +11,7 @@ import {
   type GatewayRequest,
 } from '../../src/gateway/server.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 import { defaultConfig, type Config } from '../../src/config/index.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import { TokemetryOutbox } from '../../src/integrations/tokemetry/index.js';
@@ -30,7 +31,7 @@ const glmOk = JSON.stringify({
 });
 
 function cascadeConfig(): Config {
-  const config = defaultConfig();
+  const config = attestNoTraining(defaultConfig());
   config.routing.mode = 'cascade';
   (config.routing.cascade as Record<string, unknown>).models = [
     'claude-sonnet-4-5',
@@ -90,7 +91,10 @@ const toZai = (r: TransportRequest) => r.url.includes('z.ai');
 
 describe('data-region rule at the gateway (Task 69)', () => {
   it('refuses a China-hosted model by default and never calls it', async () => {
-    const { gateway, calls } = harness(defaultConfig(), () => 200);
+    const { gateway, calls } = harness(
+      attestNoTraining(defaultConfig()),
+      () => 200,
+    );
     const res = await gateway.handle(messages('glm-5.2'));
     expect(res.status).toBe(403);
     expect(calls).toHaveLength(0);
@@ -99,7 +103,7 @@ describe('data-region rule at the gateway (Task 69)', () => {
   });
 
   it('refuses it for a project that is not allowlisted', async () => {
-    const config = defaultConfig();
+    const config = attestNoTraining(defaultConfig());
     config.routing.dataRegion.projects = { aiProviderProxy: ['us', 'cn'] };
     const { gateway, calls } = harness(config, () => 200);
     const res = await gateway.handle(
@@ -111,7 +115,7 @@ describe('data-region rule at the gateway (Task 69)', () => {
   });
 
   it('sends it for an allowlisted project, without the project header', async () => {
-    const config = defaultConfig();
+    const config = attestNoTraining(defaultConfig());
     config.routing.dataRegion.projects = { aiProviderProxy: ['us', 'cn'] };
     const { gateway, calls } = harness(config, () => 200);
     const res = await gateway.handle(
@@ -138,7 +142,10 @@ describe('data-region rule at the gateway (Task 69)', () => {
   });
 
   it('never forwards the project header to a US provider either', async () => {
-    const { gateway, calls } = harness(defaultConfig(), () => 200);
+    const { gateway, calls } = harness(
+      attestNoTraining(defaultConfig()),
+      () => 200,
+    );
     await gateway.handle(
       messages('claude-sonnet-4-5', { 'x-aipp-project': 'secret-client' }),
     );

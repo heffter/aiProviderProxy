@@ -13,6 +13,7 @@ import {
   type GatewayRequest,
 } from '../../src/gateway/server.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 import { defaultConfig } from '../../src/config/index.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import { TokemetryOutbox } from '../../src/integrations/tokemetry/index.js';
@@ -55,7 +56,7 @@ function harness(transport: Transport, toolAuthorizer?: ToolAuthorizer) {
   });
   const outbox = new TokemetryOutbox({ database: new Database(':memory:') });
   const gateway = createGateway({
-    config: defaultConfig(),
+    config: attestNoTraining(defaultConfig()),
     registry: buildProviderRegistry({ env }),
     transport,
     sinks,

@@ -193,6 +193,24 @@ are rejected.
 | `date`        | unset    | Free text.                                |
 | `billingPool` | unset    | Free text.                                |
 
+### `routing.contentUse[]`
+
+What each provider does with session content sent with aipp's configured key
+(Task 80). Only `no-training` is dispatched; `training` and `unknown` are
+refused, and a provider without a record is `unknown`. Built-in records mark
+Anthropic, OpenAI and Bedrock `no-training` and Google `training`. See
+[eligibility.md](eligibility.md#content-use-task-80). Unknown keys are
+rejected.
+
+| Field      | Default  | Meaning                                                 |
+| ---------- | -------- | ------------------------------------------------------- |
+| `provider` | required | Provider id, or `*`.                                    |
+| `account`  | unset    | Account name, or `*`; unset means `default`.            |
+| `use`      | required | `no-training`, `training` or `unknown`.                 |
+| `evidence` | unset    | Free text: the terms page, billing state or contract.   |
+| `reviewer` | unset    | Free text.                                              |
+| `date`     | unset    | Free text.                                              |
+
 ### `routing.dynamic`
 
 Dynamic cheapest-adequate routing (Task 68). `shadow` records, once per

@@ -203,6 +203,7 @@ import {
   type CredentialClass,
   type EligibilityDecision,
 } from '../routing/eligibility.js';
+import { checkContentUse } from '../routing/content-use.js';
 import {
   checkDataRegion,
   PROJECT_HEADER,
@@ -1340,6 +1341,16 @@ export class Gateway {
     if (!isDispatchable(decision)) {
       return decision;
     }
+    // Task 80: session content goes only where the provider does not train
+    // on it; `unknown` is refused like `training`.
+    const contentUse = checkContentUse(this.deps.config.routing.contentUse, {
+      provider,
+      account: accountLabel ?? 'default',
+      credential,
+    });
+    if (!contentUse.allowed) {
+      return { status: 'disallowed', reason: contentUse.reason };
+    }
     // Task 69: the hop's data region must be allowed for the request's
     // project; refused hops join the eligibility exclusions like any other.
     const region = checkDataRegion(this.deps.config.routing.dataRegion, {
@@ -1445,7 +1456,8 @@ export class Gateway {
   private static eligibilityMessage(reasons: readonly string[]): string {
     return (
       'No eligible route: every candidate provider/account/credential is ' +
-      'disallowed, has no eligibility record (routing.eligibility), or is ' +
+      'disallowed, has no eligibility record (routing.eligibility), is not ' +
+      'known to keep content out of training (routing.contentUse), or is ' +
       "outside the project's data regions (routing.dataRegion). " +
       `Excluded: ${reasons.join(', ')}.`
     );
@@ -1649,9 +1661,16 @@ export class Gateway {
           model: id.slice(id.indexOf('/') + 1),
           project: projectFromHeader(header(headers, PROJECT_HEADER)),
         });
+        // Task 80: overflow runs on aipp's configured keys, so a provider
+        // that may train on content is never proposed.
+        const contentUse = checkContentUse(
+          this.deps.config.routing.contentUse,
+          { provider, account: 'default', credential: 'configured' },
+        );
         if (
           rates &&
           region.allowed &&
+          contentUse.allowed &&
           (this.deps.providerLimits?.check(
             provider,
             id.slice(id.indexOf('/') + 1),

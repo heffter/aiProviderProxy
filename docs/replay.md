@@ -44,6 +44,8 @@ are dropped. The requests go through the running gateway with aipp's own
 provider keys, so translation, routing and data-region rules apply. A real
 run sends real session content to the candidate providers. Without
 `--project` the default regions apply, which refuse China-hosted providers.
+A candidate whose provider may train on content, or has no content-use
+record, is refused too ([eligibility.md](eligibility.md#content-use-task-80)).
 
 ## What is scored
 

@@ -15,6 +15,7 @@ import {
   type GatewayRequest,
 } from '../../src/gateway/server.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 import { defaultConfig } from '../../src/config/index.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
@@ -67,7 +68,7 @@ function upstreamFrames(withStartUsage: boolean): string[] {
 function harness(
   frames: string[],
   failAfter?: number,
-  config = defaultConfig(),
+  config = attestNoTraining(defaultConfig()),
 ) {
   const events: CanonicalUsageEvent[] = [];
   const sinks = new EventSinkRegistry();
@@ -155,7 +156,7 @@ describe('client disconnect accounting', () => {
 
   it('estimates with the configured budget.admission.charsPerToken (Q6)', async () => {
     // One characters-per-token setting serves admission and abort estimates.
-    const config = defaultConfig();
+    const config = attestNoTraining(defaultConfig());
     config.budget.admission.charsPerToken = 2;
     const { gateway, events } = harness(
       upstreamFrames(true),
@@ -226,7 +227,7 @@ function abortingHarness(frames: string[]) {
     })(),
   });
   const gateway = createGateway({
-    config: defaultConfig(),
+    config: attestNoTraining(defaultConfig()),
     registry: buildProviderRegistry({ env }),
     transport,
     sinks,
@@ -286,7 +287,7 @@ describe('a client that leaves after the final event (Task 54.14)', () => {
       })(),
     })) as Transport;
     const gateway = createGateway({
-      config: defaultConfig(),
+      config: attestNoTraining(defaultConfig()),
       registry: buildProviderRegistry({
         env: { OPENAI_API_KEY: 'sk-openai-envkey' } as NodeJS.ProcessEnv,
       }),
@@ -336,7 +337,7 @@ describe('a translated stream the client leaves after the final event (Task 54.1
       })(),
     })) as Transport;
     const gateway = createGateway({
-      config: defaultConfig(),
+      config: attestNoTraining(defaultConfig()),
       registry: buildProviderRegistry({
         env: { DEEPSEEK_API_KEY: 'sk-deepseek-envkey' } as NodeJS.ProcessEnv,
       }),

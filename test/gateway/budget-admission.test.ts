@@ -18,6 +18,7 @@ import {
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig, type Config } from '../../src/config/index.js';
 import { allowChinaHosted } from '../helpers/data-region.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
 import type { Transport, TransportRequest } from '../../src/providers/types.js';
@@ -135,7 +136,8 @@ function harness(
     return { status: r.status, headers: {}, body };
   };
   const gateway = createGateway({
-    config: options.config ?? allowChinaHosted(defaultConfig()),
+    config:
+      options.config ?? attestNoTraining(allowChinaHosted(defaultConfig())),
     registry: buildProviderRegistry({ env }),
     transport,
     sinks,
@@ -297,7 +299,7 @@ describe('a hop that never reached the provider (Task 60.3)', () => {
       cause: Object.assign(new Error(code), { code }),
     });
   const noFallback = (() => {
-    const c = allowChinaHosted(defaultConfig());
+    const c = attestNoTraining(allowChinaHosted(defaultConfig()));
     c.routing.retry.maxRetries = 0;
     return c;
   })();
@@ -336,7 +338,7 @@ describe('a hop that never reached the provider (Task 60.3)', () => {
 
 describe('fallback hops are admitted separately', () => {
   it('a complete upstream error releases its liability, the winner settles', async () => {
-    const config = allowChinaHosted(defaultConfig());
+    const config = attestNoTraining(allowChinaHosted(defaultConfig()));
     config.routing.mode = 'cascade';
     (config.routing.cascade as Record<string, unknown>).models = [
       'claude-haiku-4-5',

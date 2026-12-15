@@ -13,6 +13,7 @@ import {
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig } from '../../src/config/index.js';
 import { allowChinaHosted } from '../helpers/data-region.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 import type { Transport } from '../../src/providers/types.js';
 
 const env = { ZAI_API_KEY: 'zk' } as NodeJS.ProcessEnv;
@@ -58,7 +59,7 @@ describe('GLM reasoning on the Messages surface', () => {
       };
     };
     const gateway = createGateway({
-      config: allowChinaHosted(defaultConfig()),
+      config: attestNoTraining(allowChinaHosted(defaultConfig())),
       registry: buildProviderRegistry({ env }),
       transport,
     });
@@ -101,7 +102,7 @@ describe('GLM reasoning on the Messages surface', () => {
       }),
     });
     const gateway = createGateway({
-      config: allowChinaHosted(defaultConfig()),
+      config: attestNoTraining(allowChinaHosted(defaultConfig())),
       registry: buildProviderRegistry({ env }),
       transport,
     });

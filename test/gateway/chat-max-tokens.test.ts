@@ -15,6 +15,7 @@ import { createGateway } from '../../src/gateway/server.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig } from '../../src/config/index.js';
 import { allowChinaHosted } from '../helpers/data-region.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 import type { Transport } from '../../src/providers/types.js';
 
 const env = {
@@ -47,7 +48,7 @@ function harness() {
     };
   };
   const gateway = createGateway({
-    config: allowChinaHosted(defaultConfig()),
+    config: attestNoTraining(allowChinaHosted(defaultConfig())),
     registry: buildProviderRegistry({ env }),
     transport,
   });

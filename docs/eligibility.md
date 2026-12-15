@@ -118,6 +118,65 @@ records on every hop, so a refused region is an exclusion like any other:
 
 A project's list replaces the default list. It does not add to it.
 
+## Content use (Task 80)
+
+Every request carries session content: prompts, files, tool output. Some
+provider endpoints may use that content to improve their products and let
+people read it, for example the Gemini API on a project without Cloud Billing
+("Unpaid Services"). A content-use record states what a provider does with
+content sent with aipp's configured key:
+
+| `use`         | Meaning                                   | Dispatched |
+| ------------- | ----------------------------------------- | ---------- |
+| `no-training` | Not used for training (paid API terms).   | yes        |
+| `training`    | May be used for training or human review. | no         |
+| `unknown`     | Nobody has checked.                       | no         |
+
+A provider without a record is `unknown`, and `unknown` is refused like
+`training`: a provider whose policy is not known is assumed to train (owner
+decision, 2026-12-15; Vercel AI Gateway's "disallow prompt training" uses the
+same default). Built-in records:
+
+| Provider    | `use`         | Evidence                                                          |
+| ----------- | ------------- | ----------------------------------------------------------------- |
+| `anthropic` | `no-training` | Commercial Terms: API content is not used to train models.        |
+| `openai`    | `no-training` | API data is not used for training unless the organization opts in. |
+| `bedrock`   | `no-training` | Bedrock does not use prompts or completions to train models.      |
+| `google`    | `training`    | The key's project had no Cloud Billing on 2026-12-13.             |
+
+Every other provider (DeepSeek, Z.ai, OpenRouter, Together, Perplexity, xAI,
+...) is refused until a record says otherwise. To accept one, add a record
+that states its policy and why:
+
+```jsonc
+{
+  "routing": {
+    "contentUse": [
+      {
+        "provider": "google",
+        "use": "no-training",
+        "evidence": "Cloud Billing enabled on the key's project",
+        "date": "2026-12-16",
+      },
+    ],
+  },
+}
+```
+
+Records match like eligibility records: `provider` and `account` may be `*`,
+an omitted `account` means `default`, the most specific match wins and a
+configured record overrides a built-in one, so a record can also withdraw a
+built-in provider (`"use": "unknown"`).
+
+The check covers hops on aipp's configured keys, which is where aipp decides
+where content goes: routing, fallbacks, retries, the replay harness and the
+council (both go through the gateway), and the candidates dynamic routing
+proposes. A client's own credential is forwarded only to the provider it
+belongs to, and the Claude subscription only to Anthropic, so that content
+goes where the client was already sending it, under the client's own account
+terms; those hops are exempt. A refused hop is excluded like any other, with
+the reason `content-use:<use>:<provider>/<account>`.
+
 ## What happens to an excluded hop
 
 - **Messages, Responses and Chat Completions** (`/v1/messages`,

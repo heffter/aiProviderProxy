@@ -25,6 +25,7 @@ import {
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig } from '../../src/config/index.js';
 import { allowChinaHosted } from '../helpers/data-region.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import { TokemetryOutbox } from '../../src/integrations/tokemetry/index.js';
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
@@ -89,7 +90,7 @@ function harness() {
     };
   };
   const gateway = createGateway({
-    config: allowChinaHosted(defaultConfig()),
+    config: attestNoTraining(allowChinaHosted(defaultConfig())),
     registry: buildProviderRegistry({ env }),
     transport,
     sinks,

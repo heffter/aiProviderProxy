@@ -11,6 +11,7 @@ import { createGateway } from '../../src/gateway/server.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig, type Config } from '../../src/config/index.js';
 import { allowChinaHosted } from '../helpers/data-region.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
 import type { Transport, TransportRequest } from '../../src/providers/types.js';
@@ -76,7 +77,7 @@ async function run(options: {
   /** Throw a connection reset on the first N upstream calls. */
   failFirst?: number;
 }): Promise<Run> {
-  const config = allowChinaHosted(defaultConfig());
+  const config = attestNoTraining(allowChinaHosted(defaultConfig()));
   config.routing.retry.baseDelayMs = 0;
   config.routing.retry.jitter = false;
   options.configure?.(config);

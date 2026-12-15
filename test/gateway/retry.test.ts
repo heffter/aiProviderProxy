@@ -17,6 +17,7 @@ import {
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { defaultConfig } from '../../src/config/index.js';
 import { allowChinaHosted } from '../helpers/data-region.js';
+import { attestNoTraining } from '../helpers/content-use.js';
 import type { Config } from '../../src/config/index.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import { TokemetryOutbox } from '../../src/integrations/tokemetry/index.js';
@@ -51,7 +52,7 @@ const glmOk = JSON.stringify({
 
 function harness(
   transport: Transport,
-  config: Config = allowChinaHosted(defaultConfig()),
+  config: Config = attestNoTraining(allowChinaHosted(defaultConfig())),
 ) {
   const attempts: CanonicalUsageEvent[] = [];
   const finals: CanonicalUsageEvent[] = [];
@@ -94,7 +95,7 @@ function messages(model: string): GatewayRequest {
 }
 
 function cascade(models: string[]): Config {
-  const config = allowChinaHosted(defaultConfig());
+  const config = attestNoTraining(allowChinaHosted(defaultConfig()));
   config.routing.mode = 'cascade';
   (config.routing.cascade as Record<string, unknown>).models = models;
   return config;
@@ -157,7 +158,7 @@ describe('pre-stream retry', () => {
   });
 
   it('honours a maxRetries of 0 (retry disabled)', async () => {
-    const config = allowChinaHosted(defaultConfig());
+    const config = attestNoTraining(allowChinaHosted(defaultConfig()));
     (config.routing.retry as Record<string, unknown>).maxRetries = 0;
     const { gateway, delays } = harness(async () => {
       throw connError();
