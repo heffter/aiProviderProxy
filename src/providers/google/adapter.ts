@@ -28,9 +28,18 @@ import {
   geminiFinishToChat,
   geminiResponseToChat,
   geminiUsage,
+  SignatureStore,
 } from './translate.js';
 
 const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+
+/**
+ * Default number of Gemini thought signatures kept (Task 89). A signature is
+ * needed only until the client sends the tool result back, normally seconds
+ * later; 4096 covers many concurrent tool loops at a few MB at most. A
+ * forgotten one falls back to the accepted unsigned-call value.
+ */
+export const DEFAULT_SIGNATURE_CAPACITY = 4096;
 
 function headerValue(
   headers: Record<string, string> | undefined,
@@ -90,6 +99,11 @@ export interface GoogleAdapterDeps {
   genId?: IdGen;
   /** Epoch-millis clock; defaults to Date.now. */
   now?: () => number;
+  /**
+   * How many tool call thought signatures to keep between Gemini's answer and
+   * the client's next request; defaults to DEFAULT_SIGNATURE_CAPACITY.
+   */
+  signatureCapacity?: number;
 }
 
 /** Build the Google Gemini adapter. */
@@ -99,6 +113,11 @@ export function createGoogleAdapter(
   const env = deps.env ?? process.env;
   const genId = deps.genId ?? uuidGen;
   const now = deps.now ?? Date.now;
+  const signatures = new SignatureStore(
+    deps.signatureCapacity ?? DEFAULT_SIGNATURE_CAPACITY,
+  );
+  const keepSignature = (id: string, signature: string): void =>
+    signatures.set(id, signature);
 
   function chatId(): string {
     return `chatcmpl-${genId().replace(/-/g, '')}`;
@@ -144,7 +163,9 @@ export function createGoogleAdapter(
         url: `${baseUrl}/models/${request.model}:${method}`,
         method: 'POST',
         headers,
-        body: JSON.stringify(chatToGeminiRequest(request.body)),
+        body: JSON.stringify(
+          chatToGeminiRequest(request.body, (id) => signatures.get(id)),
+        ),
       };
     },
 
@@ -162,7 +183,13 @@ export function createGoogleAdapter(
       const model = String(
         (body as { modelVersion?: unknown })?.modelVersion ?? '',
       );
-      const chat = geminiResponseToChat(body, model, id, created);
+      const chat = geminiResponseToChat(
+        body,
+        model,
+        id,
+        created,
+        keepSignature,
+      );
       const finishReason = (
         chat.choices as Array<{ finish_reason?: string }>
       )[0]?.finish_reason;
@@ -217,13 +244,18 @@ export function createGoogleAdapter(
             const p = part as {
               text?: unknown;
               functionCall?: { name?: unknown; args?: unknown };
+              thoughtSignature?: unknown;
             };
             if (typeof p.text === 'string') {
               text += p.text;
             } else if (p.functionCall) {
+              const id = `call_${genId().replace(/-/g, '')}`;
+              if (typeof p.thoughtSignature === 'string') {
+                keepSignature(id, p.thoughtSignature);
+              }
               toolCalls.push({
                 index: toolCalls.length,
-                id: `call_${genId().replace(/-/g, '')}`,
+                id,
                 type: 'function',
                 function: {
                   name: String(p.functionCall.name ?? ''),

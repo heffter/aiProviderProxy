@@ -10,18 +10,18 @@ client's own token ([subscription-credentials.md](subscription-credentials.md)).
 
 ## Status
 
-| Provider   | Key (`secrets.env`)        | Content use   | Proven 2026-12-16                                      |
-| ---------- | -------------------------- | ------------- | ------------------------------------------------------ |
-| Anthropic  | `ANTHROPIC_API_KEY`        | `no-training` | built in; used daily                                   |
-| OpenAI     | `OPENAI_API_KEY` (user env) | `no-training` | built in                                               |
-| Bedrock    | `AWS_BEARER_TOKEN_BEDROCK` | `no-training` | built in ([integrations/bedrock.md](integrations/bedrock.md)) |
-| Google     | `GOOGLE_API_KEY`           | `no-training` | `gemini-3.5-flash`: OK on both surfaces                |
-| Z.ai       | `ZAI_API_KEY`              | `no-training` | `glm-5-turbo`: OK on both surfaces                     |
-| OpenRouter | `OPENROUTER_API_KEY`       | `no-training` | `openrouter/openai/gpt-5-mini`: OK on both surfaces    |
-| Together   | `TOGETHER_API_KEY`         | `no-training` | `together/Qwen/Qwen3.5-9B`: OK on both surfaces        |
-| Perplexity | `PERPLEXITY_API_KEY`       | `no-training` | `perplexity/sonar`: OK on both surfaces                |
-| DeepSeek   | `DEEPSEEK_API_KEY`         | `training`    | refused on purpose; its models are served via Together and OpenRouter |
-| xAI        | none yet (`XAI_API_KEY`)   | `no-training` | 401 "No credentials presented" until a key exists      |
+| Provider   | Key (`secrets.env`)         | Content use   | Proven 2026-12-16                                                     |
+| ---------- | --------------------------- | ------------- | --------------------------------------------------------------------- |
+| Anthropic  | `ANTHROPIC_API_KEY`         | `no-training` | built in; used daily                                                  |
+| OpenAI     | `OPENAI_API_KEY` (user env) | `no-training` | built in                                                              |
+| Bedrock    | `AWS_BEARER_TOKEN_BEDROCK`  | `no-training` | built in ([integrations/bedrock.md](integrations/bedrock.md))         |
+| Google     | `GOOGLE_API_KEY`            | `no-training` | `gemini-3.5-flash`: OK on both surfaces                               |
+| Z.ai       | `ZAI_API_KEY`               | `no-training` | `glm-5-turbo`: OK on both surfaces                                    |
+| OpenRouter | `OPENROUTER_API_KEY`        | `no-training` | `openrouter/openai/gpt-5-mini`: OK on both surfaces                   |
+| Together   | `TOGETHER_API_KEY`          | `no-training` | `together/Qwen/Qwen3.5-9B`: OK on both surfaces                       |
+| Perplexity | `PERPLEXITY_API_KEY`        | `no-training` | `perplexity/sonar`: OK on both surfaces                               |
+| DeepSeek   | `DEEPSEEK_API_KEY`          | `training`    | refused on purpose; its models are served via Together and OpenRouter |
+| xAI        | none yet (`XAI_API_KEY`)    | `no-training` | 401 "No credentials presented" until a key exists                     |
 
 "Both surfaces" means `POST /v1/chat/completions` and `POST /v1/messages`
 through the live gateway. The proof is repeatable: see [Proof](#proof).
@@ -108,15 +108,15 @@ Task 80; [eligibility.md](eligibility.md#content-use-task-80)). `unknown` is
 refused like `training`. The records in the live `config.json`, with the
 evidence behind them:
 
-| Provider   | `use`         | Evidence (primary source)                                                                                                                                                   |
-| ---------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Provider   | `use`         | Evidence (primary source)                                                                                                                                                                                                                 |
+| ---------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Google     | `no-training` | The key's project is billed (owner, 2026-12-16): `gemini-3.1-pro-preview`, rate-limited while unbilled on 2026-12-13, answers with `serviceTier: standard`. Gemini API Paid Services do not use prompts or responses to improve products. |
-| Z.ai       | `no-training` | Privacy Policy 3.1.2 and Terms IV.7 (2026-12-05): API Services are Business Services; "We will not train models on End User Content except to the extent necessary to prevent abuse." |
-| Together   | `no-training` | docs.together.ai/docs/privacy-and-security: "Using your prompts and responses to train models requires a separate opt-in, which is off by default."                       |
-| Perplexity | `no-training` | docs.perplexity.ai/guides/privacy-security: "Under the API Terms of Service, Perplexity does not use Customer Content to train generative AI models."                    |
-| xAI        | `no-training` | xAI API security FAQ: never trains on API inputs or outputs without explicit permission; requests are kept 30 days for abuse audits.                                     |
-| OpenRouter | `no-training` | OpenRouter does not train on inputs or outputs (privacy policy, 2026-12-02), and aipp sends `provider.data_collection: "deny"` (below).                                   |
-| DeepSeek   | `training`    | Privacy policy (2026-02-10) lists "to train and improve our technology, such as our machine learning models" as a purpose; no API setting opts out.                     |
+| Z.ai       | `no-training` | Privacy Policy 3.1.2 and Terms IV.7 (2026-12-05): API Services are Business Services; "We will not train models on End User Content except to the extent necessary to prevent abuse."                                                     |
+| Together   | `no-training` | docs.together.ai/docs/privacy-and-security: "Using your prompts and responses to train models requires a separate opt-in, which is off by default."                                                                                       |
+| Perplexity | `no-training` | docs.perplexity.ai/guides/privacy-security: "Under the API Terms of Service, Perplexity does not use Customer Content to train generative AI models."                                                                                     |
+| xAI        | `no-training` | xAI API security FAQ: never trains on API inputs or outputs without explicit permission; requests are kept 30 days for abuse audits.                                                                                                      |
+| OpenRouter | `no-training` | OpenRouter does not train on inputs or outputs (privacy policy, 2026-12-02), and aipp sends `provider.data_collection: "deny"` (below).                                                                                                   |
+| DeepSeek   | `training`    | Privacy policy (2026-02-10) lists "to train and improve our technology, such as our machine learning models" as a purpose; no API setting opts out.                                                                                       |
 
 The research was done on 2026-12-16 from each provider's own terms pages.
 Terms change: re-read a page before relying on it, and update the record's
@@ -140,10 +140,10 @@ DeepSeek's own API may train on content, so it stays refused (owner decision,
 2026-12-16). The same models come from hosts that do not train, through
 `models.overrides` in `config.json`:
 
-| Client names      | Served by                                                         |
-| ----------------- | ----------------------------------------------------------------- |
-| `deepseek-flash`  | Together: `deepseek-ai/DeepSeek-V4.1-Flash`                       |
-| `deepseek-chat`   | Together: `deepseek-ai/DeepSeek-V4.1-Flash` (the old name)        |
+| Client names      | Served by                                                            |
+| ----------------- | -------------------------------------------------------------------- |
+| `deepseek-flash`  | Together: `deepseek-ai/DeepSeek-V4.1-Flash`                          |
+| `deepseek-chat`   | Together: `deepseek-ai/DeepSeek-V4.1-Flash` (the old name)           |
 | `deepseek-v4-pro` | OpenRouter: `deepseek/deepseek-v4-pro`, with `data_collection: deny` |
 
 `deepseek/deepseek-flash` names DeepSeek's own API explicitly and is answered
@@ -159,6 +159,31 @@ by human reviewers. Two requests with Claude Code session content reached it
 that day, which is what led to the content-use guard. The project is billed
 now. If billing is ever switched off, change the Google record back to
 `training`.
+
+#### Tool calls and thought signatures
+
+Gemini 3 models attach an opaque `thoughtSignature` to the function calls
+they make and answer 400 ("Function call is missing a thought_signature in
+functionCall parts") when a function call in the current turn's history
+comes back without one. Clients such as Claude Code echo tool call ids, never
+signatures, so the Google adapter keeps them (Task 89):
+
+- When Gemini answers, each tool call's signature is stored under the tool
+  call id the client receives, streamed or not. The store holds the 4096
+  most recently used (`signatureCapacity`), in memory.
+- When a request goes to Gemini, each function call in the history gets its
+  stored signature. A call without one (made by another model, such as a
+  Claude turn before an overflow; signed by Gemini only on the first call of
+  a parallel batch; or forgotten after a gateway restart) gets the value
+  Gemini accepts for calls it did not sign, `skip_thought_signature_validator`.
+
+Measured against the live API on 2026-12-16 (`gemini-3.8-flash`,
+`gemini-3.5-flash`, `gemini-3-flash-preview`, `gemini-3.1-pro-preview`): no
+signature, 400; `skip_thought_signature_validator`, 200; a made-up value,
+400 "Corrupted thought signature"; real signatures as returned, 200; one
+model's signature sent to another Gemini model, 200. Google's current docs
+(aistudio.google.com) do not describe the `generateContent` field, so these
+measurements are the source.
 
 ## Proof
 
@@ -181,17 +206,17 @@ refusal). Off loopback, set `AIPP_ACCESS_TOKEN`.
 
 Result on the live gateway, 2026-12-16 (all cases met their expectation):
 
-| Case                          | Model                          | Served by (routing log)                    | Chat | Messages |
-| ----------------------------- | ------------------------------ | ------------------------------------------ | ---- | -------- |
-| google                        | `gemini-3.5-flash`             | google `gemini-3.5-flash`                  | 200 OK | 200 OK |
-| zai                           | `glm-5-turbo`                  | zai `glm-5-turbo`                          | 200 OK | 200 OK |
-| openrouter                    | `openrouter/openai/gpt-5-mini` | openrouter `openai/gpt-5-mini`             | 200 OK | 200 OK |
-| together                      | `together/Qwen/Qwen3.5-9B`     | together `Qwen/Qwen3.5-9B`                 | 200 OK | 200 OK |
-| perplexity                    | `perplexity/sonar`             | perplexity `sonar`                         | 200 OK | 200 OK |
-| deepseek-flash                | `deepseek-flash`               | together `deepseek-ai/DeepSeek-V4.1-Flash` | 200 OK | 200 OK |
-| deepseek-v4-pro               | `deepseek-v4-pro`              | openrouter `deepseek/deepseek-v4-pro`      | 200 OK | 200 OK |
-| deepseek native               | `deepseek/deepseek-flash`      | refused: `content-use:training`            | 403 | 403 |
-| xai                           | `xai/grok-4-fast`              | no key                                     | 401 | 401 |
+| Case            | Model                          | Served by (routing log)                    | Chat   | Messages |
+| --------------- | ------------------------------ | ------------------------------------------ | ------ | -------- |
+| google          | `gemini-3.5-flash`             | google `gemini-3.5-flash`                  | 200 OK | 200 OK   |
+| zai             | `glm-5-turbo`                  | zai `glm-5-turbo`                          | 200 OK | 200 OK   |
+| openrouter      | `openrouter/openai/gpt-5-mini` | openrouter `openai/gpt-5-mini`             | 200 OK | 200 OK   |
+| together        | `together/Qwen/Qwen3.5-9B`     | together `Qwen/Qwen3.5-9B`                 | 200 OK | 200 OK   |
+| perplexity      | `perplexity/sonar`             | perplexity `sonar`                         | 200 OK | 200 OK   |
+| deepseek-flash  | `deepseek-flash`               | together `deepseek-ai/DeepSeek-V4.1-Flash` | 200 OK | 200 OK   |
+| deepseek-v4-pro | `deepseek-v4-pro`              | openrouter `deepseek/deepseek-v4-pro`      | 200 OK | 200 OK   |
+| deepseek native | `deepseek/deepseek-flash`      | refused: `content-use:training`            | 403    | 403      |
+| xai             | `xai/grok-4-fast`              | no key                                     | 401    | 401      |
 
 ### Testing a change without touching the live gateway
 
@@ -222,10 +247,18 @@ Run a second gateway from a copy of the config:
   `x-aipp-project` for an allowlisted project.
 - **400 from Together, "Unable to access non-serverless model":** the model
   needs a dedicated endpoint; pick a serverless one from `GET /v1/models`.
+- **400 from Google, "Function call is missing a thought_signature":** a
+  gateway older than Task 89; see
+  [Tool calls and thought signatures](#tool-calls-and-thought-signatures).
+  "Corrupted thought signature" means a signature was altered on the way.
 - **`x-aipp-transform: model(reliability)` on a success:** a retry after a
   connection error; the routing log shows whether the same model served it.
 
 ## Change log
+
+- 2026-12-16: Gemini tool calls carry thought signatures (Task 89); before,
+  any Gemini 3 request whose history had a tool call from the current turn
+  failed with 400, including Claude Code sessions overflowing mid tool loop.
 
 - 2026-12-16: Google billed; content-use records for Google, Z.ai, Together,
   Perplexity, xAI, OpenRouter (with `data_collection: deny`) and DeepSeek

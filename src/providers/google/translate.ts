@@ -29,8 +29,70 @@ interface GeminiContent {
 
 type GeminiPart =
   | { text: string }
-  | { functionCall: { name: string; args: unknown } }
+  | {
+      functionCall: { name: string; args: unknown };
+      thoughtSignature?: string;
+    }
   | { functionResponse: { name: string; response: unknown } };
+
+/**
+ * The value Gemini accepts as the thought signature of a function call it
+ * did not sign (Task 89). Gemini 3 answers 400 ("Function call is missing a
+ * thought_signature") when a call in the current turn's history has no
+ * signature, which happens whenever the call came from another model (a
+ * Claude Code session overflowing mid tool loop) or its real signature is no
+ * longer known. A made-up value is rejected as "Corrupted thought signature";
+ * this one is accepted. Measured on gemini-3.8-flash, 3.5-flash,
+ * 3-flash-preview and 3.1-pro-preview on 2026-12-16; also used by other
+ * Gemini clients for the same case.
+ */
+export const UNSIGNED_CALL_SIGNATURE = 'skip_thought_signature_validator';
+
+/** Looks up the thought signature Gemini gave a tool call, by tool call id. */
+export type SignatureLookup = (toolCallId: string) => string | undefined;
+
+/** Records the thought signature Gemini gave a tool call. */
+export type SignatureSink = (toolCallId: string, signature: string) => void;
+
+/**
+ * A bounded map from tool call id to Gemini thought signature (Task 89).
+ * Clients echo tool call ids, never signatures, so the adapter keeps the
+ * signature between Gemini's answer and the next request. The least recently
+ * used entry goes first past `capacity`; a forgotten signature (eviction or a
+ * gateway restart) falls back to UNSIGNED_CALL_SIGNATURE, which Gemini
+ * accepts.
+ */
+export class SignatureStore {
+  private readonly entries = new Map<string, string>();
+
+  constructor(private readonly capacity: number) {}
+
+  /** Store a signature, evicting the least recently used past capacity. */
+  set(toolCallId: string, signature: string): void {
+    this.entries.delete(toolCallId);
+    this.entries.set(toolCallId, signature);
+    while (this.entries.size > this.capacity) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+  }
+
+  /** The stored signature, refreshed as most recently used. */
+  get(toolCallId: string): string | undefined {
+    const signature = this.entries.get(toolCallId);
+    if (signature !== undefined) {
+      this.entries.delete(toolCallId);
+      this.entries.set(toolCallId, signature);
+    }
+    return signature;
+  }
+
+  /** How many signatures are held. */
+  get size(): number {
+    return this.entries.size;
+  }
+}
 
 interface GeminiFunctionDeclaration {
   name: string;
@@ -107,8 +169,15 @@ function toolsToGemini(
   return [{ functionDeclarations: decls }];
 }
 
-/** Translate an OpenAI chat body into a Gemini generateContent body. */
-export function chatToGeminiRequest(body: unknown): GeminiRequestBody {
+/**
+ * Translate an OpenAI chat body into a Gemini generateContent body. Every
+ * functionCall carries a thought signature: the one `signatureOf` holds for
+ * its tool call id, else UNSIGNED_CALL_SIGNATURE (Task 89).
+ */
+export function chatToGeminiRequest(
+  body: unknown,
+  signatureOf: SignatureLookup = () => undefined,
+): GeminiRequestBody {
   const b = (body ?? {}) as {
     messages?: ChatMessageLike[];
     tools?: unknown[];
@@ -150,8 +219,11 @@ export function chatToGeminiRequest(body: unknown): GeminiRequestBody {
         } catch {
           args = {};
         }
+        const signature =
+          typeof call.id === 'string' ? signatureOf(call.id) : undefined;
         parts.push({
           functionCall: { name: String(call.function?.name ?? ''), args },
+          thoughtSignature: signature ?? UNSIGNED_CALL_SIGNATURE,
         });
       }
       contents.push({ role: 'model', parts });
@@ -238,6 +310,7 @@ export function geminiUsage(metadata: unknown):
 function partsToChat(
   parts: unknown,
   toolIdPrefix: string,
+  onSignature?: SignatureSink,
 ): { text: string; toolCalls: Array<Record<string, unknown>> } {
   let text = '';
   const toolCalls: Array<Record<string, unknown>> = [];
@@ -246,12 +319,17 @@ function partsToChat(
       const p = part as {
         text?: string;
         functionCall?: { name?: string; args?: unknown };
+        thoughtSignature?: unknown;
       };
       if (typeof p.text === 'string') {
         text += p.text;
       } else if (p.functionCall) {
+        const id = `${toolIdPrefix}_${i}`;
+        if (typeof p.thoughtSignature === 'string') {
+          onSignature?.(id, p.thoughtSignature);
+        }
         toolCalls.push({
-          id: `${toolIdPrefix}_${i}`,
+          id,
           type: 'function',
           function: {
             name: String(p.functionCall.name ?? ''),
@@ -264,12 +342,17 @@ function partsToChat(
   return { text, toolCalls };
 }
 
-/** Translate a Gemini generateContent response into a chat.completion object. */
+/**
+ * Translate a Gemini generateContent response into a chat.completion object.
+ * `onSignature` receives each tool call's thought signature under the tool
+ * call id the client will echo back (Task 89).
+ */
 export function geminiResponseToChat(
   body: unknown,
   model: string,
   id: string,
   created: number,
+  onSignature?: SignatureSink,
 ): Record<string, unknown> {
   const b = (body ?? {}) as {
     candidates?: Array<{
@@ -279,7 +362,11 @@ export function geminiResponseToChat(
     usageMetadata?: unknown;
   };
   const candidate = b.candidates?.[0];
-  const { text, toolCalls } = partsToChat(candidate?.content?.parts, id);
+  const { text, toolCalls } = partsToChat(
+    candidate?.content?.parts,
+    id,
+    onSignature,
+  );
   const message: Record<string, unknown> = { role: 'assistant' };
   if (toolCalls.length > 0) {
     message.content = text.length > 0 ? text : null;

@@ -16,6 +16,8 @@ import {
   geminiResponseToChat,
   geminiUsage,
   geminiFinishToChat,
+  SignatureStore,
+  UNSIGNED_CALL_SIGNATURE,
 } from '../../../src/providers/google/translate.js';
 
 const seqIdGen = () => {
@@ -105,8 +107,11 @@ describe('chatToGeminiRequest', () => {
         ],
       },
     ]);
+    // A call with no known signature carries the accepted unsigned value
+    // (Task 89); Gemini 3 answers 400 without one.
     expect(body.contents[0].parts[0]).toEqual({
       functionCall: { name: 'get_time', args: { tz: 'UTC' } },
+      thoughtSignature: 'skip_thought_signature_validator',
     });
     expect(body.contents[1].parts[0]).toEqual({
       functionResponse: { name: 'get_time', response: { content: '12:00' } },
@@ -494,5 +499,163 @@ describe('adapter serialize/parse/classify', () => {
         usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 2 },
       }),
     ).toEqual({ inputTokens: 5, outputTokens: 2, cacheReadTokens: undefined });
+  });
+});
+
+describe('Gemini thought signatures (Task 89)', () => {
+  /** The functionCall parts of a serialized request, in order. */
+  function sentCalls(
+    a: ReturnType<typeof adapter>,
+    toolCallIds: string[],
+  ): Array<Record<string, unknown>> {
+    const req = a.serializeRequest({
+      model: 'gemini-3.8-flash',
+      stream: false,
+      body: {
+        messages: [
+          { role: 'user', content: 'read both' },
+          {
+            role: 'assistant',
+            content: null,
+            tool_calls: toolCallIds.map((id) => ({
+              id,
+              type: 'function',
+              function: { name: 'Read', arguments: '{"file_path":"a.ts"}' },
+            })),
+          },
+          ...toolCallIds.map((id) => ({
+            role: 'tool',
+            tool_call_id: id,
+            content: 'x',
+          })),
+        ],
+      },
+    });
+    const body = JSON.parse(req.body ?? '{}') as {
+      contents: Array<{ parts: Array<Record<string, unknown>> }>;
+    };
+    return body.contents.flatMap((c) =>
+      c.parts.filter((p) => p.functionCall !== undefined),
+    );
+  }
+
+  it('sends back the signature Gemini gave a non-streamed call', () => {
+    const a = adapter();
+    const parsed = a.parseResponse({
+      status: 200,
+      headers: {},
+      body: JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  functionCall: { name: 'Read', args: { file_path: 'a.ts' } },
+                  thoughtSignature: 'SIG_A',
+                },
+                // Gemini signs only the first call of a parallel batch.
+                { functionCall: { name: 'Read', args: { file_path: 'b.ts' } } },
+              ],
+            },
+            finishReason: 'STOP',
+          },
+        ],
+      }),
+    });
+    const ids = (
+      parsed.body as {
+        choices: Array<{ message: { tool_calls: Array<{ id: string }> } }>;
+      }
+    ).choices[0].message.tool_calls.map((c) => c.id);
+    expect(ids).toHaveLength(2);
+    const calls = sentCalls(a, ids);
+    expect(calls.map((c) => c.thoughtSignature)).toEqual([
+      'SIG_A',
+      UNSIGNED_CALL_SIGNATURE,
+    ]);
+  });
+
+  it('sends back the signature Gemini gave a streamed call', () => {
+    const a = adapter();
+    const [event] = a.parseStreamEvent(
+      geminiSse({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  functionCall: { name: 'Read', args: { file_path: 'a.ts' } },
+                  thoughtSignature: 'SIG_S',
+                },
+              ],
+            },
+            finishReason: 'STOP',
+          },
+        ],
+      })[0],
+    );
+    const id = (
+      event.data as {
+        choices: Array<{ delta: { tool_calls: Array<{ id: string }> } }>;
+      }
+    ).choices[0].delta.tool_calls[0].id;
+    expect(sentCalls(a, [id])[0].thoughtSignature).toBe('SIG_S');
+  });
+
+  it('marks a call Gemini never made (another model, or forgotten) as unsigned', () => {
+    // A Claude Code session that overflows mid tool loop has Claude's calls
+    // in its history; these 400ed before (replay set B, 5 of 40 turns).
+    const calls = sentCalls(adapter(), ['toolu_01AbC', 'toolu_02DeF']);
+    expect(calls.map((c) => c.thoughtSignature)).toEqual([
+      UNSIGNED_CALL_SIGNATURE,
+      UNSIGNED_CALL_SIGNATURE,
+    ]);
+  });
+
+  it('keeps signatures per adapter instance', () => {
+    const a = adapter();
+    a.parseStreamEvent(
+      geminiSse({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  functionCall: { name: 'Read', args: {} },
+                  thoughtSignature: 'S',
+                },
+              ],
+            },
+          },
+        ],
+      })[0],
+    );
+    // A fresh adapter (a gateway restart) has forgotten it.
+    expect(sentCalls(adapter(), ['call_id1'])[0].thoughtSignature).toBe(
+      UNSIGNED_CALL_SIGNATURE,
+    );
+    expect(sentCalls(a, ['call_id1'])[0].thoughtSignature).toBe('S');
+  });
+});
+
+describe('SignatureStore (Task 89)', () => {
+  it('evicts the least recently used signature past capacity', () => {
+    const store = new SignatureStore(2);
+    store.set('a', 'A');
+    store.set('b', 'B');
+    expect(store.get('a')).toBe('A'); // a is now the most recently used
+    store.set('c', 'C');
+    expect(store.size).toBe(2);
+    expect(store.get('b')).toBeUndefined();
+    expect(store.get('a')).toBe('A');
+    expect(store.get('c')).toBe('C');
+  });
+
+  it('replaces a signature stored again under the same id', () => {
+    const store = new SignatureStore(2);
+    store.set('a', 'A1');
+    store.set('a', 'A2');
+    expect(store.size).toBe(1);
+    expect(store.get('a')).toBe('A2');
   });
 });
