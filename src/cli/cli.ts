@@ -167,6 +167,16 @@ import {
   runReplay,
   selectTurns,
 } from '../ops/replay/replay.js';
+import {
+  councilEvalLines,
+  DEFAULT_PER_SESSION,
+  estimateCouncilEval,
+  historyQuestions,
+  runCouncilEval,
+  selectHardQuestions,
+  transcriptQuestions,
+  type CouncilEvalSettings,
+} from '../ops/council-eval/eval.js';
 import type { Readable, Writable } from 'node:stream';
 import { resolveSecret } from '../config/credentials.js';
 import { projectFromHeader } from '../routing/data-region.js';
@@ -326,6 +336,7 @@ function helpText(): string {
     '  window-burn               Subscription window use per 1%, by model (Task 72)',
     '  mcp                       Serve the council tool over MCP stdio (Task 74)',
     '  replay-eval               Replay real turns against candidates (dry run unless --approve-usd)',
+    '  council-eval              Council vs single models on hard questions (dry run unless --approve-usd)',
     '  savings [--days n]        Naive routing savings, overall and per session',
     '  overflow [--json]         Live overflow: sessions moved, requests, spend vs cap',
     '  doctor                    Check versions, exposure, durability and credentials',
@@ -758,6 +769,94 @@ async function cmdMcp(io: CliIO, file: string, deps: CliDeps): Promise<number> {
   return 0;
 }
 
+/**
+ * Prices for the evaluation commands (replay-eval, council-eval): the worst
+ * case of a call and the cost of a usage record, from the price snapshot.
+ */
+function evalPricing(): {
+  estimate: (
+    model: string,
+    input: number,
+    output: number,
+  ) => number | undefined;
+  price: (
+    model: string,
+    usage: Record<string, number | undefined>,
+  ) => number | undefined;
+} {
+  const store = new PriceSnapshotStore({
+    path: dataFile('pricing-snapshot.json'),
+  });
+  store.load();
+  const snapshot = store.current();
+  const providerOf = (model: string): string =>
+    resolveModel(model)?.provider ?? familyOf(model);
+  return {
+    estimate: (model, input, output) => {
+      const rates = snapshot
+        ? ratesFor(snapshot, providerOf(model), model)
+        : undefined;
+      return rates?.input === undefined || rates.output === undefined
+        ? undefined
+        : input * rates.input + output * rates.output;
+    },
+    price: (model, usage) =>
+      priceUsage(snapshot, {
+        provider: providerOf(model),
+        model,
+        inputTokens: usage.input_tokens ?? 0,
+        outputTokens: usage.output_tokens ?? 0,
+        cacheReadTokens: usage.cache_read_input_tokens ?? 0,
+        cacheWriteShortTokens: usage.cache_creation_input_tokens ?? 0,
+      }),
+  };
+}
+
+/**
+ * POST JSON to the running gateway, with its access token and the named
+ * project (for data-region rules); a network failure reads as status 0.
+ */
+function gatewayPoster(
+  config: Config,
+  projectFlag: string | undefined,
+  deps: CliDeps,
+): (
+  path: string,
+  body: Record<string, unknown>,
+) => Promise<{ status: number; body: string; latencyMs: number }> {
+  const bind = config.server.host;
+  const host =
+    isLoopbackHost(bind) || bind === '0.0.0.0' || bind === '::'
+      ? '127.0.0.1'
+      : bind;
+  const hostPart = host.includes(':') ? `[${host}]` : host;
+  const base = `http://${hostPart}:${config.server.port}`;
+  const token = resolveSecret(config.server.accessToken);
+  const project = projectFromHeader(projectFlag);
+  const doFetch = deps.fetchImpl ?? fetch;
+  return async (path, body) => {
+    const started = Date.now();
+    try {
+      const res = await doFetch(`${base}${path}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(token ? { 'x-aipp-token': token } : {}),
+          ...(project ? { 'x-aipp-project': project } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+      return {
+        status: res.status,
+        body: await res.text(),
+        latencyMs: Date.now() - started,
+      };
+    } catch {
+      return { status: 0, body: '', latencyMs: Date.now() - started };
+    }
+  };
+}
+
 const REPLAY_USAGE =
   'usage: aipp replay-eval --candidates m1,m2 --judge m [--turns 40] [--seed 1]\n' +
   '       [--project name] [--max-tokens 4096] [--judge-max-tokens 4096]\n' +
@@ -820,21 +919,7 @@ async function cmdReplayEval(
     );
     return 1;
   }
-  const store = new PriceSnapshotStore({
-    path: dataFile('pricing-snapshot.json'),
-  });
-  store.load();
-  const snapshot = store.current();
-  const providerOf = (model: string): string =>
-    resolveModel(model)?.provider ?? familyOf(model);
-  const estimate = (model: string, input: number, output: number) => {
-    const rates = snapshot
-      ? ratesFor(snapshot, providerOf(model), model)
-      : undefined;
-    return rates?.input === undefined || rates.output === undefined
-      ? undefined
-      : input * rates.input + output * rates.output;
-  };
+  const { estimate, price } = evalPricing();
   const turns = await selectTurns(historyFile, { limit, seed });
   const settings = {
     candidates,
@@ -869,48 +954,11 @@ async function cmdReplayEval(
     io.err('error: every model needs a price to keep to the approved amount');
     return 1;
   }
-  const bind = config.server.host;
-  const host =
-    isLoopbackHost(bind) || bind === '0.0.0.0' || bind === '::'
-      ? '127.0.0.1'
-      : bind;
-  const hostPart = host.includes(':') ? `[${host}]` : host;
-  const url = `http://${hostPart}:${config.server.port}/v1/messages`;
-  const token = resolveSecret(config.server.accessToken);
-  const project = projectFromHeader(flagValue(args, '--project'));
-  const doFetch = deps.fetchImpl ?? fetch;
+  const post = gatewayPoster(config, flagValue(args, '--project'), deps);
   const { reports, spentUsd, stopped } = await runReplay(turns, settings, {
     estimate,
-    price: (model, usage) =>
-      priceUsage(snapshot, {
-        provider: providerOf(model),
-        model,
-        inputTokens: usage.input_tokens ?? 0,
-        outputTokens: usage.output_tokens ?? 0,
-        cacheReadTokens: usage.cache_read_input_tokens ?? 0,
-        cacheWriteShortTokens: usage.cache_creation_input_tokens ?? 0,
-      }),
-    send: async (body) => {
-      const started = Date.now();
-      try {
-        const res = await doFetch(url, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            ...(token ? { 'x-aipp-token': token } : {}),
-            ...(project ? { 'x-aipp-project': project } : {}),
-          },
-          body: JSON.stringify(body),
-        });
-        return {
-          status: res.status,
-          body: await res.text(),
-          latencyMs: Date.now() - started,
-        };
-      } catch {
-        return { status: 0, body: '', latencyMs: Date.now() - started };
-      }
-    },
+    price,
+    send: (body) => post('/v1/messages', body),
     progress: (line) => io.err(line),
   });
   for (const line of replayReportLines(reports)) {
@@ -926,6 +974,155 @@ async function cmdReplayEval(
   writeFileSync(
     reportFile,
     JSON.stringify({ settings, seed, spentUsd, stopped, reports }, null, 2),
+  );
+  io.out(`report: ${reportFile}`);
+  return 0;
+}
+
+const COUNCIL_EVAL_USAGE =
+  'usage: aipp council-eval --judge m [--baselines claude-opus-5-5,claude-sonnet-5-5]\n' +
+  '       [--questions 40] [--seed 1] [--max-tokens 4096] [--judge-max-tokens 4096]\n' +
+  '       [--source transcripts|history] [--transcripts dir] [--per-session 3]\n' +
+  '       [--cap-usd n] [--project name] [--approve-usd n]';
+
+/**
+ * `aipp council-eval` (Task 79, phase 1): hard questions typed in Claude
+ * Code (its transcripts by default, or the content log), answered by each
+ * baseline model and by the council through the
+ * running gateway, judged blind. Without `--approve-usd` it only selects
+ * the questions and prices the worst case; nothing is sent.
+ */
+async function cmdCouncilEval(
+  args: string[],
+  io: CliIO,
+  file: string,
+  deps: CliDeps,
+): Promise<number> {
+  const baselines = (
+    flagValue(args, '--baselines') ?? 'claude-opus-5-5,claude-sonnet-5-5'
+  )
+    .split(',')
+    .map((c) => c.trim())
+    .filter(Boolean);
+  const judge = flagValue(args, '--judge');
+  const num = (flag: string, fallback: number): number => {
+    const v = flagValue(args, flag);
+    return v === undefined ? fallback : Number(v);
+  };
+  const limit = num('--questions', 40);
+  const seed = num('--seed', 1);
+  const maxTokens = num('--max-tokens', 4096);
+  const judgeMaxTokens = num('--judge-max-tokens', DEFAULT_JUDGE_MAX_TOKENS);
+  const perSession = num('--per-session', DEFAULT_PER_SESSION);
+  const source = flagValue(args, '--source') ?? 'transcripts';
+  const approveRaw = flagValue(args, '--approve-usd');
+  const approvedUsd = approveRaw === undefined ? undefined : Number(approveRaw);
+  const capRaw = flagValue(args, '--cap-usd');
+  if (
+    baselines.length === 0 ||
+    !judge ||
+    (source !== 'transcripts' && source !== 'history') ||
+    ![limit, seed, maxTokens, judgeMaxTokens, perSession].every(
+      (n) => Number.isInteger(n) && n > 0,
+    ) ||
+    (approvedUsd !== undefined && !(approvedUsd > 0)) ||
+    (capRaw !== undefined && !(Number(capRaw) > 0))
+  ) {
+    io.err(COUNCIL_EVAL_USAGE);
+    return 2;
+  }
+  let config: Config;
+  try {
+    config = loadConfig(file).config;
+  } catch (err) {
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  }
+  const from =
+    source === 'history'
+      ? dataFile('history.jsonl')
+      : (flagValue(args, '--transcripts') ??
+        join(homedir(), '.claude', 'projects'));
+  if (!existsSync(from)) {
+    io.err(`No ${source} to take questions from: ${from}`);
+    return 1;
+  }
+  // The council's own cap bounds each run; a lower --cap-usd tightens it.
+  const councilCapUsd = Math.min(
+    config.council.maxCostUsd,
+    capRaw === undefined ? Infinity : Number(capRaw),
+  );
+  const { estimate, price } = evalPricing();
+  const questions = await selectHardQuestions(
+    source === 'history' ? historyQuestions(from) : transcriptQuestions(from),
+    { limit, seed, perSession },
+  );
+  const settings: CouncilEvalSettings = {
+    baselines,
+    judge,
+    maxTokens,
+    judgeMaxTokens,
+    councilCapUsd,
+    councilModels: [...config.council.proposers, config.council.chairman],
+    ...(approvedUsd !== undefined ? { approvedUsd } : {}),
+  };
+  let est;
+  try {
+    est = estimateCouncilEval(questions, settings, { estimate });
+  } catch (err) {
+    io.err(`error: ${err instanceof Error ? err.message : String(err)}`);
+    return 2;
+  }
+  const sessions = new Set(questions.map((q) => q.sessionId ?? q.id)).size;
+  io.out(
+    `${questions.length} hard questions from ${sessions} sessions (seed ${seed}); ` +
+      `${est.calls} calls, worst case $${est.worstCaseUsd.toFixed(2)} ` +
+      `(council capped at $${councilCapUsd} a question)`,
+  );
+  if (est.unpriced.length > 0) {
+    io.out(`no price for: ${est.unpriced.join(', ')}`);
+  }
+  if (!config.council.enabled) {
+    io.out('The council is off (council.enabled); a real run needs it on.');
+  }
+  if (approvedUsd === undefined) {
+    io.out(
+      'Dry run: nothing was sent. Real session content goes to the council ' +
+        'and baseline providers; rerun with --approve-usd <amount> to spend up to that amount.',
+    );
+    return 0;
+  }
+  if (!config.council.enabled) {
+    io.err('error: turn the council on (council.enabled) before a real run');
+    return 1;
+  }
+  if (est.unpriced.length > 0) {
+    io.err('error: every model needs a price to keep to the approved amount');
+    return 1;
+  }
+  const post = gatewayPoster(config, flagValue(args, '--project'), deps);
+  const project = projectFromHeader(flagValue(args, '--project'));
+  const { results, report } = await runCouncilEval(questions, settings, {
+    estimate,
+    price,
+    send: (body) => post('/v1/messages', body),
+    council: (body) =>
+      post('/api/council', { ...body, ...(project ? { project } : {}) }),
+    progress: (line) => io.err(line),
+  });
+  for (const line of councilEvalLines(report)) {
+    io.out(line);
+  }
+  io.out(
+    `spent $${report.spentUsd.toFixed(4)} of $${approvedUsd}` +
+      (report.stopped ? '; stopped before the approved amount' : ''),
+  );
+  // The report keeps question ids and scores only, never content.
+  const stamp = new Date().toISOString().split(':').join('-');
+  const reportFile = dataFile(`council-eval-${stamp}.json`);
+  writeFileSync(
+    reportFile,
+    JSON.stringify({ settings, seed, report, results }, null, 2),
   );
   io.out(`report: ${reportFile}`);
   return 0;
@@ -1917,6 +2114,8 @@ export async function runCli(
       return cmdMcp(io, file, deps);
     case 'replay-eval':
       return cmdReplayEval(args, io, file, deps);
+    case 'council-eval':
+      return cmdCouncilEval(args, io, file, deps);
     case 'doctor':
       return cmdDoctor(io, file);
     case 'alerts':

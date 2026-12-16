@@ -260,6 +260,31 @@ describe('client-injected context (Task 68.5)', () => {
     expect(messageText('no reminder here')).toBe('no reminder here');
   });
 
+  it('strips a reminder whose tag carries attributes (seen 2026-12-16)', () => {
+    const tagged = `<system-reminder id="7bf20287">\n${'Implement and refactor the architecture. '.repeat(50)}\n</system-reminder>`;
+    expect(messageText(`${tagged}\nReply with exactly: ok`).trim()).toBe(
+      'Reply with exactly: ok',
+    );
+    const r = classifyComplexity(
+      requestMessages({
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: tagged },
+              { type: 'text', text: 'Reply with exactly: ok' },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(r.complexity).toBe('simple');
+    // A similar tag is not a reminder and is kept.
+    expect(messageText('<system-reminders>x</system-reminders>')).toBe(
+      '<system-reminders>x</system-reminders>',
+    );
+  });
+
   it('treats a message that is only reminders as having no text', () => {
     const r = classifyComplexity(
       requestMessages({

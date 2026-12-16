@@ -170,9 +170,12 @@ export function messageText(content: unknown): string {
 /**
  * Context a client injects into the user turn, not written by the user:
  * Claude Code wraps CLAUDE.md, memory and reminders in `<system-reminder>`
- * blocks (observed live, 2026-12-11).
+ * blocks (observed live, 2026-12-11). Since about 2026-12-16 the tag can
+ * carry attributes (`<system-reminder id="...">`), which the first
+ * pattern missed (found during Task 79).
  */
-const INJECTED_CONTEXT = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
+const INJECTED_CONTEXT =
+  /<system-reminder(?:\s[^>]*)?>[\s\S]*?<\/system-reminder>/g;
 
 /**
  * Text without client-injected context (Task 68.5). Scoring a one-line prompt
@@ -181,7 +184,7 @@ const INJECTED_CONTEXT = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
  * turn, so the instruction before it is scored.
  */
 function withoutInjectedContext(text: string): string {
-  return text.includes('<system-reminder>')
+  return text.includes('<system-reminder')
     ? text.replace(INJECTED_CONTEXT, '').trim()
     : text;
 }

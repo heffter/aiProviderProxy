@@ -15,7 +15,9 @@ aipp's own keys when the subscription window is under pressure; see
    rates the instruction that started the loop, not the tool results). That
    needs a `fast`, `strong` or `frontier` model respectively. Context the
    client injects into the user turn, such as Claude Code's
-   `<system-reminder>` blocks carrying CLAUDE.md and memory, is not scored.
+   `<system-reminder>` blocks carrying CLAUDE.md and memory, is not scored,
+   with or without attributes on the tag (`<system-reminder id="...">`,
+   seen from 2026-12-16 and stripped since Task 79).
 2. **Candidates.** A model is a candidate when it is rated (see below), its
    provider has a key and is enabled, it has a price in the Tokemetry
    snapshot, and it can take the request: tools when the request has tools,

@@ -126,6 +126,62 @@ proposer failing), and 200 with the result:
 ## Before automatic use
 
 The plan's next surfaces, a virtual model `aipp-council` and automatic
-escalation of hard prompts, wait on an evaluation: 30 to 50 real hard
-prompts, the council against a single Opus or Sonnet, a blind pairwise
-judge, quality against cost and latency. That needs the provider keys (Task 75) and a spend approval (Task 71).
+escalation of hard prompts, wait on an evaluation: real hard questions, the
+council against a single Opus and Sonnet, a blind pairwise judge, quality
+against cost and latency (Task 79). `aipp council-eval` runs it.
+
+### `aipp council-eval`
+
+```bash
+# Dry run: pick the questions and price the worst case. Nothing is sent.
+aipp council-eval --judge gemini-3.1-pro-preview
+
+# Real run, spending at most $6, the council capped at $0.50 a question.
+aipp council-eval --judge gemini-3.1-pro-preview --cap-usd 0.5 --approve-usd 6
+```
+
+- **Questions** are messages a person typed in Claude Code. By default they
+  come from Claude Code's transcripts (`~/.claude/projects`, or
+  `--transcripts <dir>`): lines Claude Code marks `turnOrigin: "human"`,
+  without subagent briefs, context-compaction summaries and headless SDK
+  prompts (such as Task Master's). `--source history` takes them from the
+  content log instead, where a prompt's author is not recorded, so prompts
+  that open like a generated one ("You are an AI assistant ...") are
+  skipped. Client-injected `<system-reminder>` blocks are removed. A
+  question must be 80 to 8,000 characters, distinct, and rated `complex`
+  by the routing classifier on its own text; at most `--per-session`
+  (default 3) come from one session; selection is seeded (`--seed`).
+- **Answers:** each baseline (`--baselines`, default `claude-opus-5-5` and
+  `claude-sonnet-5-5`) answers the bare question through `/v1/messages`,
+  with no tools; the council answers through `POST /api/council` with its
+  cap lowered to `--cap-usd` if given.
+- **Judge:** blind and pairwise, the council's answer shown first or second
+  at random, told not to prefer length. The judge must be of another family
+  than every baseline, proposer and chairman. A Gemini judge also keeps it
+  apart from the council's own OpenAI judges.
+- **Verdict per baseline:** the council's win rate with its 95% interval;
+  `better` only when the whole interval is above 50%, `worse` when it is all
+  below. The recommendation is `proceed` only when the council is better
+  than every baseline. Also reported: cost and latency multipliers (mean and
+  p95) and the judges' agreement (Kendall's W) per question.
+- **Spend:** a dry run by default; a real run needs `--approve-usd` and the
+  council switched on (`council.enabled`), and stops before a question could
+  pass the approved amount (the council counted at its cap). The report,
+  `council-eval-<time>.json` in the aipp home, keeps question ids and
+  scores, never content.
+
+### What the question pool showed (2026-12-17)
+
+On this machine's transcripts (8 sessions; Claude Code keeps about 30 days)
+there were 176 distinct typed messages. 101 were under 80 characters, and
+23 of the 30 rated `complex` were context-compaction summaries, not typed
+questions. That left **7 hard questions from 4 sessions**. Most typed
+messages are short instructions that depend on the session ("ok, go on with
+the next task"), not standalone questions. Seven questions split evenly give a 95%
+interval of 20% to 80%, too wide to decide anything. The content log
+(`--source history`) gave 6 questions from 2 sessions once Task Master's
+generated prompts were excluded.
+
+So, for this owner's use, the council's target (hard, tool-free,
+standalone questions) is rare. Before spending on the evaluation, see the
+options in the overnight notes of 2026-12-17.
