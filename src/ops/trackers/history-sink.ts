@@ -12,7 +12,12 @@ import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { UsageEventSink } from '../../lifecycle/event-sinks.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
-import { restrictOwnerOnly } from '../content-log/retention.js';
+import {
+  pruneHistory,
+  restrictOwnerOnly,
+  type PruneResult,
+  type RetentionPolicy,
+} from '../content-log/retention.js';
 import { dataFile, DATA_FILES } from './paths.js';
 
 /** Local-only request/response content, never present in canonical events. */
@@ -77,6 +82,9 @@ export class HistorySink implements UsageEventSink {
   private readonly getContent?: (
     event: CanonicalUsageEvent,
   ) => HistoryContent | undefined;
+  /** Lines held back while a prune rewrites the file (Task 85). */
+  private pending: string[] | undefined;
+  private pruning: Promise<PruneResult> | undefined;
 
   constructor(options: HistorySinkOptions = {}) {
     this.path = dataFile(DATA_FILES.history, options.dir);
@@ -126,10 +134,44 @@ export class HistorySink implements UsageEventSink {
     mkdirSync(dirname(this.path), { recursive: true });
     // Restrict the log to owner-only on first creation: it may hold full prompt
     // and response content when content logging is on (NFR-PRIV-003).
+    const line = `${JSON.stringify(entry)}\n`;
+    if (this.pending) {
+      // A prune is rewriting the file; the line is appended once it is done.
+      this.pending.push(line);
+      return;
+    }
     const isNew = !existsSync(this.path);
-    appendFileSync(this.path, `${JSON.stringify(entry)}\n`, 'utf8');
+    appendFileSync(this.path, line, 'utf8');
     if (isNew) {
       restrictOwnerOnly(this.path);
     }
+  }
+
+  /**
+   * Prune the log to a retention policy while the gateway runs (Task 85).
+   * Entries finished meanwhile are held in memory and appended after the
+   * rewrite, so none is lost or interleaved. A prune already running is
+   * joined, not started twice. A failed prune leaves the file as it was.
+   */
+  prune(policy: RetentionPolicy, now?: number): Promise<PruneResult> {
+    if (this.pruning) {
+      return this.pruning;
+    }
+    this.pending = [];
+    this.pruning = (async () => {
+      try {
+        return await pruneHistory(this.path, policy, now);
+      } finally {
+        const held = this.pending ?? [];
+        this.pending = undefined;
+        this.pruning = undefined;
+        if (held.length > 0) {
+          mkdirSync(dirname(this.path), { recursive: true });
+          appendFileSync(this.path, held.join(''), 'utf8');
+          restrictOwnerOnly(this.path);
+        }
+      }
+    })();
+    return this.pruning;
   }
 }

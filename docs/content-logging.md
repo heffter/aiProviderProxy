@@ -33,15 +33,21 @@ upstream exchange to store).
 - **File:** `<home>/history.jsonl` (owner-only permissions, `0600`, where the
   platform supports it).
 - **Retention:** entries are pruned to `contentLog.retentionDays` (default 7)
-  and capped at `contentLog.maxEntries` (default 10000). Pruning runs on gateway
-  startup.
+  and capped at `contentLog.maxEntries` (default 10000). The gateway prunes
+  when it starts serving and then every `contentLog.pruneIntervalMinutes`
+  (default 60).
 - **Size:** each entry holds the whole request, and an agent such as Claude
   Code resends the conversation so far on every turn, so entries from long
   sessions are large: about 150 KB each on average, 1.2 GB for 8,000 entries,
-  was measured on 2026-12-15. Retention limits age and count, not bytes. The
-  dashboard and `aipp savings` read the log in chunks, so its size slows them
-  down (a first dashboard summary of that log took about 14 seconds) but does
-  not break them.
+  was measured on 2026-12-15. `contentLog.maxBytes` (default 500 MiB) caps
+  the file: past it, the stored `content` of the oldest entries is dropped
+  and the entry is kept with `"contentDropped": true`, so token counts,
+  costs, `aipp savings` and the dashboard history are unaffected. The
+  gateway warns when it drops content. Measured on that 1.25 GB log: the
+  first prune took 69 seconds, used about 140 MB of memory, kept all 9,091
+  entries and dropped the content of the oldest 1,145 (Task 85). Pruning
+  streams the file, so the gateway keeps serving meanwhile; entries finished
+  during a prune are appended after it.
 
 ## Turning it on or off
 
@@ -61,6 +67,8 @@ aipp content-log on       # resume storing content
     "enabled": true, // store full prompt/response content
     "retentionDays": 7, // prune entries older than this
     "maxEntries": 10000, // cap the number of retained entries
+    "maxBytes": 524288000, // past this, drop the content of the oldest entries
+    "pruneIntervalMinutes": 60, // how often the running gateway prunes
   },
 }
 ```

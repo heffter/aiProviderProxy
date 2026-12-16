@@ -7,15 +7,25 @@
  * cap from config and restricts the file to owner-only where the platform
  * supports it, so locally-stored content does not accumulate unbounded or stay
  * world-readable.
+ *
+ * Task 85: the log is read as a stream, line by line. It once grew past
+ * 512 MB, the longest string V8 can hold, and the old whole-file read then
+ * failed silently, so retention stopped. A byte cap (`maxBytes`) drops the
+ * stored content of the oldest entries first and keeps their metadata, which
+ * `aipp savings`, the dashboard and the budget history read.
  */
 
 import {
   chmodSync,
+  createReadStream,
+  createWriteStream,
   existsSync,
-  readFileSync,
   renameSync,
-  writeFileSync,
+  rmSync,
+  statSync,
 } from 'node:fs';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 
 /** Retention policy for the history log. */
 export interface RetentionPolicy {
@@ -23,73 +33,163 @@ export interface RetentionPolicy {
   retentionDays: number;
   /** Maximum number of retained entries (newest kept). */
   maxEntries: number;
+  /**
+   * Maximum size of the log in bytes (Task 85). Past it, the stored content
+   * of the oldest entries is dropped, keeping their metadata. Unset: no cap.
+   */
+  maxBytes?: number;
 }
 
 /** Outcome of a prune pass. */
 export interface PruneResult {
   kept: number;
   pruned: number;
+  /** Entries whose stored content was dropped to meet `maxBytes`. */
+  contentDropped: number;
+  /** Size of the log after the pass, in bytes. */
+  bytes: number;
 }
 
-/** A history line with the fields retention needs (others are ignored). */
-interface DatedEntry {
-  timestamp?: string;
-  raw: string;
+/** What the first pass learns about one line. */
+interface LineInfo {
+  /** Epoch millis, or undefined when the entry is undated or unparseable. */
+  at?: number;
+  valid: boolean;
+  /** Bytes of the line with its newline. */
+  bytes: number;
+  /** Bytes the line would lose without its `content` field. */
+  contentBytes: number;
+}
+
+/** Each non-empty line of a file, in order, read as a stream. */
+async function* readLines(path: string): AsyncGenerator<string> {
+  const lines = createInterface({
+    input: createReadStream(path, { encoding: 'utf8' }),
+    crlfDelay: Infinity,
+  });
+  for await (const line of lines) {
+    const raw = line.trim();
+    if (raw) {
+      yield raw;
+    }
+  }
+}
+
+function withoutContent(parsed: Record<string, unknown>): string {
+  const { content: _content, ...rest } = parsed;
+  return JSON.stringify({ ...rest, contentDropped: true });
 }
 
 /**
  * Prune the history log to the retention policy: drop entries older than
- * `retentionDays` and keep at most `maxEntries` (newest). The file is rewritten
- * atomically (temp + rename) and re-restricted to owner-only. Missing files and
- * unparseable lines are handled gracefully (a bad line is dropped, not fatal).
+ * `retentionDays`, keep at most `maxEntries` (newest), and, past `maxBytes`,
+ * drop the stored content of the oldest kept entries. The file is read and
+ * written as streams, rewritten atomically (temp + rename) and re-restricted
+ * to owner-only. Missing files and unparseable lines are handled gracefully
+ * (a bad line is dropped, not fatal).
  */
-export function pruneHistory(
+export async function pruneHistory(
   path: string,
   policy: RetentionPolicy,
   now: number = Date.now(),
-): PruneResult {
+): Promise<PruneResult> {
   if (!existsSync(path)) {
-    return { kept: 0, pruned: 0 };
+    return { kept: 0, pruned: 0, contentDropped: 0, bytes: 0 };
   }
-  const lines = readFileSync(path, 'utf8').split('\n');
-  const entries: DatedEntry[] = [];
-  let dropped = 0;
-  for (const line of lines) {
-    const raw = line.trim();
-    if (!raw) {
-      continue;
-    }
+  // Pass 1: date and size every line; nothing is held but these numbers.
+  const infos: LineInfo[] = [];
+  for await (const raw of readLines(path)) {
+    const bytes = Buffer.byteLength(raw) + 1;
     try {
-      const parsed = JSON.parse(raw) as { timestamp?: string };
-      entries.push({ timestamp: parsed.timestamp, raw });
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const t =
+        typeof parsed.timestamp === 'string'
+          ? Date.parse(parsed.timestamp)
+          : Number.NaN;
+      infos.push({
+        ...(Number.isNaN(t) ? {} : { at: t }),
+        valid: true,
+        bytes,
+        contentBytes:
+          parsed.content === undefined
+            ? 0
+            : bytes - Buffer.byteLength(withoutContent(parsed)) - 1,
+      });
     } catch {
-      dropped += 1; // unparseable line: drop it
+      infos.push({ valid: false, bytes, contentBytes: 0 });
     }
   }
 
+  // Which lines survive: valid, within the window (undated ones cannot be
+  // aged out), and among the newest maxEntries (appended in order).
   const cutoff = now - policy.retentionDays * 24 * 60 * 60 * 1000;
-  const withinWindow = entries.filter((e) => {
-    if (!e.timestamp) {
-      return true; // undated entries are kept (cannot age them out)
-    }
-    const t = Date.parse(e.timestamp);
-    return Number.isNaN(t) || t >= cutoff;
-  });
-
-  // Keep only the newest maxEntries (entries are appended in chronological order).
+  const surviving = infos
+    .map((info, i) => ({ info, i }))
+    .filter(
+      ({ info }) => info.valid && (info.at === undefined || info.at >= cutoff),
+    );
   const kept =
-    withinWindow.length > policy.maxEntries
-      ? withinWindow.slice(withinWindow.length - policy.maxEntries)
-      : withinWindow;
+    surviving.length > policy.maxEntries
+      ? surviving.slice(surviving.length - policy.maxEntries)
+      : surviving;
+  const keep = new Set(kept.map((k) => k.i));
 
-  const prunedCount = entries.length + dropped - kept.length;
-  const body = kept.map((e) => e.raw).join('\n');
+  // Past the byte cap, drop content from the oldest kept entries first.
+  const strip = new Set<number>();
+  let total = kept.reduce((sum, k) => sum + k.info.bytes, 0);
+  if (policy.maxBytes !== undefined) {
+    for (const { info, i } of kept) {
+      if (total <= policy.maxBytes) break;
+      if (info.contentBytes > 0) {
+        strip.add(i);
+        total -= info.contentBytes;
+      }
+    }
+  }
+
+  // Nothing to drop: leave the file alone rather than rewrite up to
+  // maxBytes every interval.
+  if (kept.length === infos.length && strip.size === 0) {
+    restrictOwnerOnly(path);
+    return {
+      kept: kept.length,
+      pruned: 0,
+      contentDropped: 0,
+      bytes: statSync(path).size,
+    };
+  }
+
+  // Pass 2: write the survivors to a temp file, then swap it in.
   const tmp = `${path}.tmp`;
-  writeFileSync(tmp, kept.length > 0 ? `${body}\n` : '', 'utf8');
+  const out = createWriteStream(tmp, { encoding: 'utf8' });
+  try {
+    let i = 0;
+    for await (const raw of readLines(path)) {
+      const index = i++;
+      if (!keep.has(index)) continue;
+      const line = strip.has(index)
+        ? withoutContent(JSON.parse(raw) as Record<string, unknown>)
+        : raw;
+      if (!out.write(`${line}\n`)) {
+        await once(out, 'drain');
+      }
+    }
+    out.end();
+    await once(out, 'finish');
+  } catch (err) {
+    out.destroy();
+    rmSync(tmp, { force: true });
+    throw err;
+  }
   renameSync(tmp, path);
   restrictOwnerOnly(path);
 
-  return { kept: kept.length, pruned: prunedCount };
+  return {
+    kept: kept.length,
+    pruned: infos.length - kept.length,
+    contentDropped: strip.size,
+    bytes: statSync(path).size,
+  };
 }
 
 /**

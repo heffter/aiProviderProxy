@@ -218,6 +218,41 @@ describe('createGatewayRuntime composition', () => {
     await runtime.stop();
     await expect(runtime.stop()).resolves.toBeUndefined(); // idempotent
   });
+
+  it('prunes history.jsonl to contentLog.maxBytes when it starts serving (Task 85)', async () => {
+    const config = defaultConfig();
+    config.server.port = 0;
+    config.proxy.port = 0;
+    config.contentLog.maxBytes = 600;
+    const path = join(home, 'history.jsonl');
+    const now = Date.now();
+    const lines = ['a', 'b'].map((id, i) =>
+      JSON.stringify({
+        id,
+        timestamp: new Date(now - (2 - i) * 1000).toISOString(),
+        content: { request: 'y'.repeat(400) },
+      }),
+    );
+    writeFileSync(path, lines.join('\n') + '\n', 'utf8');
+    const warnings: string[] = [];
+    const runtime = createGatewayRuntime(config, {
+      home,
+      warn: (m) => warnings.push(m),
+    });
+    // Composing alone never touches the log.
+    expect(readFileSync(path, 'utf8')).toBe(lines.join('\n') + '\n');
+    await runtime.listen();
+    // stop() waits for a running prune before the sinks drain.
+    await runtime.stop();
+    const kept = readFileSync(path, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(kept.map((e) => e.id)).toEqual(['a', 'b']);
+    expect(kept[0]).toMatchObject({ contentDropped: true });
+    expect(kept[1]?.content).toBeDefined();
+    expect(warnings.some((w) => w.includes('contentLog.maxBytes'))).toBe(true);
+  });
 });
 
 describe('resolveCredential', () => {

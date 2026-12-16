@@ -55,27 +55,18 @@ describe('contentLogStartup', () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('prunes the history log and prints the disclosure on first run', () => {
+  it('prints the disclosure on first run and leaves the log to the runtime (Task 85)', () => {
     const historyPath = join(dir, 'history.jsonl');
     const old = new Date(Date.now() - 30 * 86400_000).toISOString();
-    const fresh = new Date().toISOString();
-    writeFileSync(
-      historyPath,
-      [
-        JSON.stringify({ id: 'old', timestamp: old }),
-        JSON.stringify({ id: 'fresh', timestamp: fresh }),
-      ].join('\n') + '\n',
-      'utf8',
-    );
+    const body = JSON.stringify({ id: 'old', timestamp: old }) + '\n';
+    writeFileSync(historyPath, body, 'utf8');
 
     const { io, out } = capture();
     contentLogStartup(io, defaultConfig(), dir, true);
 
-    // Retention dropped the 30-day-old entry (default window 7d).
-    const kept = readFileSync(historyPath, 'utf8').trim().split('\n');
-    expect(kept).toHaveLength(1);
-    expect(JSON.parse(kept[0]).id).toBe('fresh');
-    // First-run disclosure was printed.
+    // Retention moved to the gateway runtime (streamed, periodic): the CLI
+    // startup no longer reads the whole log, which failed past 512 MB.
+    expect(readFileSync(historyPath, 'utf8')).toBe(body);
     expect(out.join('\n')).toContain('Privacy notice');
   });
 

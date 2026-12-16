@@ -233,14 +233,35 @@ export function createGatewayRuntime(
   const contentBuffer = new ContentBuffer({
     maxEntries: config.contentLog.maxEntries,
   });
-  sinks.register(
-    new HistorySink({
-      dir: home,
-      contentLogEnabled: config.contentLog.enabled,
-      getContent: (event) => contentBuffer.take(event.logicalRequestId),
-    }),
-  );
+  const historySink = new HistorySink({
+    dir: home,
+    contentLogEnabled: config.contentLog.enabled,
+    getContent: (event) => contentBuffer.take(event.logicalRequestId),
+  });
+  sinks.register(historySink);
   sinks.register(new AgentsSink({ dir: home }));
+
+  // --- History retention (Task 85): at start, then periodically -------------
+  const retention = {
+    retentionDays: config.contentLog.retentionDays,
+    maxEntries: config.contentLog.maxEntries,
+    maxBytes: config.contentLog.maxBytes,
+  };
+  let pruneTimer: ReturnType<typeof setInterval> | undefined;
+  let pruning: Promise<unknown> | undefined;
+  const pruneNow = (): void => {
+    pruning = historySink.prune(retention).then(
+      (r) => {
+        if (r.contentDropped > 0) {
+          warn(
+            `history: content of ${r.contentDropped} oldest entr${r.contentDropped === 1 ? 'y' : 'ies'} dropped ` +
+              `to stay within contentLog.maxBytes (${config.contentLog.maxBytes} bytes)`,
+          );
+        }
+      },
+      (err: unknown) => warn(`history: prune failed: ${String(err)}`),
+    );
+  };
 
   const sessionsSink = new SessionsSink({ dir: home });
   closables.push(sessionsSink);
@@ -630,6 +651,15 @@ export function createGatewayRuntime(
     outbox,
     async listen() {
       const bound = await gateway.listen();
+      // Retention runs only for a serving gateway, never for a composed one.
+      if (!pruneTimer) {
+        pruneNow();
+        pruneTimer = setInterval(
+          pruneNow,
+          config.contentLog.pruneIntervalMinutes * 60_000,
+        );
+        pruneTimer.unref?.();
+      }
       await startProxy(bound.host, bound.port);
       return bound;
     },
@@ -648,6 +678,11 @@ export function createGatewayRuntime(
       if (limitPump) {
         clearInterval(limitPump);
       }
+      if (pruneTimer) {
+        clearInterval(pruneTimer);
+      }
+      // A running prune finishes its rewrite before the sinks drain.
+      await pruning;
       // 3. Drain in-flight sink queues so buffered events are persisted.
       await sinks.drain();
       // 4. Final Tokemetry flush so committed events export before exit.

@@ -584,6 +584,20 @@ export const contentLogSchema = z
     enabled: z.boolean().default(true),
     retentionDays: z.number().int().positive().default(7),
     maxEntries: z.number().int().positive().default(10000),
+    /**
+     * Maximum size of history.jsonl in bytes (Task 85; default 500 MiB).
+     * Past it, the stored content of the oldest entries is dropped and their
+     * metadata kept. Claude Code resends the whole conversation each turn,
+     * so content grows quadratically per session; 500 MiB held about two
+     * days of the owner's traffic in December 2026.
+     */
+    maxBytes: z
+      .number()
+      .int()
+      .positive()
+      .default(500 * 1024 * 1024),
+    /** How often the running gateway prunes the log, in minutes (Task 85). */
+    pruneIntervalMinutes: z.number().int().positive().default(60),
   })
   .passthrough();
 

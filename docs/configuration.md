@@ -374,11 +374,13 @@ See [council.md](council.md).
 Local logging of request and response content to `history.jsonl`. On by
 default; it never leaves the machine.
 
-| Field                      | Default | Meaning                                             |
-| -------------------------- | ------- | --------------------------------------------------- |
-| `contentLog.enabled`       | `true`  | Log content. `aipp content-log on\|off` toggles it. |
-| `contentLog.retentionDays` | `7`     | Retention window, in days.                          |
-| `contentLog.maxEntries`    | `10000` | Maximum entries.                                    |
+| Field                             | Default               | Meaning                                                                                                                   |
+| --------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `contentLog.enabled`              | `true`                | Log content. `aipp content-log on\|off` toggles it.                                                                       |
+| `contentLog.retentionDays`        | `7`                   | Retention window, in days.                                                                                                |
+| `contentLog.maxEntries`           | `10000`               | Maximum entries.                                                                                                          |
+| `contentLog.maxBytes`             | `524288000` (500 MiB) | Maximum size of `history.jsonl`. Past it, the content of the oldest entries is dropped and their metadata kept (Task 85). |
+| `contentLog.pruneIntervalMinutes` | `60`                  | How often the running gateway prunes the log; it also prunes when it starts serving.                                      |
 
 See [content-logging.md](content-logging.md).
 

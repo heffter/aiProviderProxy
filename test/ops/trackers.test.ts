@@ -136,6 +136,30 @@ describe('HistorySink', () => {
     );
     expect(entry.content).toEqual({ request: 'PROMPT', response: 'REPLY' });
   });
+
+  it('holds entries finished during a prune and appends them after it (Task 85)', async () => {
+    const path = join(dir, 'history.jsonl');
+    const old = JSON.stringify({
+      id: 'old',
+      timestamp: '2000-01-01T00:00:00.000Z',
+    });
+    writeFileSync(path, `${old}\n`, 'utf8');
+    const sink = new HistorySink({ dir });
+    const pruning = sink.prune({ retentionDays: 7, maxEntries: 100 });
+    // Joined, not started twice.
+    expect(sink.prune({ retentionDays: 7, maxEntries: 100 })).toBe(pruning);
+    // Finished while the prune is rewriting the file: held, not appended to
+    // the file being replaced.
+    sink.onLogicalRequestFinal(makeEvent());
+    const result = await pruning;
+    expect(result).toMatchObject({ kept: 0, pruned: 1 });
+    const lines = readFileSync(path, 'utf8').trim().split('\n');
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0] ?? '{}')).toMatchObject({ inputTokens: 100 });
+    // After the prune, entries are appended directly again.
+    sink.onLogicalRequestFinal(makeEvent());
+    expect(readFileSync(path, 'utf8').trim().split('\n')).toHaveLength(2);
+  });
 });
 
 describe('SessionsSink', () => {

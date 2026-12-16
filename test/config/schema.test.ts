@@ -29,6 +29,8 @@ describe('defaultConfig', () => {
       enabled: true,
       retentionDays: 7,
       maxEntries: 10000,
+      maxBytes: 500 * 1024 * 1024,
+      pruneIntervalMinutes: 60,
     });
     expect(cfg.routing.mode).toBe('standard');
     expect(cfg.integrations.tokemetry.enabled).toBe(false);

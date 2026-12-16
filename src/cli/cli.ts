@@ -32,7 +32,6 @@ import {
 import { createGatewayRuntime } from '../runtime/index.js';
 import {
   contentLogDisclosure,
-  pruneHistory,
   dataFile,
   DATA_FILES,
   AlertManager,
@@ -238,9 +237,9 @@ export interface CliDeps {
 }
 
 /**
- * On startup, enforce the content-log retention window and (on first run) print
- * the privacy disclosure so operators know content may be stored locally. Both
- * are best-effort and never block startup (epic AIPP-11, subtask 11.6).
+ * On first run, print the privacy disclosure so operators know content may be
+ * stored locally (epic AIPP-11, subtask 11.6). Retention is enforced by the
+ * gateway runtime, at start and periodically (Task 85).
  */
 export function contentLogStartup(
   io: CliIO,
@@ -248,14 +247,6 @@ export function contentLogStartup(
   home: string,
   firstRun: boolean,
 ): void {
-  try {
-    pruneHistory(dataFile(DATA_FILES.history, home), {
-      retentionDays: config.contentLog.retentionDays,
-      maxEntries: config.contentLog.maxEntries,
-    });
-  } catch {
-    // retention is best-effort; a prune failure must not stop the gateway
-  }
   if (firstRun && config.contentLog.enabled) {
     io.out(
       contentLogDisclosure({
