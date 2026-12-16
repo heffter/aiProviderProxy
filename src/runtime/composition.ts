@@ -60,6 +60,12 @@ import {
   type ProviderLimits,
 } from '../ops/limits/provider-limits.js';
 import { SHADOW_FILE, ShadowRecorder } from '../routing/dynamic-shadow.js';
+import {
+  OVERFLOW_DECISIONS_FILE,
+  OVERFLOW_SPEND_FILE,
+  OverflowDecisionStore,
+  OverflowSpend,
+} from '../routing/overflow.js';
 import { EventSinkRegistry } from '../lifecycle/event-sinks.js';
 import {
   HistorySink,
@@ -440,6 +446,17 @@ export function createGatewayRuntime(
     sinks.register(new BudgetSink(budget));
   }
 
+  // --- Live overflow spend (Task 73, live mode only) ------------------------
+  let overflowSpend: OverflowSpend | undefined;
+  if (config.routing.dynamic.mode === 'live') {
+    overflowSpend = new OverflowSpend({
+      file: dataFile(OVERFLOW_SPEND_FILE, home),
+      now,
+      price: (event) => estimateEventCost(event, pricing?.current()),
+    });
+    sinks.register(overflowSpend);
+  }
+
   // --- Anomaly detection (needs alerts) -------------------------------------
   if (anomalyOn && alerts) {
     const detector = new AnomalyDetector(config.anomaly, { now });
@@ -527,10 +544,20 @@ export function createGatewayRuntime(
     budget,
     subscriptionWindows,
     ...(providerLimits ? { providerLimits } : {}),
-    ...(config.routing.dynamic.mode === 'shadow'
+    // Live mode keeps the shadow log: `aipp savings` reads it either way.
+    ...(config.routing.dynamic.mode !== 'off'
       ? {
           dynamicShadow: new ShadowRecorder({
             file: dataFile(SHADOW_FILE, home),
+          }),
+        }
+      : {}),
+    ...(overflowSpend
+      ? {
+          overflowSpend,
+          overflowDecisions: new OverflowDecisionStore({
+            file: dataFile(OVERFLOW_DECISIONS_FILE, home),
+            now,
           }),
         }
       : {}),

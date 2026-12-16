@@ -1,10 +1,12 @@
-# Dynamic routing (shadow mode)
+# Dynamic routing
 
 Dynamic routing picks, for each new session, the cheapest model that is good
 enough for the work (Task 68). It runs in **shadow mode** first: it records
 where it would have sent each session and what that would have cost, and
-moves nothing. You read the results with `aipp savings` and switch it on
-later. Live mode is not built yet.
+moves nothing. You read the results with `aipp savings`. **Live mode**
+(Task 73) then moves a canary share of new subscription sessions onto
+aipp's own keys when the subscription window is under pressure; see
+[Live mode](#live-mode-overflow-task-73).
 
 ## How it decides
 
@@ -149,10 +151,11 @@ of window use they would keep.
 ```
 
 Complex sessions, API-key sessions and models outside `from` never move.
-There is no live mode yet: rewriting the model of subscription traffic is a
-downgrade, which [D-012](architecture/decisions/D-012-subscription-passthrough.md)
-rules out. Changing that is an owner decision, to be made with the window
-measurement in hand.
+Downshift stays shadow only: rewriting the model of subscription traffic on
+your own token is a downgrade, which
+[D-012](architecture/decisions/D-012-subscription-passthrough.md) rules out.
+Its 2026-12-16 amendment covers only overflow onto aipp's keys at session
+start ([Live mode](#live-mode-overflow-task-73)).
 
 ## Shadow mode
 
@@ -176,3 +179,106 @@ The figures are naive in the same way as the rest of `aipp savings`: the
 chosen model is assumed to finish the same work with the same tokens. The
 point of shadow mode is to check, on your own traffic, which sessions would
 move and whether that is acceptable before any of them do.
+
+## Live mode: overflow (Task 73)
+
+With `routing.dynamic.mode` set to `live`, a new subscription session can
+**overflow**: move, at its start, to the model dynamic routing chooses, on
+aipp's own API key. This is the owner's Decision 3 (by difficulty, a monthly
+cap) under the go-live gate of Decision 7, allowed by the
+[D-012 amendment](architecture/decisions/D-012-subscription-passthrough.md#amendment-2026-12-16-overflow-at-session-start)
+of 2026-12-16. Shadow logging continues, so `aipp savings` keeps working.
+
+How a session is decided:
+
+1. Only Messages requests on the Claude subscription are considered. A
+   request on an API key, a request without a session id, and Claude Code's
+   probes (`max_tokens` below 256) are left alone.
+2. The session's first real turn decides it, once, per requested model; the
+   decision is kept in `dynamic-live.jsonl` in the aipp home for 7 days, so
+   neither a later turn nor a gateway restart moves it again. A session is
+   never moved mid-way.
+3. A stable hash of the session id puts it in or out of the canary
+   (`canaryPercent`, 10 by default). Outside it, the session stays on the
+   subscription (`control`).
+4. In the canary, the same decision shadow mode records is made: the
+   difficulty sets a quality floor, and the subscription, priced by its
+   window pressure, competes with every rated model that has a price, a key,
+   an allowed data region and a `no-training` record. While the window has
+   room the subscription is the cheapest and the session stays (`stayed`).
+5. If another model wins, the session moves (`moved`), unless that model
+   cannot carry the conversation's provider-bound state, such as the
+   thinking blocks of a resumed session (`guard`), or the overflow cap is
+   reached (`cap`). Either way it then stays on the subscription.
+
+How a moved session runs:
+
+- Every request of the session goes to the chosen model, marked
+  `fallbackTrigger: overflow` in the routing log. That hop is never the
+  primary, so the credential policy strips the subscription token and uses
+  the configured key, even when the chosen model is another Anthropic one.
+  The token never leaves Anthropic.
+- Responses carry `x-aipp-overflow: <provider>/<model>` and
+  `x-aipp-original-model: <requested model>`.
+- A failure is returned as is: a pinned subscription route has no fallbacks,
+  and returning to the subscription would be a mid-session move.
+- The spend counts against `budget.monthlyUsd` like any API spend, and
+  against the overflow cap.
+
+### The overflow cap
+
+`routing.dynamic.overflowMonthlyUsd` (60 by default, the owner's cap) limits
+what overflow may spend in a UTC calendar month. Only overflow attempts
+count, kept in `overflow-spend.json`. At the cap:
+
+- a new session stays on the subscription (`cap`);
+- a session already moved is refused with `429 rate_limit_error`:
+  "Overflow budget reached: $60.12 of the $60.00 monthly overflow cap
+  (routing.dynamic.overflowMonthlyUsd). This session was moved off the
+  subscription to google/gemini-3.8-flash and cannot move back mid-session;
+  start a new session to use the subscription."
+
+The global `budget.monthlyUsd` still caps all API spend, overflow included;
+whichever is reached first applies. An event the pricing snapshot cannot
+price is not counted, so the overflow count can run below the real spend
+when prices are missing.
+
+### Reviewing the canary
+
+`aipp overflow` (or `--json`) reads the decision log, the spend file and the
+routing log without writing to them:
+
+```text
+Live overflow (Task 73): mode live, canary 10%
+Spend 2026-12: $4.50 of $60.00 overflow cap (8%)
+
+Sessions (kept decisions):
+  moved 3, stayed 1, at cap 0, guard 1 (of 5 in the canary); control 41
+  moved to google/gemini-3.8-flash: 2
+  moved to openai/gpt-6.2-sol: 1
+  moved by difficulty: complex 1, moderate 1, simple 1
+
+Requests 2026-12: 40 served by overflow, 39 succeeded (98%), 1 failed; 0 refused at the cap
+  google/gemini-3.8-flash: 31 requests, 100% succeeded
+  openai/gpt-6.2-sol: 9 requests, 89% succeeded
+```
+
+The example figures are illustrative. Going from the canary to every session
+(`canaryPercent: 100`) needs the owner's sign-off (Decision 7).
+
+### Switching it on
+
+```jsonc
+"routing": {
+  "dynamic": {
+    "mode": "live",
+    "canaryPercent": 10,
+    "overflowMonthlyUsd": 60
+  }
+}
+```
+
+Then restart the gateway. To stop, set `mode` back to `shadow` and restart.
+Decisions are read only in live mode, so sessions already moved return to
+the subscription on their next request: switching off is the one case where
+a session moves mid-way. Starting a new session avoids it.

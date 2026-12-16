@@ -56,6 +56,7 @@ import {
   requiredCapabilitiesFor,
   checkDowngrade,
   applyDowngradeHeaders,
+  applyOverflowHeaders,
   isReliabilityStatus,
   isReliabilityCategory,
   DEFAULT_DOWNGRADE_MAPPING,
@@ -217,11 +218,20 @@ import {
   qualityTable,
   windowPressure,
   type Candidate,
+  type DynamicDecision,
 } from '../routing/dynamic.js';
 import {
   finiteOrNull,
   type ShadowRecorder,
 } from '../routing/dynamic-shadow.js';
+import {
+  inCanary,
+  PROBE_MAX_TOKENS,
+  type OverflowDecision,
+  type OverflowDecisionStore,
+  type OverflowSpend,
+} from '../routing/overflow.js';
+import type { Complexity } from '../routing/complexity.js';
 import type { ProviderLimitTracker } from '../ops/limits/provider-limits.js';
 import {
   applyTransformHeader,
@@ -334,8 +344,12 @@ export interface GatewayDeps {
    * of every Messages response sent on a subscription credential.
    */
   subscriptionWindows?: SubscriptionWindowTracker;
-  /** Dynamic-routing shadow log (Task 68.2); present in shadow mode only. */
+  /** Dynamic-routing shadow log (Task 68.2); present in shadow and live mode. */
   dynamicShadow?: ShadowRecorder;
+  /** Live overflow decisions per session (Task 73); present in live mode. */
+  overflowDecisions?: OverflowDecisionStore;
+  /** Overflow spend this month, for the overflow cap (Task 73). */
+  overflowSpend?: OverflowSpend;
   /**
    * Per-provider limits (Task 77): a hop to a provider over its budget,
    * rate or model list is skipped like any other ineligible hop.
@@ -1620,6 +1634,107 @@ export class Gateway {
   }
 
   /**
+   * Where dynamic routing would send a Messages request (Tasks 68, 73): the
+   * candidates are the rated models with a price, a key, an allowed data
+   * region and a `no-training` record; the subscription is priced by its
+   * window pressure. Shared by shadow and live mode so they cannot drift.
+   *
+   * @param requested The planned `provider/model`.
+   * @param subscription Whether it is pinned to the client's subscription.
+   */
+  private decideDynamic(
+    raw: unknown,
+    headers: Record<string, string>,
+    requested: string,
+    subscription: boolean,
+  ): {
+    decision: DynamicDecision;
+    complexity: Complexity;
+    inputTokens: number;
+  } {
+    const cfg = this.deps.config.routing.dynamic;
+    const snapshot = this.deps.pricing?.current();
+    const body = (raw ?? {}) as Record<string, unknown>;
+    const messages = requestMessages(body);
+    const priced = (id: string) => {
+      const slash = id.indexOf('/');
+      return snapshot
+        ? ratesFor(snapshot, id.slice(0, slash), id.slice(slash + 1))
+        : undefined;
+    };
+    const candidates: Candidate[] = [];
+    for (const [id, quality] of Object.entries(
+      qualityTable(cfg.qualityTiers),
+    )) {
+      const provider = id.slice(0, id.indexOf('/'));
+      const rates = priced(id);
+      // Task 69/70: never propose a model outside the project's regions.
+      const region = checkDataRegion(this.deps.config.routing.dataRegion, {
+        provider,
+        model: id.slice(id.indexOf('/') + 1),
+        project: projectFromHeader(header(headers, PROJECT_HEADER)),
+      });
+      // Task 80: overflow runs on aipp's configured keys, so a provider
+      // that may train on content is never proposed.
+      const contentUse = checkContentUse(this.deps.config.routing.contentUse, {
+        provider,
+        account: 'default',
+        credential: 'configured',
+      });
+      if (
+        rates &&
+        region.allowed &&
+        contentUse.allowed &&
+        (this.deps.providerLimits?.check(
+          provider,
+          id.slice(id.indexOf('/') + 1),
+        ).allowed ??
+          true) &&
+        this.deps.registry.has(provider) &&
+        !this.deps.registry.disabledIds?.().has(provider) &&
+        (this.deps.registry.hasKey?.(provider) ?? false)
+      ) {
+        candidates.push({ id, quality, rates });
+      }
+    }
+    const account = subscriptionAccount(headers);
+    const reading = this.deps.subscriptionWindows?.snapshotFor(account);
+    // Task 77: subscriptions.claude may override the global limits.
+    const own = this.deps.config.subscriptions.claude;
+    const pressure = subscription
+      ? windowPressure(
+          reading,
+          {
+            softLimit: own?.softLimit ?? cfg.softLimit,
+            hardLimit: own?.hardLimit ?? cfg.hardLimit,
+          },
+          Date.now(),
+        )
+      : { factor: 0 };
+    const complexity = classifyComplexity(messages).complexity;
+    const inputTokens = estimateInputTokens(body);
+    const decision = chooseDynamic(
+      {
+        complexity,
+        requested,
+        subscription,
+        needsTools: Array.isArray(body.tools) && body.tools.length > 0,
+        needsVision: JSON.stringify(body.messages ?? '').includes(
+          '"type":"image"',
+        ),
+        inputTokens,
+        outputTokens: cfg.expectedOutputTokens,
+        cachedShare: cfg.cachedShare,
+        sessionTurns: cfg.sessionTurns,
+      },
+      priced(requested),
+      candidates,
+      pressure,
+    );
+    return { decision, complexity, inputTokens };
+  }
+
+  /**
    * Shadow mode (Task 68.2): on a session's first Messages request, work out
    * where dynamic routing would send it and append that to the shadow log.
    * Never changes the route and never throws.
@@ -1640,82 +1755,11 @@ export class Gateway {
     }
     try {
       const cfg = this.deps.config.routing.dynamic;
-      const snapshot = this.deps.pricing?.current();
-      const body = (raw ?? {}) as Record<string, unknown>;
-      const messages = requestMessages(body);
-      const priced = (id: string) => {
-        const slash = id.indexOf('/');
-        return snapshot
-          ? ratesFor(snapshot, id.slice(0, slash), id.slice(slash + 1))
-          : undefined;
-      };
-      const candidates: Candidate[] = [];
-      for (const [id, quality] of Object.entries(
-        qualityTable(cfg.qualityTiers),
-      )) {
-        const provider = id.slice(0, id.indexOf('/'));
-        const rates = priced(id);
-        // Task 69/70: never propose a model outside the project's regions.
-        const region = checkDataRegion(this.deps.config.routing.dataRegion, {
-          provider,
-          model: id.slice(id.indexOf('/') + 1),
-          project: projectFromHeader(header(headers, PROJECT_HEADER)),
-        });
-        // Task 80: overflow runs on aipp's configured keys, so a provider
-        // that may train on content is never proposed.
-        const contentUse = checkContentUse(
-          this.deps.config.routing.contentUse,
-          { provider, account: 'default', credential: 'configured' },
-        );
-        if (
-          rates &&
-          region.allowed &&
-          contentUse.allowed &&
-          (this.deps.providerLimits?.check(
-            provider,
-            id.slice(id.indexOf('/') + 1),
-          ).allowed ??
-            true) &&
-          this.deps.registry.has(provider) &&
-          !this.deps.registry.disabledIds?.().has(provider) &&
-          (this.deps.registry.hasKey?.(provider) ?? false)
-        ) {
-          candidates.push({ id, quality, rates });
-        }
-      }
-      const account = subscriptionAccount(headers);
-      const reading = this.deps.subscriptionWindows?.snapshotFor(account);
-      // Task 77: subscriptions.claude may override the global limits.
-      const own = this.deps.config.subscriptions.claude;
-      const pressure = subscription
-        ? windowPressure(
-            reading,
-            {
-              softLimit: own?.softLimit ?? cfg.softLimit,
-              hardLimit: own?.hardLimit ?? cfg.hardLimit,
-            },
-            Date.now(),
-          )
-        : { factor: 0 };
-      const complexity = classifyComplexity(messages).complexity;
-      const inputTokens = estimateInputTokens(body);
-      const decision = chooseDynamic(
-        {
-          complexity,
-          requested,
-          subscription,
-          needsTools: Array.isArray(body.tools) && body.tools.length > 0,
-          needsVision: JSON.stringify(body.messages ?? '').includes(
-            '"type":"image"',
-          ),
-          inputTokens,
-          outputTokens: cfg.expectedOutputTokens,
-          cachedShare: cfg.cachedShare,
-          sessionTurns: cfg.sessionTurns,
-        },
-        priced(requested),
-        candidates,
-        pressure,
+      const { decision, complexity, inputTokens } = this.decideDynamic(
+        raw,
+        headers,
+        requested,
+        subscription,
       );
       recorder.record({
         ts: new Date().toISOString(),
@@ -1741,6 +1785,116 @@ export class Gateway {
     } catch {
       // Shadow mode is an observation; it must never fail a request.
     }
+  }
+
+  /**
+   * Live overflow (Task 73, D-012 amendment of 2026-12-16). A canary share of
+   * new subscription sessions may move, once at their first real turn, to the
+   * model dynamic routing chooses when it beats the window-priced
+   * subscription. The decision is kept per session and requested model, so a
+   * session never moves mid-way. The moved hop is marked `overflow`: not the
+   * primary, so the credential policy strips the client's token and the
+   * configured key is used; the token never leaves Anthropic.
+   *
+   * At the overflow cap new sessions stay on the subscription, and a session
+   * already moved is refused (moving it back would be a mid-session move).
+   *
+   * @param requested The planned primary (the requested Anthropic model).
+   * @param subscription Whether the request is pinned to the subscription.
+   * @param carries Whether a hop can carry the conversation's bound state.
+   * @returns The hop to use as primary, a refusal, or neither (unchanged).
+   */
+  private liveOverflow(
+    raw: unknown,
+    headers: Record<string, string>,
+    requested: { provider: string; model: string },
+    subscription: boolean,
+    carries: (hop: RoutingHop) => boolean,
+  ): { hop?: RoutingHop; refusal?: string } {
+    const cfg = this.deps.config.routing.dynamic;
+    const store = this.deps.overflowDecisions;
+    const sessionId = Gateway.sessionIdOf(headers);
+    if (cfg.mode !== 'live' || !store || !subscription || !sessionId) {
+      return {};
+    }
+    const maxTokens = (raw as { max_tokens?: unknown } | null)?.max_tokens;
+    if (typeof maxTokens === 'number' && maxTokens < PROBE_MAX_TOKENS) {
+      // Claude Code's probes check the subscription itself; never decided on.
+      return {};
+    }
+    const requestedId = `${requested.provider}/${requested.model}`;
+    const cap = cfg.overflowMonthlyUsd;
+    const spent = this.deps.overflowSpend?.spent() ?? 0;
+    const hopFor = (choice: string): RoutingHop => {
+      const slash = choice.indexOf('/');
+      return {
+        provider: choice.slice(0, slash),
+        model: choice.slice(slash + 1),
+        fallbackFrom: requested.model,
+        fallbackTrigger: 'overflow',
+      };
+    };
+    const known = store.get(sessionId, requestedId);
+    if (known) {
+      if (known.outcome !== 'moved' || !known.choice) {
+        return {};
+      }
+      if (spent >= cap) {
+        return {
+          refusal:
+            `Overflow budget reached: $${spent.toFixed(2)} of the ` +
+            `$${cap.toFixed(2)} monthly overflow cap ` +
+            '(routing.dynamic.overflowMonthlyUsd). This session was moved ' +
+            `off the subscription to ${known.choice} and cannot move back ` +
+            'mid-session; start a new session to use the subscription.',
+        };
+      }
+      return { hop: hopFor(known.choice) };
+    }
+    const record = (
+      outcome: OverflowDecision['outcome'],
+      extra: Partial<OverflowDecision> = {},
+    ): void =>
+      store.set({
+        ts: new Date().toISOString(),
+        sessionId,
+        requested: requestedId,
+        outcome,
+        ...extra,
+      });
+    if (!inCanary(sessionId, cfg.canaryPercent)) {
+      record('control');
+      return {};
+    }
+    let decided: ReturnType<Gateway['decideDynamic']>;
+    try {
+      decided = this.decideDynamic(raw, headers, requestedId, subscription);
+    } catch {
+      // No decision is a decision to stay; the session is not asked again.
+      record('stayed', { reason: 'no decision' });
+      return {};
+    }
+    const { decision, complexity } = decided;
+    const detail: Partial<OverflowDecision> = {
+      complexity,
+      pressure: finiteOrNull(decision.pressure.factor),
+      reason: decision.reason,
+    };
+    if (decision.stay || decision.choice === requestedId) {
+      record('stayed', detail);
+      return {};
+    }
+    const hop = hopFor(decision.choice);
+    if (!carries(hop)) {
+      record('guard', { ...detail, choice: decision.choice });
+      return {};
+    }
+    if (spent >= cap) {
+      record('cap', { ...detail, choice: decision.choice });
+      return {};
+    }
+    record('moved', { ...detail, choice: decision.choice });
+    return { hop };
   }
 
   /** The live budget state a downgrade is decided on. */
@@ -1815,7 +1969,8 @@ export class Gateway {
    * eligibility, continuation and cooldown logic as a real request, so the
    * explanation cannot drift from behaviour: a subscription token pins a
    * Messages route and a budget downgrade is applied to its primary (Task
-   * 58). Session pins are not applied: the CLI has no session.
+   * 58). Session pins and live overflow (Task 73) are not applied: the CLI
+   * has no session.
    * @returns null when the requested model resolves to no provider.
    */
   explain(input: {
@@ -2597,11 +2752,64 @@ export class Gateway {
       { clock: this.deps.clock, genId: this.deps.genId },
     );
 
-    // Budget downgrade (shared with policy explain, Task 58).
-    const downgrade = this.messagesDowngrade(route, this.liveBudgetState());
-    // Ordered hop queue: the (possibly downgraded) primary, then the
-    // capability-filtered cross-provider fallbacks from the routing decision.
-    const primaryHop = this.downgradedPrimary(resolved, downgrade);
+    const guard = this.continuationFor(
+      'anthropic_messages',
+      parsed.request.raw,
+      session.origin,
+    );
+    // Task 73: live overflow may move a new subscription session; only to a
+    // model that can carry the conversation's bound state on aipp's key.
+    const overflow = this.liveOverflow(
+      parsed.request.raw,
+      request.headers,
+      resolved,
+      pinned,
+      (h) =>
+        this.continuationCheck(
+          guard,
+          h,
+          h.provider === 'anthropic',
+          'configured',
+        ).action === 'allow',
+    );
+    if (overflow.refusal) {
+      const attempt = ctx.startAttempt({
+        provider: resolved.provider,
+        upstreamProtocol: 'unknown',
+        routedModel: resolved.model,
+        nativeModel: resolved.model,
+        routing: {
+          ...this.hopRouting(route, resolved),
+          fallbackTrigger: 'overflow',
+        },
+      });
+      attempt.complete('policy_rejected');
+      ctx.complete('policy_rejected');
+      this.emit(ctx, attempt, {
+        notDispatched: true,
+        success: false,
+        outcome: 'budget_exceeded',
+      });
+      return errorResponse(
+        anthropicError('rate_limit_error', overflow.refusal),
+      );
+    }
+
+    // Budget downgrade (shared with policy explain, Task 58); an overflow
+    // hop was already chosen as the cheapest adequate model.
+    const downgrade: DowngradeResult = overflow.hop
+      ? {
+          downgraded: false,
+          originalModel: resolved.model,
+          newModel: resolved.model,
+          reason: '',
+        }
+      : this.messagesDowngrade(route, this.liveBudgetState());
+    // Ordered hop queue: the overflow or (possibly downgraded) primary, then
+    // the capability-filtered cross-provider fallbacks from the routing
+    // decision (none for a pinned subscription route).
+    const primaryHop =
+      overflow.hop ?? this.downgradedPrimary(resolved, downgrade);
     const primaryAccounts = this.accountsFor(primaryHop.provider);
     if (primaryAccounts.length > 0) {
       primaryHop.accountLabel = primaryAccounts[0];
@@ -2610,11 +2818,6 @@ export class Gateway {
     // Hops skipped by eligibility (Task 34) or the continuation guard
     // (Task 38), carried on every later attempt.
     const exclusions: string[] = [];
-    const guard = this.continuationFor(
-      'anthropic_messages',
-      parsed.request.raw,
-      session.origin,
-    );
     // The credential class a hop would be sent with (Task 56): retries,
     // rotations and fallbacks are never the primary.
     const credentialOf = (h: RoutingHop, primary: boolean): CredentialClass =>
@@ -3226,6 +3429,7 @@ export class Gateway {
         }
         applyTransformHeader(outHeaders, transforms);
         applyDowngradeHeaders(outHeaders, downgrade);
+        applyOverflowHeaders(outHeaders, hop);
         const onComplete = this.emitOnStreamEnd(
           emitSuccess,
           captureResponse,
@@ -3284,6 +3488,7 @@ export class Gateway {
       }
       applyTransformHeader(outHeaders, transforms);
       applyDowngradeHeaders(outHeaders, downgrade);
+      applyOverflowHeaders(outHeaders, hop);
       // Populate the response cache for a deterministic request (miss path).
       if (this.deps.cache && cacheKey) {
         this.deps.cache.set(cacheKey, hop.model, responseBody);

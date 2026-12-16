@@ -380,6 +380,51 @@ describe('provider limits reach the runtime (Task 77)', () => {
   });
 });
 
+describe('live overflow in the runtime (Task 73)', () => {
+  it('registers the overflow spend sink in live mode and books overflow spend to the home', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'aipp-runtime-overflow-'));
+    const config = defaultConfig();
+    config.routing.dynamic.mode = 'live';
+    const runtime = createGatewayRuntime(config, { home });
+    try {
+      expect(runtime.sinks.getStats('overflow-spend')).toBeDefined();
+      runtime.sinks.emitLogicalRequestFinal({
+        provider: 'google',
+        nativeModel: 'gemini-3.8-flash',
+        inputTokens: 1,
+        outputTokens: 1,
+        costEstimateUsd: 0.75,
+        routing: {
+          attemptIndex: 0,
+          fallbackTrigger: 'overflow',
+          credentialClass: 'configured',
+        },
+      } as unknown as CanonicalUsageEvent);
+      await runtime.sinks.drain();
+    } finally {
+      await runtime.stop();
+    }
+    const saved = JSON.parse(
+      readFileSync(join(home, 'overflow-spend.json'), 'utf8'),
+    ) as { months: Record<string, number> };
+    expect(Object.values(saved.months)).toEqual([0.75]);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it('registers no overflow sink in shadow mode', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'aipp-runtime-shadow-'));
+    const config = defaultConfig();
+    config.routing.dynamic.mode = 'shadow';
+    const runtime = createGatewayRuntime(config, { home });
+    try {
+      expect(runtime.sinks.getStats('overflow-spend')).toBeUndefined();
+    } finally {
+      await runtime.stop();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('Tokemetry price snapshot in the runtime (Task 25)', () => {
   it('fetches rate cards with the bearer token and saves the snapshot', async () => {
     const home = mkdtempSync(join(tmpdir(), 'aipp-runtime-pricing-'));

@@ -1444,8 +1444,20 @@
               "type": "string",
               "enum": [
                 "off",
-                "shadow"
+                "shadow",
+                "live"
               ]
+            },
+            "canaryPercent": {
+              "default": 10,
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "overflowMonthlyUsd": {
+              "default": 60,
+              "type": "number",
+              "minimum": 0
             },
             "softLimit": {
               "default": 0.8,

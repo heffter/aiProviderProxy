@@ -104,6 +104,18 @@ import {
 } from '../ops/savings/report.js';
 import { SHADOW_FILE } from '../routing/dynamic-shadow.js';
 import {
+  monthKey,
+  OVERFLOW_DECISIONS_FILE,
+  OVERFLOW_SPEND_FILE,
+  OverflowDecisionStore,
+  OverflowSpend,
+} from '../routing/overflow.js';
+import {
+  buildOverflowReport,
+  overflowLines,
+  readOverflowAttempts,
+} from '../ops/overflow/report.js';
+import {
   BURN_FILE,
   WINDOWS_FILE,
   readWindowSnapshots,
@@ -323,6 +335,7 @@ function helpText(): string {
     '  mcp                       Serve the council tool over MCP stdio (Task 74)',
     '  replay-eval               Replay real turns against candidates (dry run unless --approve-usd)',
     '  savings [--days n]        Naive routing savings, overall and per session',
+    '  overflow [--json]         Live overflow: sessions moved, requests, spend vs cap',
     '  doctor                    Check versions, exposure, durability and credentials',
     '  mesh status|on|off        Toggle the local mesh learning store',
     '  connect claude|codex      Point Claude Code or Codex at aipp (--status, --project, --base-url)',
@@ -1461,6 +1474,58 @@ async function cmdSavings(
   }
 }
 
+const OVERFLOW_USAGE = 'usage: aipp overflow [--json]';
+
+/**
+ * `aipp overflow` (Task 73.4): live overflow's sessions, requests and spend
+ * this month against the overflow cap, for the canary review. Reads local
+ * files only and never writes the gateway's.
+ */
+async function cmdOverflow(
+  args: string[],
+  io: CliIO,
+  file: string,
+): Promise<number> {
+  const json = args.length === 1 && args[0] === '--json';
+  if (args.length > 0 && !json) {
+    io.err(OVERFLOW_USAGE);
+    return 2;
+  }
+  try {
+    const { config } = loadConfig(file);
+    const cfg = config.routing.dynamic;
+    const decisions = new OverflowDecisionStore({
+      file: dataFile(OVERFLOW_DECISIONS_FILE),
+      readOnly: true,
+    }).all();
+    // Spend is read, never booked here: nothing is priced.
+    const spentUsd = new OverflowSpend({
+      file: dataFile(OVERFLOW_SPEND_FILE),
+      price: () => undefined,
+    }).spent();
+    const report = buildOverflowReport({
+      mode: cfg.mode,
+      canaryPercent: cfg.canaryPercent,
+      capUsd: cfg.overflowMonthlyUsd,
+      spentUsd,
+      month: monthKey(Date.now()),
+      decisions,
+      attempts: await readOverflowAttempts(dataFile(DATA_FILES.routingLog)),
+    });
+    if (json) {
+      io.out(JSON.stringify(report));
+      return 0;
+    }
+    for (const line of overflowLines(report)) {
+      io.out(line);
+    }
+    return 0;
+  } catch (err) {
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  }
+}
+
 const EXPLAIN_USAGE =
   'usage: aipp policy explain <model> [--surface messages|responses|chat] ' +
   '[--prompt <text>] [--body <file.json>] [--header <name>=<value>]...';
@@ -1847,6 +1912,8 @@ export async function runCli(
       return cmdProxy(args, io, file, deps);
     case 'savings':
       return cmdSavings(args, io, file);
+    case 'overflow':
+      return cmdOverflow(args, io, file);
     case 'window-burn':
       return cmdWindowBurn(io);
     case 'mcp':

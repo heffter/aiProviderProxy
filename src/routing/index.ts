@@ -57,6 +57,7 @@ export {
 export {
   checkDowngrade,
   applyDowngradeHeaders,
+  applyOverflowHeaders,
   isReliabilityStatus,
   isReliabilityCategory,
   DEFAULT_DOWNGRADE_MAPPING,

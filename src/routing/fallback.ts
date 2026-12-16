@@ -22,7 +22,12 @@ export type FallbackTrigger =
   /** A same-provider escalation to a stronger model (cascade quality). */
   | 'escalation'
   /** The hop before was skipped as not eligible (Task 34). */
-  | 'eligibility';
+  | 'eligibility'
+  /**
+   * Live overflow (Task 73): a new subscription session moved, at its start,
+   * to another model on aipp's configured key (D-012 amendment).
+   */
+  | 'overflow';
 
 /** Budget auto-downgrade configuration (ported from the legacy proxy). */
 export interface DowngradeConfig {
@@ -114,6 +119,28 @@ export function applyDowngradeHeaders(
     headers['x-aipp-downgraded'] = 'true';
     headers['x-aipp-downgrade-reason'] = result.reason;
     headers['x-aipp-original-model'] = result.originalModel;
+  }
+}
+
+/**
+ * Mark a response served by a live overflow hop (Task 73): `x-aipp-overflow`
+ * names the `provider/model` that answered, `x-aipp-original-model` the
+ * model the client asked for.
+ */
+export function applyOverflowHeaders(
+  headers: Record<string, string>,
+  hop: {
+    provider: string;
+    model: string;
+    fallbackFrom?: string;
+    fallbackTrigger?: FallbackTrigger;
+  },
+): void {
+  if (hop.fallbackTrigger === 'overflow') {
+    headers['x-aipp-overflow'] = `${hop.provider}/${hop.model}`;
+    if (hop.fallbackFrom) {
+      headers['x-aipp-original-model'] = hop.fallbackFrom;
+    }
   }
 }
 

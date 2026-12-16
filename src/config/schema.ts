@@ -267,12 +267,28 @@ export const routingSchema = z
       .prefault({}),
     /**
      * Dynamic cheapest-adequate routing (Task 68). `shadow` records, once per
-     * session, where it would route without moving traffic. Prices come from
-     * the Tokemetry snapshot.
+     * session, where it would route without moving traffic. `live` (Task 73,
+     * D-012 amendment) also moves a canary share of new subscription sessions
+     * to the chosen model on aipp's own key. Prices come from the Tokemetry
+     * snapshot.
      */
     dynamic: z
       .object({
-        mode: z.enum(['off', 'shadow']).default('off'),
+        mode: z.enum(['off', 'shadow', 'live']).default('off'),
+        /**
+         * Live mode: percent of sessions (by a stable hash of the session id)
+         * that overflow may move; the rest stay on the subscription (Task 73,
+         * owner Decision 7: a 10% canary first, sign-off before 100).
+         */
+        canaryPercent: z.number().int().min(0).max(100).default(10),
+        /**
+         * Live mode: monthly USD (UTC calendar month) that overflow may spend
+         * on aipp's keys; counts overflow spend only (owner Decision 3 and
+         * 2026-12-16). At the cap new sessions stay on the subscription and
+         * moved sessions are refused. `budget.monthlyUsd` still caps all API
+         * spend.
+         */
+        overflowMonthlyUsd: z.number().min(0).default(60),
         /** Projected end-of-window use (0..1) where the shadow price starts. */
         softLimit: z.number().min(0).max(1).default(0.8),
         /** Projected use where the subscription costs its full list price. */
@@ -292,8 +308,9 @@ export const routingSchema = z
         /**
          * Subscription downshift (Task 72): an easy session on a large
          * Claude model would move to a smaller one on the same plan. Shadow
-         * only: a live move rewrites subscription traffic, which D-012
-         * forbids until the owner amends it after the window measurement.
+         * only: a live move rewrites subscription traffic on the owner's own
+         * token, which D-012 forbids; its 2026-12-16 amendment covers only
+         * overflow onto aipp's keys at session start (Task 73).
          */
         downshift: z
           .object({

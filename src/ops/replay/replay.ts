@@ -25,6 +25,7 @@ import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { familyOf } from '../../council/host.js';
 import { shuffled } from '../../council/core.js';
+import { PROBE_MAX_TOKENS } from '../../routing/overflow.js';
 
 /** A tool call, from either a recorded or a fresh answer. */
 export interface ToolCall {
@@ -276,7 +277,7 @@ export function candidateRequest(
  * probes (quota and connectivity checks with max_tokens 1), not turns of a
  * session, and are never replayed (Task 71.5).
  */
-export const MIN_TURN_MAX_TOKENS = 256;
+export const MIN_TURN_MAX_TOKENS = PROBE_MAX_TOKENS;
 
 const JUDGE_LIMIT = 6000;
 
