@@ -15,6 +15,13 @@
  *   original one. The two are shown as `Answer 1` and `Answer 2` in a random
  *   order, and the judge is of a different model family than both.
  *
+ * Task 90 makes the judge's numbers readable on their own: a 95% interval
+ * and a verdict against a non-inferiority margin, the judge's position bias,
+ * a length split for verbosity bias, and a judge-free same-action score
+ * against what the real session did. The candidate `original` is a
+ * calibration: the judge compares each original answer with itself, which a
+ * fair judge scores about even.
+ *
  * Replaying sends real session content to the candidate providers and costs
  * money. So it runs through the gateway (data-region rules apply for the
  * named project), a dry run that prices the worst case is the default, and a
@@ -370,6 +377,12 @@ export interface TurnResult {
   judgeCostUsd?: number;
   /** Why the turn has no verdict: the judge's HTTP status or stop reason. */
   judgeError?: string;
+  /** The candidate took the same next action as the original (Task 90). */
+  sameAction?: boolean;
+  /** Candidate answer size over the original's, in characters (Task 90). */
+  lengthRatio?: number;
+  /** On a win or a loss: the judge picked the answer shown first. */
+  judgePickedFirst?: boolean;
 }
 
 /** A candidate's summary. */
@@ -384,9 +397,106 @@ export interface CandidateReport {
   ties: number;
   /** (wins + ties / 2) / judged; 0.5 means on par with the original. */
   winRate?: number;
+  /** 95% Wilson interval of the win rate (Task 90). */
+  winRateCi?: { low: number; high: number };
+  /** The win rate against the non-inferiority margin (Task 90). */
+  quality?: QualityVerdict;
+  /** Share of answered turns with the same next action as the original. */
+  sameActionRate?: number;
+  /** Share of decided verdicts that went to the answer shown first. */
+  firstPickRate?: number;
+  /** Win rate on turns where the candidate's answer was the longer one. */
+  longerWinRate?: number;
+  /** Win rate on turns where the candidate's answer was the shorter one. */
+  shorterWinRate?: number;
   costUsd: number;
   medianLatencyMs?: number;
   results: TurnResult[];
+}
+
+/** The candidate that replays the original answer, to calibrate the judge. */
+export const CALIBRATION_CANDIDATE = 'original';
+
+/**
+ * How far below parity (0.5) a candidate may be and still count as not
+ * worse. Ten points is a common non-inferiority margin for pairwise
+ * preference; a candidate whose whole interval sits above 0.4 is accepted.
+ */
+export const NON_INFERIORITY_MARGIN = 0.1;
+
+/**
+ * not-worse: the whole interval is above parity minus the margin;
+ * worse: the whole interval is below it; inconclusive otherwise, which
+ * mostly means too few turns.
+ */
+export type QualityVerdict = 'not-worse' | 'worse' | 'inconclusive';
+
+/**
+ * The Wilson score interval of a proportion, 95% by default. Used rather
+ * than the normal approximation because it stays inside [0, 1] and is
+ * sensible for the 30 to 50 turns a replay judges. A tie counts as half a
+ * win, as in the win rate.
+ */
+export function wilson(
+  successes: number,
+  n: number,
+  z = 1.96,
+): { low: number; high: number } {
+  if (n <= 0) {
+    return { low: 0, high: 1 };
+  }
+  const p = successes / n;
+  const z2 = z * z;
+  const centre = (p + z2 / (2 * n)) / (1 + z2 / n);
+  const half =
+    (z * Math.sqrt((p * (1 - p)) / n + z2 / (4 * n * n))) / (1 + z2 / n);
+  return {
+    low: Math.max(0, centre - half),
+    high: Math.min(1, centre + half),
+  };
+}
+
+/** The win rate's interval against the margin. */
+export function qualityVerdict(
+  ci: { low: number; high: number },
+  margin = NON_INFERIORITY_MARGIN,
+): QualityVerdict {
+  const bar = 0.5 - margin;
+  return ci.low >= bar ? 'not-worse' : ci.high < bar ? 'worse' : 'inconclusive';
+}
+
+/**
+ * The next action of an answer, for the same-action score: the sorted set
+ * of tool names it calls, or `text` when it calls none. Arguments are left
+ * out: the same tool on another file is still the same kind of step.
+ */
+export function actionOf(answer: Answer): string {
+  if (answer.toolCalls.length === 0) {
+    return 'text';
+  }
+  return [...new Set(answer.toolCalls.map((c) => c.name))].sort().join('+');
+}
+
+/** Size of an answer in characters: its text and its tool calls. */
+export function answerSize(answer: Answer): number {
+  return (
+    answer.text.length +
+    answer.toolCalls.reduce(
+      (n, c) => n + c.name.length + (JSON.stringify(c.input) ?? '').length,
+      0,
+    )
+  );
+}
+
+function rateOf(results: TurnResult[]): number | undefined {
+  if (results.length === 0) {
+    return undefined;
+  }
+  const score = results.reduce(
+    (s, r) => s + (r.verdict === 'win' ? 1 : r.verdict === 'tie' ? 0.5 : 0),
+    0,
+  );
+  return score / results.length;
 }
 
 function median(values: number[]): number | undefined {
@@ -408,6 +518,15 @@ export function summarize(
   const wins = judged.filter((r) => r.verdict === 'win').length;
   const losses = judged.filter((r) => r.verdict === 'loss').length;
   const ties = judged.filter((r) => r.verdict === 'tie').length;
+  const ci = judged.length ? wilson(wins + ties / 2, judged.length) : undefined;
+  const withAction = answered.filter((r) => r.sameAction !== undefined);
+  const decided = judged.filter((r) => r.judgePickedFirst !== undefined);
+  const longer = rateOf(
+    judged.filter((r) => r.lengthRatio !== undefined && r.lengthRatio > 1),
+  );
+  const shorter = rateOf(
+    judged.filter((r) => r.lengthRatio !== undefined && r.lengthRatio < 1),
+  );
   const latency = median(
     answered
       .map((r) => r.latencyMs)
@@ -425,6 +544,21 @@ export function summarize(
     losses,
     ties,
     ...(judged.length ? { winRate: (wins + ties / 2) / judged.length } : {}),
+    ...(ci ? { winRateCi: ci, quality: qualityVerdict(ci) } : {}),
+    ...(withAction.length
+      ? {
+          sameActionRate:
+            withAction.filter((r) => r.sameAction).length / withAction.length,
+        }
+      : {}),
+    ...(decided.length
+      ? {
+          firstPickRate:
+            decided.filter((r) => r.judgePickedFirst).length / decided.length,
+        }
+      : {}),
+    ...(longer !== undefined ? { longerWinRate: longer } : {}),
+    ...(shorter !== undefined ? { shorterWinRate: shorter } : {}),
     costUsd:
       Math.round(
         results.reduce(
@@ -505,7 +639,10 @@ export function estimateRun(
 ): ReplayEstimate {
   const judgeFamily = familyOf(settings.judge);
   for (const c of settings.candidates) {
-    if (familyOf(c) === judgeFamily || judgeFamily === 'anthropic') {
+    if (
+      judgeFamily === 'anthropic' ||
+      (c !== CALIBRATION_CANDIDATE && familyOf(c) === judgeFamily)
+    ) {
       throw new Error(
         `the judge ${settings.judge} must be of another family than the ` +
           `candidate ${c} and the original answers (anthropic)`,
@@ -517,7 +654,11 @@ export function estimateRun(
   let calls = 0;
   for (const c of settings.candidates) {
     for (const t of turns) {
-      const answer = deps.estimate(c, t.inputTokens, settings.maxTokens);
+      // The calibration replays the recorded answer: only the judge is paid.
+      const answer =
+        c === CALIBRATION_CANDIDATE
+          ? 0
+          : deps.estimate(c, t.inputTokens, settings.maxTokens);
       const judge = deps.estimate(
         settings.judge,
         JUDGE_INPUT_TOKENS,
@@ -530,13 +671,29 @@ export function estimateRun(
         unpriced.add(settings.judge);
       }
       worst += (answer ?? 0) + (judge ?? 0);
-      calls += 2;
+      calls += c === CALIBRATION_CANDIDATE ? 1 : 2;
     }
   }
   return {
     calls,
     worstCaseUsd: Math.round(worst * 1e4) / 1e4,
     unpriced: [...unpriced],
+  };
+}
+
+/** An Anthropic message that carries a recorded answer, for the calibration. */
+function calibrationResponse(answer: Answer): Record<string, unknown> {
+  return {
+    content: [
+      ...(answer.text ? [{ type: 'text', text: answer.text }] : []),
+      ...answer.toolCalls.map((c, i) => ({
+        type: 'tool_use',
+        id: `calibration_${i}`,
+        name: c.name,
+        input: c.input,
+      })),
+    ],
+    usage: {},
   };
 }
 
@@ -560,10 +717,13 @@ export async function runReplay(
   const reports: CandidateReport[] = [];
   for (const model of settings.candidates) {
     const results: TurnResult[] = [];
+    const calibrating = model === CALIBRATION_CANDIDATE;
     for (const turn of turns) {
       const worst =
-        (deps.estimate(model, turn.inputTokens, settings.maxTokens) ??
-          Infinity) +
+        (calibrating
+          ? 0
+          : (deps.estimate(model, turn.inputTokens, settings.maxTokens) ??
+            Infinity)) +
         (deps.estimate(
           settings.judge,
           JUDGE_INPUT_TOKENS,
@@ -573,9 +733,15 @@ export async function runReplay(
         stopped = true;
         break;
       }
-      const res = await deps.send(
-        candidateRequest(turn.request, model, settings.maxTokens),
-      );
+      const res = calibrating
+        ? {
+            status: 200,
+            body: JSON.stringify(calibrationResponse(turn.reference)),
+            latencyMs: 0,
+          }
+        : await deps.send(
+            candidateRequest(turn.request, model, settings.maxTokens),
+          );
       if (res.status !== 200) {
         results.push({
           turn: turn.id,
@@ -602,11 +768,12 @@ export async function runReplay(
         continue;
       }
       const answer = answerOf(parsed) ?? { text: '', toolCalls: [] };
-      const costUsd = deps.price(model, parsed.usage ?? {});
+      const costUsd = calibrating ? 0 : deps.price(model, parsed.usage ?? {});
       spent +=
         costUsd ??
         deps.estimate(model, turn.inputTokens, settings.maxTokens) ??
         0;
+      const referenceSize = answerSize(turn.reference);
       const result: TurnResult = {
         turn: turn.id,
         ok: true,
@@ -614,6 +781,10 @@ export async function runReplay(
         latencyMs: res.latencyMs,
         ...(costUsd !== undefined ? { costUsd } : {}),
         toolProblems: toolCallProblems(turn.request, answer),
+        sameAction: actionOf(answer) === actionOf(turn.reference),
+        ...(referenceSize > 0
+          ? { lengthRatio: answerSize(answer) / referenceSize }
+          : {}),
       };
       // Blind: the candidate is Answer 1 or 2 at random.
       const candidateFirst = random() < 0.5;
@@ -645,6 +816,9 @@ export async function runReplay(
             0;
           if (judgeCost !== undefined) {
             result.judgeCostUsd = judgeCost;
+          }
+          if (verdict && verdict !== 'tie') {
+            result.judgePickedFirst = verdict === '1';
           }
           if (verdict) {
             result.verdict =
@@ -682,7 +856,12 @@ export function replayReportLines(reports: CandidateReport[]): string[] {
   return reports.map(
     (r) =>
       `${r.model}: ${r.turns} turns, success ${pct(r.successRate)}, valid tool calls ${pct(r.toolValidRate)}, ` +
-      `vs original ${r.wins}W/${r.losses}L/${r.ties}T (win rate ${pct(r.winRate)}), ` +
+      `vs original ${r.wins}W/${r.losses}L/${r.ties}T (win rate ${pct(r.winRate)}` +
+      (r.winRateCi
+        ? `, 95% CI ${pct(r.winRateCi.low)}-${pct(r.winRateCi.high)}: ${r.quality ?? '-'}`
+        : '') +
+      `), same action ${pct(r.sameActionRate)}, judge picked first ${pct(r.firstPickRate)}, ` +
+      `win rate when longer ${pct(r.longerWinRate)} / shorter ${pct(r.shorterWinRate)}, ` +
       `$${r.costUsd.toFixed(4)}` +
       (r.medianLatencyMs !== undefined
         ? `, median ${Math.round(r.medianLatencyMs)} ms`

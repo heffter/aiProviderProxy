@@ -13,6 +13,11 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  actionOf,
+  answerSize,
+  CALIBRATION_CANDIDATE,
+  qualityVerdict,
+  wilson,
   answerOf,
   candidateRequest,
   estimateRun,
@@ -426,6 +431,157 @@ describe('run', () => {
   });
 });
 
+describe('judge statistics (Task 90)', () => {
+  it('computes the 95% Wilson interval', () => {
+    // 23 wins, 9 losses, 3 ties of 35: the gemini-3.8-flash replay.
+    const ci = wilson(23 + 3 / 2, 35);
+    expect(ci.low).toBeCloseTo(0.5348, 3);
+    expect(ci.high).toBeCloseTo(0.8257, 3);
+    expect(wilson(0, 0)).toEqual({ low: 0, high: 1 });
+    // Stays inside [0, 1] at the edges.
+    expect(wilson(10, 10).high).toBe(1);
+    expect(wilson(0, 10).low).toBe(0);
+  });
+
+  it('judges the interval against the 10-point margin', () => {
+    expect(qualityVerdict({ low: 0.41, high: 0.7 })).toBe('not-worse');
+    expect(qualityVerdict({ low: 0.4, high: 0.7 })).toBe('not-worse');
+    expect(qualityVerdict({ low: 0.2, high: 0.39 })).toBe('worse');
+    expect(qualityVerdict({ low: 0.3, high: 0.6 })).toBe('inconclusive');
+    expect(qualityVerdict({ low: 0.3, high: 0.6 }, 0.25)).toBe('not-worse');
+  });
+
+  it('names an action by its tool set, ignoring arguments and order', () => {
+    expect(actionOf({ text: 'done', toolCalls: [] })).toBe('text');
+    expect(
+      actionOf({
+        text: '',
+        toolCalls: [
+          { name: 'Read', input: { file_path: 'a' } },
+          { name: 'Bash', input: {} },
+          { name: 'Read', input: { file_path: 'b' } },
+        ],
+      }),
+    ).toBe('Bash+Read');
+    expect(
+      answerSize({
+        text: 'abc',
+        toolCalls: [{ name: 'Read', input: { a: 1 } }],
+      }),
+    ).toBe(3 + 4 + '{"a":1}'.length);
+  });
+
+  it('summarizes same action, position bias and the length split', () => {
+    const r = summarize('m', [
+      {
+        turn: 'a',
+        ok: true,
+        toolProblems: [],
+        verdict: 'win',
+        sameAction: true,
+        lengthRatio: 2,
+        judgePickedFirst: true,
+      },
+      {
+        turn: 'b',
+        ok: true,
+        toolProblems: [],
+        verdict: 'win',
+        sameAction: false,
+        lengthRatio: 1.5,
+        judgePickedFirst: true,
+      },
+      {
+        turn: 'c',
+        ok: true,
+        toolProblems: [],
+        verdict: 'loss',
+        sameAction: true,
+        lengthRatio: 0.5,
+        judgePickedFirst: false,
+      },
+      {
+        turn: 'd',
+        ok: true,
+        toolProblems: [],
+        verdict: 'tie',
+        sameAction: true,
+        lengthRatio: 0.8,
+      },
+    ]);
+    expect(r.sameActionRate).toBe(0.75);
+    expect(r.firstPickRate).toBeCloseTo(2 / 3);
+    expect(r.longerWinRate).toBe(1);
+    expect(r.shorterWinRate).toBe(0.25);
+    expect(r.winRateCi?.low).toBeCloseTo(wilson(2.5, 4).low);
+    expect(r.quality).toBe('inconclusive');
+    const line = replayReportLines([r])[0];
+    expect(line).toContain('95% CI');
+    expect(line).toContain('inconclusive');
+    expect(line).toContain('same action 75%');
+    expect(line).toContain('judge picked first 67%');
+    expect(line).toContain('win rate when longer 100% / shorter 25%');
+  });
+
+  it('records the action, length and position of each judged turn', async () => {
+    const { d } = deps({ verdict: '1' });
+    const { reports } = await runReplay(
+      turns(2),
+      {
+        candidates: ['gpt-6.2-sol'],
+        judge: 'gemini-judge',
+        maxTokens: 1000,
+        approvedUsd: 10,
+      },
+      d,
+    );
+    const [a, b] = reports[0].results;
+    // The candidate calls Bash; the reference only answers in text.
+    expect(a.sameAction).toBe(false);
+    expect(a.lengthRatio).toBeGreaterThan(1);
+    expect(a.judgePickedFirst).toBe(true);
+    expect(b.judgePickedFirst).toBe(true);
+    expect(reports[0].firstPickRate).toBe(1);
+  });
+
+  it('calibrates: the original against itself, only the judge is sent and paid', async () => {
+    const { d, sent } = deps({ verdict: 'TIE' });
+    const settings = {
+      candidates: [CALIBRATION_CANDIDATE],
+      judge: 'gemini-judge',
+      maxTokens: 1000,
+      approvedUsd: 10,
+    };
+    const est = estimateRun(turns(3), settings, {
+      estimate: (_m, i, o) => i * 1e-6 + o * 1e-5,
+    });
+    expect(est.calls).toBe(3);
+    const { reports, spentUsd } = await runReplay(turns(3), settings, d);
+    expect(sent.every((b) => b.model === 'gemini-judge')).toBe(true);
+    expect(sent).toHaveLength(3);
+    const prompt = (sent[0].messages as Array<{ content: string }>)[0].content;
+    expect(prompt.split('reference 0').length - 1).toBe(2);
+    expect(reports[0]).toMatchObject({
+      model: CALIBRATION_CANDIDATE,
+      ties: 3,
+      winRate: 0.5,
+      sameActionRate: 1,
+    });
+    // Only the three judge calls at the mocked 0.01 each.
+    expect(spentUsd).toBeCloseTo(0.03);
+    // An Anthropic judge is still refused: the originals are Anthropic.
+    expect(() =>
+      estimateRun(
+        turns(1),
+        { ...settings, judge: 'claude-haiku-5-5' },
+        {
+          estimate: () => 0,
+        },
+      ),
+    ).toThrow(/another family/);
+  });
+});
+
 describe('aipp replay-eval', () => {
   it('dry run prices the worst case and sends nothing', async () => {
     const home = join(root, 'aipp');
@@ -469,6 +625,40 @@ describe('aipp replay-eval', () => {
       expect(readdirSync(home).some((f) => f.startsWith('replay-eval-'))).toBe(
         false,
       );
+    } finally {
+      if (saved === undefined) {
+        delete process.env.AIPP_HOME;
+      } else {
+        process.env.AIPP_HOME = saved;
+      }
+    }
+  });
+
+  it('--calibrate prices only the judge calls', async () => {
+    const home = join(root, 'aipp');
+    mkdirSync(home, { recursive: true });
+    const saved = process.env.AIPP_HOME;
+    process.env.AIPP_HOME = home;
+    try {
+      writeFileSync(
+        join(home, 'history.jsonl'),
+        [
+          historyLine({ id: 'a', session: 's1' }),
+          historyLine({ id: 'b', session: 's2' }),
+        ].join('\n'),
+      );
+      writeFileSync(join(home, 'config.json'), '{}');
+      const out: string[] = [];
+      const code = await runCli(
+        ['replay-eval', '--calibrate', '--judge', 'gemini-3.1-pro-preview'],
+        {
+          io: { out: (l) => out.push(l), err: (l) => out.push(l) },
+          configFile: join(home, 'config.json'),
+        },
+      );
+      expect(code).toBe(0);
+      expect(out[0]).toContain('2 turns from 2 sessions');
+      expect(out[0]).toContain('2 calls');
     } finally {
       if (saved === undefined) {
         delete process.env.AIPP_HOME;

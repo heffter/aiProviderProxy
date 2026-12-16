@@ -163,6 +163,7 @@ import {
   DEFAULT_JUDGE_MAX_TOKENS,
   estimateRun,
   replayReportLines,
+  CALIBRATION_CANDIDATE,
   runReplay,
   selectTurns,
 } from '../ops/replay/replay.js';
@@ -760,13 +761,15 @@ async function cmdMcp(io: CliIO, file: string, deps: CliDeps): Promise<number> {
 const REPLAY_USAGE =
   'usage: aipp replay-eval --candidates m1,m2 --judge m [--turns 40] [--seed 1]\n' +
   '       [--project name] [--max-tokens 4096] [--judge-max-tokens 4096]\n' +
-  '       [--approve-usd n]';
+  '       [--calibrate] [--approve-usd n]';
 
 /**
  * `aipp replay-eval` (Task 71): replay real turns from the content log
  * against candidate models through the running gateway, judged blind
  * against the original answers. Without `--approve-usd` it only selects the
- * turns and prices the worst case; nothing is sent.
+ * turns and prices the worst case; nothing is sent. `--calibrate` adds the
+ * candidate `original`, which judges each original answer against itself
+ * (Task 90): a fair judge scores it about even.
  */
 async function cmdReplayEval(
   args: string[],
@@ -778,6 +781,9 @@ async function cmdReplayEval(
     .split(',')
     .map((c) => c.trim())
     .filter(Boolean);
+  if (args.includes('--calibrate')) {
+    candidates.unshift(CALIBRATION_CANDIDATE);
+  }
   const judge = flagValue(args, '--judge');
   const num = (flag: string, fallback: number): number => {
     const v = flagValue(args, flag);

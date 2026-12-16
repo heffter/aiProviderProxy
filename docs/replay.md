@@ -65,6 +65,38 @@ record, is refused too ([eligibility.md](eligibility.md#content-use-task-80)).
 - **Cost and latency:** cost from the price snapshot, for the answer and its
   judging, and the median latency.
 
+### Reading the judge (Task 90)
+
+A judge's win rate over 30 to 50 turns is noisy, and LLM judges are known to
+favour longer answers and the answer shown first. So each candidate also
+reports:
+
+- **95% interval** of the win rate (Wilson score interval; a tie counts as
+  half a win) and a verdict against a 10-point non-inferiority margin:
+  `not-worse` when the whole interval is at or above 40%, `worse` when it
+  is all below 40%, `inconclusive` otherwise. Use the judge to answer "is
+  this candidate clearly worse than the original?", not to rank candidates
+  whose intervals overlap.
+- **Same action:** the share of answered turns where the candidate took the
+  same next step as the real session: the same set of tools, or text only
+  where the original answered in text. It needs no judge, so it is free and
+  not subject to judge bias, but different steps can both be right.
+- **Judge picked first:** the share of decided verdicts that went to
+  `Answer 1`. About 50% is expected, since the candidate's position is
+  random; far from it means position bias.
+- **Win rate when longer / shorter:** the candidate's win rate on turns
+  where its answer was longer than the original, and where it was shorter.
+  A large gap points to verbosity bias.
+
+`--calibrate` adds the candidate `original`: the judge compares each
+original answer with itself. Only the judge calls are sent and paid. A fair
+judge scores it about 50% with mostly ties; a result far from 50% shows the
+judge's own bias on these turns.
+
+```bash
+aipp replay-eval --calibrate --judge gpt-6.2-sol --turns 40   # dry run first
+```
+
 ## Spend
 
 A dry run prices the worst case: every call at its full output allowance,
@@ -158,3 +190,18 @@ What it shows:
 Set A and set B had different judges (Amazon Ergo and gpt-6.2-sol), so the
 win rates compare across sets only roughly. This is the input for Task 73's
 tier choice.
+
+With the 95% intervals (Task 90, computed from the W/L/T above):
+
+| Candidate        | Judged | Win rate | 95% interval | Verdict (10-point margin) |
+| ---------------- | ------ | -------- | ------------ | ------------------------- |
+| gemini-3.8-flash | 35     | 70%      | 53% to 83%   | not-worse                 |
+| gpt-6.2-sol      | 39     | 67%      | 51% to 79%   | not-worse                 |
+| gemini-3.5-flash | 35     | 64%      | 48% to 78%   | not-worse                 |
+| gpt-5.4-mini     | 36     | 36%      | 22% to 52%   | inconclusive              |
+
+The three strong candidates' intervals overlap, so these turns do not rank
+them; all three are not clearly worse than the original on single turns.
+gpt-5.4-mini is inconclusive: it may be worse. These runs predate the
+calibration, position and length checks, so a judge bias toward the
+candidate cannot be ruled out yet; a calibration run would show it.
