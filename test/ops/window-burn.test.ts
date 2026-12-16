@@ -12,6 +12,7 @@ import {
   attribute,
   burnIntervals,
   burnReportLines,
+  costWeightingLines,
   parseBurnLog,
   parseHistoryLine,
   summarizeBurn,
@@ -227,6 +228,40 @@ describe('burn analysis', () => {
     expect(report).toContain('claude-opus-5-5');
     expect(report).toContain('$4.00 list per 1%');
     expect(report).toContain('1 mixed-model and 1 empty');
+    // Two priced models at $4 per 1% in the 5h window: cost-weighted.
+    expect(report).toContain(
+      '5h: similar $ per 1% across models (within 1.0x)',
+    );
+  });
+
+  it('states cost-weighting only when a window has two priced models (Task 78)', () => {
+    const row = (window: '5h' | '7d', model: string, usd?: number) => ({
+      window,
+      model,
+      intervals: 3,
+      ...(usd !== undefined ? { usdPerPercent: usd } : {}),
+    });
+    // One model only, as measured live on 2026-12-17: no conclusion.
+    const one = costWeightingLines([row('7d', 'claude-opus-5-5', 5.5)]);
+    expect(one.join('\n')).toContain('Cost-weighting not known yet');
+    expect(one.join('\n')).toContain('measured: claude-opus-5-5');
+    expect(one.join('\n')).not.toContain('cost-weighted, so');
+    // Two models in different windows, or one unpriced: still no conclusion.
+    expect(
+      costWeightingLines([
+        row('5h', 'claude-haiku-5-5', 0.2),
+        row('7d', 'claude-opus-5-5', 5.5),
+        row('7d', 'claude-sonnet-5-5'),
+      ])[0],
+    ).toContain('not known yet');
+    // Far apart: not cost-weighted.
+    expect(
+      costWeightingLines([
+        row('7d', 'claude-haiku-5-5', 1),
+        row('7d', 'claude-opus-5-5', 5),
+      ])[0],
+    ).toContain('7d: $ per 1% differs 5.0x across models: not cost-weighted');
+    expect(costWeightingLines([])[0]).toContain('not known yet');
   });
 
   it('says so when nothing can be attributed yet', () => {

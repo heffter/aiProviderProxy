@@ -112,8 +112,11 @@ For every rise of a window instance between two readings, it adds up the
 subscription requests in between from `history.jsonl`, at list price.
 Intervals where one model carried at least 90% of that cost give that model's
 dollars and tokens per 1% of the window; mixed and empty intervals are
-counted, not attributed. Similar dollars per 1% across models means the
-window is cost-weighted. It assumes one subscription, since history records
+counted, not attributed. The last lines give the verdict once a window
+has two priced models to compare: dollars per 1% within 1.5x of each other
+(`COST_WEIGHTED_SPREAD`) means the window is cost-weighted, a larger spread
+means it is not. With one model only, it says the answer is not known yet
+(on 2026-12-17 only Opus had single-model intervals). It assumes one subscription, since history records
 the credential class but not the account. It needs days of normal use before
 the medians mean much.
 

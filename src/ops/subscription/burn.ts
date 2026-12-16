@@ -291,8 +291,49 @@ export function burnReportLines(
   }
   lines.push(
     `  ${summary.mixed} mixed-model and ${summary.empty} empty interval(s) not attributed`,
-    '  Similar $ per 1% across models: the window is cost-weighted, and easy',
-    '  turns on Haiku or Sonnet use proportionally less of it.',
+    ...costWeightingLines(summary.rows),
   );
   return lines;
+}
+
+/**
+ * Largest ratio of $ per 1% between two models of one window that still
+ * reads as the same: interval sizes are whole percents and turns vary, so
+ * measurements of one model alone spread this much.
+ */
+export const COST_WEIGHTED_SPREAD = 1.5;
+
+/**
+ * What the rows say about cost-weighting, stated only when one window has
+ * at least two priced models to compare (Task 78: one model alone cannot
+ * show it, and an unconditional line read like a finding).
+ */
+export function costWeightingLines(
+  rows: ReturnType<typeof summarizeBurn>['rows'],
+): string[] {
+  const byWindow = new Map<string, number[]>();
+  for (const r of rows) {
+    if (r.usdPerPercent !== undefined && r.usdPerPercent > 0) {
+      byWindow.set(r.window, [
+        ...(byWindow.get(r.window) ?? []),
+        r.usdPerPercent,
+      ]);
+    }
+  }
+  const compared = [...byWindow].filter(([, usd]) => usd.length >= 2);
+  if (compared.length === 0) {
+    const models = [...new Set(rows.map((r) => r.model))];
+    return [
+      `  Cost-weighting not known yet: no window has two priced models to compare${
+        models.length ? ` (measured: ${models.join(', ')})` : ''
+      }.`,
+      '  It needs single-model intervals on Haiku or Sonnet as well.',
+    ];
+  }
+  return compared.map(([window, usd]) => {
+    const spread = Math.max(...usd) / Math.min(...usd);
+    return spread <= COST_WEIGHTED_SPREAD
+      ? `  ${window}: similar $ per 1% across models (within ${spread.toFixed(1)}x): cost-weighted, so easy turns on Haiku or Sonnet use proportionally less of it.`
+      : `  ${window}: $ per 1% differs ${spread.toFixed(1)}x across models: not cost-weighted, so a cheaper model saves less of the window than of the list price.`;
+  });
 }
