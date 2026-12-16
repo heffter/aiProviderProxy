@@ -257,7 +257,14 @@ export function resolveModel(
   if (name.startsWith('openrouter/')) {
     return { provider: 'openrouter', model: name.slice('openrouter/'.length) };
   }
-  if (name.startsWith('deepseek-') || name.startsWith('groq-')) {
+  // A bare DeepSeek model id (deepseek-flash, deepseek-v4-pro) is DeepSeek's
+  // own: the legacy rule sent it to OpenRouter, which names the same models
+  // `deepseek/...` and rejects the bare id. Through OpenRouter, use
+  // `openrouter/deepseek/...`.
+  if (name.startsWith('deepseek-')) {
+    return { provider: 'deepseek', model: name };
+  }
+  if (name.startsWith('groq-')) {
     return { provider: 'openrouter', model: name };
   }
   if (name.startsWith('ollama/')) {

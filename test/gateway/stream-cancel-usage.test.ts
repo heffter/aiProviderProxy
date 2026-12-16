@@ -16,6 +16,7 @@ import {
 } from '../../src/gateway/server.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { attestNoTraining } from '../helpers/content-use.js';
+import { allowChinaHosted } from '../helpers/data-region.js';
 import { defaultConfig } from '../../src/config/index.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
@@ -337,7 +338,8 @@ describe('a translated stream the client leaves after the final event (Task 54.1
       })(),
     })) as Transport;
     const gateway = createGateway({
-      config: attestNoTraining(defaultConfig()),
+      // DeepSeek is China-hosted (Task 69): opted in like other fixtures.
+      config: attestNoTraining(allowChinaHosted(defaultConfig())),
       registry: buildProviderRegistry({
         env: { DEEPSEEK_API_KEY: 'sk-deepseek-envkey' } as NodeJS.ProcessEnv,
       }),

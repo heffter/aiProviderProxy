@@ -163,6 +163,20 @@ that states its policy and why:
 }
 ```
 
+OpenRouter does not train on content itself, but by default it may route to
+upstream providers that do. On aipp's key, aipp therefore sends
+`provider.data_collection: "deny"` with every OpenRouter request, which limits
+routing to providers that do not collect data; that is what makes a
+`no-training` record for OpenRouter true. With the client's own OpenRouter key,
+the client's own `provider` preferences are kept and `deny` only fills a gap.
+
+DeepSeek's own API may train on content (its privacy policy lists training as
+a purpose). The owner's choice (2026-12-16) is to keep it refused and reach
+DeepSeek models through hosts that do not train: `models.overrides` maps
+`deepseek-flash` to `together/deepseek-ai/DeepSeek-V4.1-Flash` and
+`deepseek-v4-pro` to `openrouter/deepseek/deepseek-v4-pro`. A bare `deepseek-*`
+name otherwise resolves to DeepSeek's own API.
+
 Records match like eligibility records: `provider` and `account` may be `*`,
 an omitted `account` means `default`, the most specific match wins and a
 configured record overrides a built-in one, so a record can also withdraw a

@@ -42,10 +42,20 @@ describe('legacy alias equivalence', () => {
       provider: 'xai',
       model: 'grok-4-latest',
     });
-    // deepseek-*/groq-* route to openrouter (legacy behaviour, incl. inconsistency)
-    expect(resolveModel('deepseek-v3')).toEqual({
+    // A bare deepseek-* id is DeepSeek's own model (proven live 2026-12-16:
+    // OpenRouter rejected `deepseek-flash` as not a valid model ID).
+    expect(resolveModel('deepseek-flash')).toEqual({
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+    });
+    expect(resolveModel('openrouter/deepseek/deepseek-chat')).toEqual({
       provider: 'openrouter',
-      model: 'deepseek-v3',
+      model: 'deepseek/deepseek-chat',
+    });
+    // groq-* still routes to openrouter (legacy behaviour).
+    expect(resolveModel('groq-llama')).toEqual({
+      provider: 'openrouter',
+      model: 'groq-llama',
     });
     expect(resolveModel('openrouter/google/gemini-2.5-pro')).toEqual({
       provider: 'openrouter',

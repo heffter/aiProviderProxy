@@ -67,6 +67,49 @@ describe('serializeRequest auth', () => {
     ).toBe('Bearer xai-key');
   });
 
+  it("forces OpenRouter's data_collection deny on aipp's key (Task 80)", () => {
+    const body = (
+      b: Record<string, unknown>,
+      headers?: Record<string, string>,
+    ) =>
+      JSON.parse(
+        adapter('openrouter').serializeRequest({
+          model: 'm',
+          stream: false,
+          body: b,
+          headers,
+        }).body ?? '{}',
+      ) as { model?: string; provider?: Record<string, unknown> };
+    expect(body({ model: 'm' })).toEqual({
+      model: 'm',
+      provider: { data_collection: 'deny' },
+    });
+    // A client asking for `allow` on aipp's key is overridden; its other
+    // preferences are kept.
+    expect(
+      body({ provider: { data_collection: 'allow', order: ['a'] } }).provider,
+    ).toEqual({ data_collection: 'deny', order: ['a'] });
+    // With the client's own key, the client's choice stands.
+    expect(
+      body(
+        { provider: { data_collection: 'allow' } },
+        { authorization: 'Bearer client-token' },
+      ).provider,
+    ).toEqual({ data_collection: 'allow' });
+    expect(body({}, { authorization: 'Bearer client-token' }).provider).toEqual(
+      { data_collection: 'deny' },
+    );
+  });
+
+  it('leaves other provider bodies untouched', () => {
+    const req = adapter('together').serializeRequest({
+      model: 'm',
+      stream: false,
+      body: { model: 'm' },
+    });
+    expect(JSON.parse(req.body ?? '{}')).toEqual({ model: 'm' });
+  });
+
   it('honours a baseUrl override', () => {
     const req = adapter('groq').serializeRequest(
       { model: 'm', stream: false, body: {} },

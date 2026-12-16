@@ -34,6 +34,13 @@ export interface OpenAICompatibleParams {
   authPassthroughAllowed?: boolean;
   extraHeaders?: Record<string, string>;
   capabilities?: Partial<ProviderCapabilities>;
+  /**
+   * Routing preferences sent in the body's `provider` object (Task 80). Set
+   * on every request that uses aipp's configured key, overriding the
+   * client's value; with the client's own key (pass-through) only filled in
+   * where the client set nothing, since that account is the client's.
+   */
+  providerPreferences?: Record<string, unknown>;
 }
 
 /** The eight OpenAI-compatible providers (base URLs from legacy DEFAULT_ENDPOINTS). */
@@ -50,6 +57,11 @@ export const OPENAI_COMPATIBLE_PROVIDERS: OpenAICompatibleParams[] = [
     baseUrl: 'https://openrouter.ai/api/v1',
     apiKeyEnv: 'OPENROUTER_API_KEY',
     authPassthroughAllowed: true,
+    // OpenRouter itself does not train, but by default it may route to
+    // upstream providers that store and train on prompts. `deny` restricts
+    // every request on aipp's key to providers that do not collect data,
+    // which is what the `no-training` content-use record relies on.
+    providerPreferences: { data_collection: 'deny' },
   },
   {
     id: 'deepseek',
@@ -176,13 +188,37 @@ export function createOpenAICompatibleAdapter(
     ...(params.capabilities ?? {}),
   };
 
-  function resolveAuth(request: CanonicalProviderRequest): string | undefined {
+  function clientAuth(request: CanonicalProviderRequest): string | undefined {
     const passthrough = headerValue(request.headers, 'authorization');
-    if (params.authPassthroughAllowed && passthrough) {
+    return params.authPassthroughAllowed && passthrough
+      ? passthrough
+      : undefined;
+  }
+
+  function resolveAuth(request: CanonicalProviderRequest): string | undefined {
+    const passthrough = clientAuth(request);
+    if (passthrough) {
       return passthrough;
     }
     const key = env[params.apiKeyEnv];
     return key ? `Bearer ${key}` : undefined;
+  }
+
+  /** The body with {@link OpenAICompatibleParams.providerPreferences} applied. */
+  function withPreferences(body: unknown, clientKey: boolean): unknown {
+    const prefs = params.providerPreferences;
+    if (!prefs || !body || typeof body !== 'object' || Array.isArray(body)) {
+      return body;
+    }
+    const record = body as Record<string, unknown>;
+    const current =
+      record.provider && typeof record.provider === 'object'
+        ? (record.provider as Record<string, unknown>)
+        : {};
+    return {
+      ...record,
+      provider: clientKey ? { ...prefs, ...current } : { ...current, ...prefs },
+    };
   }
 
   return {
@@ -213,7 +249,9 @@ export function createOpenAICompatibleAdapter(
         url: `${baseUrl}/chat/completions`,
         method: 'POST',
         headers,
-        body: JSON.stringify(request.body),
+        body: JSON.stringify(
+          withPreferences(request.body, clientAuth(request) !== undefined),
+        ),
       };
     },
 
