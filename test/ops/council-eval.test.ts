@@ -339,10 +339,23 @@ describe('runCouncilEval', () => {
   it('does not judge when the council failed', async () => {
     const { d, sent } = deps({ councilStatus: 503 });
     const { results, report } = await runCouncilEval(QUESTIONS, SETTINGS, d);
-    expect(sent.some((b) => b.model === 'gemini-judge')).toBe(false);
+    // No council answer: neither the judge nor the baselines are paid.
+    expect(sent).toEqual([]);
     expect(results[0]!.council).toMatchObject({ ok: false, status: 503 });
     expect(report.councilOk).toBe(0);
     expect(report.recommendation).toBe('inconclusive');
+  });
+
+  it('books an answered but unreadable judge reply at its estimate', async () => {
+    const { d } = deps();
+    const send = d.send;
+    d.send = async (body) =>
+      body.model === 'gemini-judge'
+        ? { status: 200, latencyMs: 1, body: 'not json' }
+        : send(body);
+    const { results } = await runCouncilEval([QUESTIONS[0]!], SETTINGS, d);
+    expect(results[0]!.pairs[0]!.judgeError).toBe('unreadable judge reply');
+    expect(results[0]!.judgeCostUsd).toBeGreaterThan(0);
   });
 
   it('stops before a question could pass the approved amount', async () => {

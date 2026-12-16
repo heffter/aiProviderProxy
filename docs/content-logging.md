@@ -40,14 +40,17 @@ upstream exchange to store).
   Code resends the conversation so far on every turn, so entries from long
   sessions are large: about 150 KB each on average, 1.2 GB for 8,000 entries,
   was measured on 2026-12-15. `contentLog.maxBytes` (default 500 MiB) caps
-  the file: past it, the stored `content` of the oldest entries is dropped
+  the file: past it, the stored `content` of the oldest entries is dropped,
+  down to 90% of the cap so the next interval does not cross it again,
   and the entry is kept with `"contentDropped": true`, so token counts,
   costs, `aipp savings` and the dashboard history are unaffected. The
   gateway warns when it drops content. Measured on that 1.25 GB log: the
   first prune took 69 seconds, used about 140 MB of memory, kept all 9,091
   entries and dropped the content of the oldest 1,145 (Task 85). Pruning
   streams the file, so the gateway keeps serving meanwhile; entries finished
-  during a prune are appended after it.
+  during a prune are appended after it. A failed prune (a full disk, a
+  locked file) leaves the log as it was and logs a warning; shutdown waits
+  for a running prune and says so.
 
 ## Turning it on or off
 

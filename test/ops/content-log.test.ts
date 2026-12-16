@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -14,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   pruneHistory,
+  PRUNE_TARGET_RATIO,
   restrictOwnerOnly,
   contentLogDisclosure,
 } from '../../src/ops/content-log/index.js';
@@ -118,10 +120,10 @@ describe('pruneHistory', () => {
       }),
     );
     writeFileSync(path, lines.join('\n') + '\n', 'utf8');
-    // Room for one entry with content and two without.
+    // Room for one entry with content and two without, at 90% of the cap.
     const result = await pruneHistory(
       path,
-      { retentionDays: 7, maxEntries: 100, maxBytes: 1400 },
+      { retentionDays: 7, maxEntries: 100, maxBytes: 1600 },
       NOW,
     );
     expect(result).toMatchObject({ kept: 3, pruned: 0, contentDropped: 2 });
@@ -134,8 +136,42 @@ describe('pruneHistory', () => {
     expect(kept[0]?.content).toBeUndefined();
     expect(kept[1]?.content).toBeUndefined();
     expect(kept[2]?.content).toEqual({ request: big });
-    expect(result.bytes).toBeLessThanOrEqual(1400);
+    expect(result.bytes).toBeLessThanOrEqual(1600 * PRUNE_TARGET_RATIO);
     expect(result.bytes).toBe(readFileSync(path).length);
+  });
+
+  it('rejects a failed write and leaves the log as it was (Task 85 review)', async () => {
+    const body = [entry('old', 30), entry('new', 1)].join('\n') + '\n';
+    writeFileSync(path, body, 'utf8');
+    // The temp path is taken by a directory: opening it for writing fails.
+    // Before, this was an unhandled stream error that ended the process.
+    mkdirSync(`${path}.tmp`);
+    await expect(
+      pruneHistory(path, { retentionDays: 7, maxEntries: 100 }, NOW),
+    ).rejects.toThrow();
+    expect(readFileSync(path, 'utf8')).toBe(body);
+  });
+
+  it('past maxBytes strips down to 90% of it, for headroom', async () => {
+    // Ten entries with small content: one strip meets the cap, the 90%
+    // target needs several.
+    const lines = Array.from({ length: 10 }, (_, i) =>
+      JSON.stringify({
+        id: `e${i}`,
+        timestamp: new Date(NOW - (10 - i) * 1000).toISOString(),
+        metadata: 'm'.repeat(80),
+        content: { request: 'y'.repeat(30) },
+      }),
+    );
+    writeFileSync(path, lines.join('\n') + '\n', 'utf8');
+    const cap = readFileSync(path).length - 1;
+    const result = await pruneHistory(
+      path,
+      { retentionDays: 7, maxEntries: 100, maxBytes: cap },
+      NOW,
+    );
+    expect(result.contentDropped).toBeGreaterThan(1);
+    expect(result.bytes).toBeLessThanOrEqual(PRUNE_TARGET_RATIO * cap);
   });
 
   it('within maxBytes keeps every entry untouched', async () => {

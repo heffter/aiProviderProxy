@@ -4,6 +4,7 @@
 
 export {
   pruneHistory,
+  PRUNE_TARGET_RATIO,
   restrictOwnerOnly,
   type RetentionPolicy,
   type PruneResult,

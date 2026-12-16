@@ -596,8 +596,12 @@ export const contentLogSchema = z
       .int()
       .positive()
       .default(500 * 1024 * 1024),
-    /** How often the running gateway prunes the log, in minutes (Task 85). */
-    pruneIntervalMinutes: z.number().int().positive().default(60),
+    /**
+     * How often the running gateway prunes the log, in minutes (Task 85).
+     * At most 35791: Node turns a timer delay above 2^31-1 ms into 1 ms,
+     * which would prune non-stop.
+     */
+    pruneIntervalMinutes: z.number().int().positive().max(35791).default(60),
   })
   .passthrough();
 

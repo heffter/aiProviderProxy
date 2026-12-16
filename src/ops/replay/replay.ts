@@ -676,7 +676,8 @@ export function estimateRun(
   }
   return {
     calls,
-    worstCaseUsd: Math.round(worst * 1e4) / 1e4,
+    // Rounded up, so a check against the approved amount never undershoots.
+    worstCaseUsd: Math.ceil(worst * 1e4) / 1e4,
     unpriced: [...unpriced],
   };
 }
@@ -831,6 +832,13 @@ export async function runReplay(
             result.judgeError = `no verdict (stop: ${j.stop_reason ?? 'unknown'})`;
           }
         } catch {
+          // Answered but unreadable: the call was likely billed.
+          spent +=
+            deps.estimate(
+              settings.judge,
+              JUDGE_INPUT_TOKENS,
+              judgeTokens(settings),
+            ) ?? 0;
           result.judgeError = 'unreadable judge reply';
         }
       } else {

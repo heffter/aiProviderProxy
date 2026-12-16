@@ -223,7 +223,7 @@ describe('createGatewayRuntime composition', () => {
     const config = defaultConfig();
     config.server.port = 0;
     config.proxy.port = 0;
-    config.contentLog.maxBytes = 600;
+    config.contentLog.maxBytes = 700;
     const path = join(home, 'history.jsonl');
     const now = Date.now();
     const lines = ['a', 'b'].map((id, i) =>

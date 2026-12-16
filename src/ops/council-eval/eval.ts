@@ -398,18 +398,26 @@ export interface CouncilEvalSettings {
   approvedUsd?: number;
 }
 
-/** Tokens of a question, at about 4 characters a token. */
+/**
+ * Tokens of a text for the worst case, at 3 characters a token: English
+ * prose runs near 4, code and other languages lower, so 3 errs high.
+ */
 function tokensOf(text: string): number {
-  return Math.ceil(text.length / 4);
+  return Math.ceil(text.length / 3);
 }
 
 const JUDGE_OVERHEAD_TOKENS = 300;
 
-function judgeInputTokens(question: string, settings: CouncilEvalSettings) {
+/** Tokens of a text clipped to JUDGE_LIMIT characters, at most. */
+const CLIPPED_TOKENS = Math.ceil(JUDGE_LIMIT / 3);
+
+function judgeInputTokens(question: string): number {
   // The question and two answers, each clipped to JUDGE_LIMIT characters.
+  // The council's answer is not bounded by --max-tokens, so both answers
+  // are counted at the clip.
   return (
-    Math.min(tokensOf(question), JUDGE_LIMIT / 4) +
-    2 * Math.min(settings.maxTokens, JUDGE_LIMIT / 4) +
+    Math.min(tokensOf(question), CLIPPED_TOKENS) +
+    2 * CLIPPED_TOKENS +
     JUDGE_OVERHEAD_TOKENS
   );
 }
@@ -439,7 +447,7 @@ export function estimateCouncilEval(
       const answer = deps.estimate(b, tokensOf(q.text), settings.maxTokens);
       const judge = deps.estimate(
         settings.judge,
-        judgeInputTokens(q.text, settings),
+        judgeInputTokens(q.text),
         settings.judgeMaxTokens,
       );
       if (answer === undefined) unpriced.add(b);
@@ -450,7 +458,8 @@ export function estimateCouncilEval(
   }
   return {
     calls,
-    worstCaseUsd: Math.round(worst * 1e4) / 1e4,
+    // Rounded up, so the per-question check never undershoots.
+    worstCaseUsd: Math.ceil(worst * 1e4) / 1e4,
     unpriced: [...unpriced],
   };
 }
@@ -601,7 +610,7 @@ export async function runCouncilEval(
           stoppedBy?: string;
         };
         councilAnswer = r.answer ?? '';
-        council.costUsd = r.costUsd ?? 0;
+        if (r.costUsd !== undefined) council.costUsd = r.costUsd;
         if (r.rounds !== undefined) council.rounds = r.rounds;
         if (r.agreement !== undefined) council.agreement = r.agreement;
         if (r.stoppedBy !== undefined) council.stoppedBy = r.stoppedBy;
@@ -609,8 +618,11 @@ export async function runCouncilEval(
         council.ok = false;
       }
     }
-    // An unpriced council run is booked at its cap.
-    spent += council.costUsd ?? settings.councilCapUsd;
+    // An unpriced council run is booked at its cap; a refused one (non-200)
+    // ran no model.
+    spent += council.ok
+      ? (council.costUsd ?? settings.councilCapUsd)
+      : (council.costUsd ?? 0);
     const result: QuestionResult = {
       question: q.id,
       score: q.score,
@@ -619,7 +631,8 @@ export async function runCouncilEval(
       pairs: [],
       judgeCostUsd: 0,
     };
-    for (const model of settings.baselines) {
+    // Without a council answer nothing can be judged: do not pay baselines.
+    for (const model of council.ok ? settings.baselines : []) {
       const res = await deps.send({
         model,
         max_tokens: settings.maxTokens,
@@ -692,7 +705,7 @@ export async function runCouncilEval(
             cost ??
             deps.estimate(
               settings.judge,
-              judgeInputTokens(q.text, settings),
+              judgeInputTokens(q.text),
               settings.judgeMaxTokens,
             ) ??
             0;
@@ -710,6 +723,15 @@ export async function runCouncilEval(
             pair.judgeError = `no verdict (stop: ${j.stop_reason ?? 'unknown'})`;
           }
         } catch {
+          // Answered but unreadable: the call was likely billed.
+          const booked =
+            deps.estimate(
+              settings.judge,
+              judgeInputTokens(q.text),
+              settings.judgeMaxTokens,
+            ) ?? 0;
+          spent += booked;
+          result.judgeCostUsd += booked;
           pair.judgeError = 'unreadable judge reply';
         }
       } else {

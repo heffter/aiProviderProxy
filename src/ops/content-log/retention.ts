@@ -24,8 +24,15 @@ import {
   rmSync,
   statSync,
 } from 'node:fs';
-import { once } from 'node:events';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { createInterface } from 'node:readline';
+
+/**
+ * Share of `maxBytes` the prune strips down to once the log is past the
+ * cap (Task 85 review): headroom so the next interval does not cross it.
+ */
+export const PRUNE_TARGET_RATIO = 0.9;
 
 /** Retention policy for the history log. */
 export interface RetentionPolicy {
@@ -134,12 +141,16 @@ export async function pruneHistory(
       : surviving;
   const keep = new Set(kept.map((k) => k.i));
 
-  // Past the byte cap, drop content from the oldest kept entries first.
+  // Past the byte cap, drop content from the oldest kept entries first,
+  // down to PRUNE_TARGET_RATIO of the cap: stopping exactly at the cap would
+  // put the next interval's entries over it again and rewrite the whole
+  // file every interval.
   const strip = new Set<number>();
   let total = kept.reduce((sum, k) => sum + k.info.bytes, 0);
-  if (policy.maxBytes !== undefined) {
+  if (policy.maxBytes !== undefined && total > policy.maxBytes) {
+    const target = policy.maxBytes * PRUNE_TARGET_RATIO;
     for (const { info, i } of kept) {
-      if (total <= policy.maxBytes) break;
+      if (total <= target) break;
       if (info.contentBytes > 0) {
         strip.add(i);
         total -= info.contentBytes;
@@ -147,8 +158,9 @@ export async function pruneHistory(
     }
   }
 
-  // Nothing to drop: leave the file alone rather than rewrite up to
-  // maxBytes every interval.
+  // Nothing to drop: leave the file alone. With the target ratio above, a log
+  // at the cap is rewritten about once per 10% of the cap of new entries,
+  // not every interval.
   if (kept.length === infos.length && strip.size === 0) {
     restrictOwnerOnly(path);
     return {
@@ -161,27 +173,35 @@ export async function pruneHistory(
 
   // Pass 2: write the survivors to a temp file, then swap it in.
   const tmp = `${path}.tmp`;
-  const out = createWriteStream(tmp, { encoding: 'utf8' });
-  try {
+  async function* survivors(): AsyncGenerator<string> {
     let i = 0;
     for await (const raw of readLines(path)) {
       const index = i++;
       if (!keep.has(index)) continue;
-      const line = strip.has(index)
-        ? withoutContent(JSON.parse(raw) as Record<string, unknown>)
-        : raw;
-      if (!out.write(`${line}\n`)) {
-        await once(out, 'drain');
-      }
+      yield `${
+        strip.has(index)
+          ? withoutContent(JSON.parse(raw) as Record<string, unknown>)
+          : raw
+      }\n`;
     }
-    out.end();
-    await once(out, 'finish');
+  }
+  // pipeline() rejects on an error at either end (a full disk, a locked
+  // temp file), so a failed prune throws to the caller and leaves the log
+  // as it was, instead of an unhandled stream error ending the process.
+  try {
+    await pipeline(
+      Readable.from(survivors()),
+      createWriteStream(tmp, { encoding: 'utf8' }),
+    );
+    renameSync(tmp, path);
   } catch (err) {
-    out.destroy();
-    rmSync(tmp, { force: true });
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      // Best-effort: the prune's own error is the one to report.
+    }
     throw err;
   }
-  renameSync(tmp, path);
   restrictOwnerOnly(path);
 
   return {

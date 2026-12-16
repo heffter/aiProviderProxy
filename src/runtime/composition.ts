@@ -250,7 +250,7 @@ export function createGatewayRuntime(
   let pruneTimer: ReturnType<typeof setInterval> | undefined;
   let pruning: Promise<unknown> | undefined;
   const pruneNow = (): void => {
-    pruning = historySink.prune(retention).then(
+    const run = historySink.prune(retention).then(
       (r) => {
         if (r.contentDropped > 0) {
           warn(
@@ -261,6 +261,10 @@ export function createGatewayRuntime(
       },
       (err: unknown) => warn(`history: prune failed: ${String(err)}`),
     );
+    pruning = run;
+    void run.finally(() => {
+      if (pruning === run) pruning = undefined;
+    });
   };
 
   const sessionsSink = new SessionsSink({ dir: home });
@@ -681,8 +685,12 @@ export function createGatewayRuntime(
       if (pruneTimer) {
         clearInterval(pruneTimer);
       }
-      // A running prune finishes its rewrite before the sinks drain.
-      await pruning;
+      // A running prune finishes its rewrite before the sinks drain; it can
+      // take a minute on a large log, so say why shutdown waits.
+      if (pruning) {
+        warn('history: waiting for the running prune to finish before exit');
+        await pruning;
+      }
       // 3. Drain in-flight sink queues so buffered events are persisted.
       await sinks.drain();
       // 4. Final Tokemetry flush so committed events export before exit.

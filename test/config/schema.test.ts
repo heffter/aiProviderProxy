@@ -62,6 +62,15 @@ describe('server validation', () => {
     expect(configSchema.safeParse({ server: { port: 0 } }).success).toBe(false);
   });
 
+  it('caps the prune interval below the Node timer overflow (Task 85 review)', () => {
+    const ok = (m: number) =>
+      configSchema.safeParse({ contentLog: { pruneIntervalMinutes: m } })
+        .success;
+    expect(ok(35791)).toBe(true);
+    // 30 days: past 2^31-1 ms, which Node would run every 1 ms.
+    expect(ok(43200)).toBe(false);
+  });
+
   it('accepts a nullable access token', () => {
     const parsed = configSchema.parse({ server: { accessToken: 'secret' } });
     expect(parsed.server.accessToken).toBe('secret');

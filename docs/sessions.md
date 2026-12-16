@@ -77,9 +77,10 @@ the provider-level default origin, because the account is no longer known.
 
 Separately, `sessions.db` in the aipp home keeps per-session totals: first
 and last request, `request_count`, `input_tokens` and `output_tokens`. A
-request whose provider reported no token count is still counted, in
-`unknown_usage_count`, and adds nothing to the token totals, so a session
-with unknown usage has totals that are a lower bound (Task 86). An older
+request whose provider did not report its input or output count is still
+counted, in `unknown_usage_count`; the count that is missing adds nothing
+to its total (a known one is still added), so a session with unknown usage
+has totals that are a lower bound (Task 86). An older
 `sessions.db` gains that column on the next start, keeping its rows.
 
 ## The continuation guard
