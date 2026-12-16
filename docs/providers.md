@@ -1,0 +1,237 @@
+# API providers
+
+Every API provider aipp can call with its own keys: where each key lives, how
+a client names each provider's models, what the provider may do with the
+content sent to it, and how to prove that all of them work. State as of
+2026-12-16 (Task 88).
+
+Claude subscription traffic is separate: it goes to Anthropic with the
+client's own token ([subscription-credentials.md](subscription-credentials.md)).
+
+## Status
+
+| Provider   | Key (`secrets.env`)        | Content use   | Proven 2026-12-16                                      |
+| ---------- | -------------------------- | ------------- | ------------------------------------------------------ |
+| Anthropic  | `ANTHROPIC_API_KEY`        | `no-training` | built in; used daily                                   |
+| OpenAI     | `OPENAI_API_KEY` (user env) | `no-training` | built in                                               |
+| Bedrock    | `AWS_BEARER_TOKEN_BEDROCK` | `no-training` | built in ([integrations/bedrock.md](integrations/bedrock.md)) |
+| Google     | `GOOGLE_API_KEY`           | `no-training` | `gemini-3.5-flash`: OK on both surfaces                |
+| Z.ai       | `ZAI_API_KEY`              | `no-training` | `glm-5-turbo`: OK on both surfaces                     |
+| OpenRouter | `OPENROUTER_API_KEY`       | `no-training` | `openrouter/openai/gpt-5-mini`: OK on both surfaces    |
+| Together   | `TOGETHER_API_KEY`         | `no-training` | `together/Qwen/Qwen3.5-9B`: OK on both surfaces        |
+| Perplexity | `PERPLEXITY_API_KEY`       | `no-training` | `perplexity/sonar`: OK on both surfaces                |
+| DeepSeek   | `DEEPSEEK_API_KEY`         | `training`    | refused on purpose; its models are served via Together and OpenRouter |
+| xAI        | none yet (`XAI_API_KEY`)   | `no-training` | 401 "No credentials presented" until a key exists      |
+
+"Both surfaces" means `POST /v1/chat/completions` and `POST /v1/messages`
+through the live gateway. The proof is repeatable: see [Proof](#proof).
+
+## Keys
+
+All provider keys except OpenAI's live in one file that only your account
+can read:
+
+```
+%USERPROFILE%\.aiproviderproxy\secrets.env
+```
+
+One `KEY=value` per line, a comment above each line saying where the key is
+created. `config.json` references each line instead of holding the secret:
+
+```jsonc
+{
+  "providers": {
+    "perplexity": {
+      "credential": {
+        "type": "dotenv",
+        "path": "C:\\Users\\<you>\\.aiproviderproxy\\secrets.env",
+        "name": "PERPLEXITY_API_KEY",
+      },
+    },
+  },
+}
+```
+
+The gateway reads the file at startup, so restart it after a change. A
+configured credential overrides the provider's environment variable
+(`src/gateway/providers.ts`, `envWithCredentials`). An empty value means "no
+key yet": the gateway warns, starts anyway, and the provider falls back to its
+own environment variable, if any. See
+[configuration.md](configuration.md) for the credential types.
+
+`OPENAI_API_KEY` still comes from the Windows user environment.
+`PERPLEXITY_API_KEY` moved into `secrets.env` on 2026-12-16; the copy in the
+user environment is no longer needed and can be removed. That the gateway
+reads it from the file was proven by starting a gateway with the variable
+removed from its environment: Perplexity still answered.
+
+To add xAI: create a key at console.x.ai, uncomment the `# XAI_API_KEY=` line
+at the end of `secrets.env` and put the key after the `=`, add
+`"xai": { "credential": { "type": "dotenv", "path": "...", "name": "XAI_API_KEY" } }`
+under `providers`, restart, and change the xAI case in
+`scripts/provider-proof.mjs` from `401` to `ok`.
+
+## Naming models
+
+A client names a model; aipp resolves it to a provider and the provider's
+model id (`src/models/aliases.ts`). In order:
+
+1. `models.overrides` in `config.json` rewrites the name first.
+2. Built-in catalogue names and aliases (the GLM models).
+3. Prefix rules on the bare name:
+   - `claude-*` -> Anthropic; `gpt-*`, `o1-*`, `o3-*`, ... -> OpenAI;
+   - `gemini-*` -> Google; `grok-*` -> xAI; `glm-*` -> Z.ai;
+   - `deepseek-*` -> DeepSeek's own API (until 2026-12-16 it went to
+     OpenRouter, which rejects a bare DeepSeek id);
+   - `groq-*` -> OpenRouter (legacy rule, unchanged);
+   - Bedrock inference-profile ids (`us.`, `global.`, `eu.` ...) -> Bedrock.
+4. `<provider>/<model>`: everything after the first slash is the provider's
+   model id, so `together/Qwen/Qwen3.5-9B` and
+   `openrouter/openai/gpt-5-mini` work as written. Together, Perplexity,
+   Fireworks and Mistral have no prefix rule and are reachable only this way.
+
+Current model ids change. As of 2026-12-16:
+
+- DeepSeek's own API lists only `deepseek-flash` and `deepseek-v4-pro`
+  (`deepseek-chat` is gone).
+- Together no longer serves `meta-llama/Llama-3.3-70B-Instruct-Turbo`
+  serverless (it needs a dedicated endpoint); `Qwen/Qwen3.5-9B` and
+  `deepseek-ai/DeepSeek-V4.1-Flash` are serverless.
+- Each provider's `GET /models` lists what it serves; the proof script uses
+  the cheapest current model per provider.
+
+## Content use
+
+Every request carries session content, so aipp sends content on its own keys
+only to providers recorded as not training on it (`routing.contentUse`,
+Task 80; [eligibility.md](eligibility.md#content-use-task-80)). `unknown` is
+refused like `training`. The records in the live `config.json`, with the
+evidence behind them:
+
+| Provider   | `use`         | Evidence (primary source)                                                                                                                                                   |
+| ---------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Google     | `no-training` | The key's project is billed (owner, 2026-12-16): `gemini-3.1-pro-preview`, rate-limited while unbilled on 2026-12-13, answers with `serviceTier: standard`. Gemini API Paid Services do not use prompts or responses to improve products. |
+| Z.ai       | `no-training` | Privacy Policy 3.1.2 and Terms IV.7 (2026-12-05): API Services are Business Services; "We will not train models on End User Content except to the extent necessary to prevent abuse." |
+| Together   | `no-training` | docs.together.ai/docs/privacy-and-security: "Using your prompts and responses to train models requires a separate opt-in, which is off by default."                       |
+| Perplexity | `no-training` | docs.perplexity.ai/guides/privacy-security: "Under the API Terms of Service, Perplexity does not use Customer Content to train generative AI models."                    |
+| xAI        | `no-training` | xAI API security FAQ: never trains on API inputs or outputs without explicit permission; requests are kept 30 days for abuse audits.                                     |
+| OpenRouter | `no-training` | OpenRouter does not train on inputs or outputs (privacy policy, 2026-12-02), and aipp sends `provider.data_collection: "deny"` (below).                                   |
+| DeepSeek   | `training`    | Privacy policy (2026-02-10) lists "to train and improve our technology, such as our machine learning models" as a purpose; no API setting opts out.                     |
+
+The research was done on 2026-12-16 from each provider's own terms pages.
+Terms change: re-read a page before relying on it, and update the record's
+`evidence` and `date` when you do. Built-in records (Anthropic, OpenAI,
+Bedrock) are in `src/routing/content-use.ts`.
+
+### OpenRouter
+
+OpenRouter itself does not train, but by default it may route a request to an
+upstream provider that stores and trains on prompts. With aipp's key, every
+OpenRouter request therefore carries `provider.data_collection: "deny"`, which
+limits routing to providers that do not collect data
+(`src/providers/openai-compatible.ts`, `providerPreferences`). A client's own
+other `provider` preferences are kept; with the client's own OpenRouter key,
+the client's choice stands and `deny` only fills a gap. Check the account's
+own privacy settings on openrouter.ai as well.
+
+### DeepSeek
+
+DeepSeek's own API may train on content, so it stays refused (owner decision,
+2026-12-16). The same models come from hosts that do not train, through
+`models.overrides` in `config.json`:
+
+| Client names      | Served by                                                         |
+| ----------------- | ----------------------------------------------------------------- |
+| `deepseek-flash`  | Together: `deepseek-ai/DeepSeek-V4.1-Flash`                       |
+| `deepseek-chat`   | Together: `deepseek-ai/DeepSeek-V4.1-Flash` (the old name)        |
+| `deepseek-v4-pro` | OpenRouter: `deepseek/deepseek-v4-pro`, with `data_collection: deny` |
+
+`deepseek/deepseek-flash` names DeepSeek's own API explicitly and is answered
+403 `content-use:training:deepseek/default`. DeepSeek is also China-hosted, so
+even with a `no-training` record it would serve only projects whose data
+regions allow `cn` ([eligibility.md](eligibility.md#data-regions-per-project)).
+
+### Google
+
+Until 2026-12-13 the key's project had no billing, which made Gemini calls
+"Unpaid Services": content may be used to improve Google's products and read
+by human reviewers. Two requests with Claude Code session content reached it
+that day, which is what led to the content-use guard. The project is billed
+now. If billing is ever switched off, change the Google record back to
+`training`.
+
+## Proof
+
+`scripts/provider-proof.mjs` sends one fixed prompt, "Reply with exactly:
+OK", to every provider through a running gateway on both surfaces and checks
+each result against its expectation (OK, or the refusal it must produce):
+
+```
+node scripts/provider-proof.mjs                      # the live gateway, 127.0.0.1:4100
+node scripts/provider-proof.mjs --out proof.json     # also save the results
+node scripts/provider-proof.mjs --only together      # one provider
+node scripts/provider-proof.mjs --base http://127.0.0.1:4180
+```
+
+It exits 0 only when every case met its expectation. The prompt is not
+session content, so the check is safe on any provider. The provider and model
+that really served each request are in `~/.aiproviderproxy/routing-log.jsonl`
+(`provider`, `routedModel`, `outcome`, and `eligibilityExclusions` for a
+refusal). Off loopback, set `AIPP_ACCESS_TOKEN`.
+
+Result on the live gateway, 2026-12-16 (all cases met their expectation):
+
+| Case                          | Model                          | Served by (routing log)                    | Chat | Messages |
+| ----------------------------- | ------------------------------ | ------------------------------------------ | ---- | -------- |
+| google                        | `gemini-3.5-flash`             | google `gemini-3.5-flash`                  | 200 OK | 200 OK |
+| zai                           | `glm-5-turbo`                  | zai `glm-5-turbo`                          | 200 OK | 200 OK |
+| openrouter                    | `openrouter/openai/gpt-5-mini` | openrouter `openai/gpt-5-mini`             | 200 OK | 200 OK |
+| together                      | `together/Qwen/Qwen3.5-9B`     | together `Qwen/Qwen3.5-9B`                 | 200 OK | 200 OK |
+| perplexity                    | `perplexity/sonar`             | perplexity `sonar`                         | 200 OK | 200 OK |
+| deepseek-flash                | `deepseek-flash`               | together `deepseek-ai/DeepSeek-V4.1-Flash` | 200 OK | 200 OK |
+| deepseek-v4-pro               | `deepseek-v4-pro`              | openrouter `deepseek/deepseek-v4-pro`      | 200 OK | 200 OK |
+| deepseek native               | `deepseek/deepseek-flash`      | refused: `content-use:training`            | 403 | 403 |
+| xai                           | `xai/grok-4-fast`              | no key                                     | 401 | 401 |
+
+### Testing a change without touching the live gateway
+
+Run a second gateway from a copy of the config:
+
+1. Copy `~/.aiproviderproxy/config.json` to a scratch folder; set
+   `server.port` to e.g. 4180 and `proxy.enabled` to `false` (the Claude Code
+   proxy port is already taken by the live gateway). Credentials point at
+   absolute paths, so keys are not copied.
+2. Start it with that folder as its home:
+   `AIPP_HOME=<dir> AIPP_CONFIG_PATH=<dir>/config.json node dist/cli/aipp.js start`.
+   Its history and routing log stay in `<dir>`.
+3. `node scripts/provider-proof.mjs --base http://127.0.0.1:4180`.
+
+## Troubleshooting
+
+- **`fetch failed` at once, with `bad port`:** Node's fetch refuses the WHATWG
+  "bad ports"; 4190 (ManageSieve) is one. Use another port.
+- **curl to a provider hangs or fails with `CRYPT_E_REVOCATION_OFFLINE`:** a
+  Claude Code session routed through aipp has `HTTPS_PROXY` set to the aipp
+  proxy, which is not meant for other hosts. Use `--noproxy '*'` (and
+  `--ssl-no-revoke` on Windows), or Node, which ignores `HTTPS_PROXY`.
+- **403 `No eligible route ... content-use:<use>:<provider>/<account>`:** the
+  provider has no `no-training` record. Add one with evidence, or name a host
+  that has one.
+- **403 `... region:denied:cn ...`:** a China-hosted provider (Z.ai,
+  DeepSeek) and a project without `cn` in its regions; send
+  `x-aipp-project` for an allowlisted project.
+- **400 from Together, "Unable to access non-serverless model":** the model
+  needs a dedicated endpoint; pick a serverless one from `GET /v1/models`.
+- **`x-aipp-transform: model(reliability)` on a success:** a retry after a
+  connection error; the routing log shows whether the same model served it.
+
+## Change log
+
+- 2026-12-16: Google billed; content-use records for Google, Z.ai, Together,
+  Perplexity, xAI, OpenRouter (with `data_collection: deny`) and DeepSeek
+  (`training`); DeepSeek models routed via Together and OpenRouter; bare
+  `deepseek-*` ids resolve to DeepSeek; Perplexity key moved to
+  `secrets.env`; `scripts/provider-proof.mjs` added. Config backups:
+  `config.json.bak-20261216-contentuse`, `config.json.bak-20261216-perplexity`.
+- 2026-12-15: content-use guard (Task 80); unknown providers refused until
+  recorded.

@@ -224,6 +224,7 @@ definition for a manual install.
   [Codex](docs/integrations/codex.md), [OpenAI](docs/integrations/openai.md), [Z.ai / GLM](docs/integrations/zai.md),
   [Amazon Bedrock / Ergo](docs/integrations/bedrock.md),
   [Tokemetry](docs/integrations/tokemetry.md)
+- [API providers](docs/providers.md): keys, model names, content use, proof
 - [Configuration reference](docs/configuration.md),
   [operator commands and HTTP routes](docs/operator.md),
   [release acceptance](docs/release-acceptance.md)

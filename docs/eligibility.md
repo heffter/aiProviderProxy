@@ -163,6 +163,9 @@ that states its policy and why:
 }
 ```
 
+The current record per provider, with its evidence, is in
+[providers.md](providers.md#content-use).
+
 OpenRouter does not train on content itself, but by default it may route to
 upstream providers that do. On aipp's key, aipp therefore sends
 `provider.data_collection: "deny"` with every OpenRouter request, which limits
