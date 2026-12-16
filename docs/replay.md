@@ -117,6 +117,44 @@ What it shows:
 Both now run Claude Code's tools correctly through aipp. GPT-6 models use
 the Responses route (Task 75.4).
 
-Set B (gemini-3.8-flash and gemini-3.5-flash, judged by gpt-6.2-sol) waits
-until the Google key's project has billing enabled. On the free tier, Google
-may use prompts for training and human review.
+### 2026-12-16, set B: Gemini candidates
+
+The same 40 turns (seed 1), judged by gpt-6.2-sol, after the Google key's
+project was billed (on the free tier, Google may use prompts for training
+and human review). Approved $5.50, spent $1.26. Report:
+`~/.aiproviderproxy/replay-eval-2026-12-16T13-54-25.480Z.json`.
+
+| Candidate        | Success | Valid tool calls | vs original (W/L/T) | Win rate | Cost, 40 turns | Median latency |
+| ---------------- | ------- | ---------------- | ------------------- | -------- | -------------- | -------------- |
+| gemini-3.8-flash | 88%     | 100%             | 23 / 9 / 3          | 70%      | $0.51          | 3.1 s          |
+| gemini-3.5-flash | 88%     | 100%             | 21 / 11 / 3         | 64%      | $0.76          | 3.1 s          |
+
+The 5 failed turns were the same for both models and were aipp's fault, not
+Gemini's: each had a tool call earlier in its current turn, made by Claude,
+and Gemini 3 answers 400 to a function call without a thought signature.
+Task 89 fixed that (see
+[providers.md](providers.md#tool-calls-and-thought-signatures)); the same 5
+turns then returned 200 from gemini-3.8-flash. Their answers were not judged,
+so the win rates cover the 35 judged turns.
+
+What it shows:
+
+- Both Gemini models beat the original Claude turn on most single turns,
+  gemini-3.8-flash about as often as gpt-6.2-sol (70% against 67%), for
+  about 40% of gpt-6.2-sol's cost on these turns.
+- Every tool call both made was valid.
+- The same caveat as set A applies: one turn at a time, with the original's
+  own history; nothing about long sessions.
+
+### Across both sets
+
+| Candidate        | Win rate | Cost, 40 turns |
+| ---------------- | -------- | -------------- |
+| gemini-3.8-flash | 70%      | $0.51          |
+| gpt-6.2-sol      | 67%      | $1.29          |
+| gemini-3.5-flash | 64%      | $0.76          |
+| gpt-5.4-mini     | 36%      | $0.69          |
+
+Set A and set B had different judges (Amazon Ergo and gpt-6.2-sol), so the
+win rates compare across sets only roughly. This is the input for Task 73's
+tier choice.
