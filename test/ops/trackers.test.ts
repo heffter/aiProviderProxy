@@ -149,6 +149,64 @@ describe('SessionsSink', () => {
       request_count: 2,
       input_tokens: 200,
       output_tokens: 50,
+      unknown_usage_count: 0,
+    });
+    sink.close();
+  });
+
+  it('records a request with unknown usage without summing it as zero (Task 86)', () => {
+    const sink = new SessionsSink({ database: new Database(':memory:') });
+    sink.onLogicalRequestFinal(makeEvent());
+    // The provider reported no input count (Task 32): this threw NOT NULL
+    // before, and the request was missing from the session.
+    sink.onLogicalRequestFinal(
+      makeEvent({
+        inputTokens: null,
+      } as unknown as Partial<CanonicalUsageEvent>),
+    );
+    sink.onLogicalRequestFinal(
+      makeEvent({
+        inputTokens: null,
+        outputTokens: null,
+      } as unknown as Partial<CanonicalUsageEvent>),
+    );
+    expect(sink.read('sess-1')).toMatchObject({
+      request_count: 3,
+      input_tokens: 100,
+      output_tokens: 50,
+      unknown_usage_count: 2,
+    });
+    sink.close();
+  });
+
+  it('migrates a sessions.db created before Task 86, keeping its rows', () => {
+    const db = new Database(':memory:');
+    db.exec(`CREATE TABLE sessions (
+      session_id TEXT PRIMARY KEY,
+      first_seen TEXT NOT NULL,
+      last_seen TEXT NOT NULL,
+      request_count INTEGER NOT NULL DEFAULT 0,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0
+    )`);
+    db.exec(
+      "INSERT INTO sessions VALUES ('old', '2026-12-01', '2026-12-01', 4, 40, 8)",
+    );
+    const sink = new SessionsSink({ database: db });
+    expect(sink.read('old')).toMatchObject({
+      request_count: 4,
+      input_tokens: 40,
+      unknown_usage_count: 0,
+    });
+    sink.onLogicalRequestFinal(
+      makeEvent({
+        sessionId: 'old',
+        inputTokens: null,
+      } as unknown as Partial<CanonicalUsageEvent>),
+    );
+    expect(sink.read('old')).toMatchObject({
+      request_count: 5,
+      unknown_usage_count: 1,
     });
     sink.close();
   });

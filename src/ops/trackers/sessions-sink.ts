@@ -5,6 +5,11 @@
  * (X-Claude-Code-Session-Id or an upstream-assigned synthetic id, already
  * resolved onto the event). Events without a session id are ignored. No prompt
  * content is stored.
+ *
+ * Unknown usage (Task 32: a provider that reports no token counts) is never
+ * summed as zero: known counts are added, and each request with an unknown
+ * count is counted in `unknown_usage_count`, so the token totals of such a
+ * session are a lower bound (Task 86).
  */
 
 import { mkdirSync } from 'node:fs';
@@ -23,6 +28,8 @@ export interface SessionRow {
   request_count: number;
   input_tokens: number;
   output_tokens: number;
+  /** Requests whose input or output token count was unknown (Task 86). */
+  unknown_usage_count: number;
 }
 
 export interface SessionsSinkOptions {
@@ -38,17 +45,34 @@ CREATE TABLE IF NOT EXISTS sessions (
   last_seen TEXT NOT NULL,
   request_count INTEGER NOT NULL DEFAULT 0,
   input_tokens INTEGER NOT NULL DEFAULT 0,
-  output_tokens INTEGER NOT NULL DEFAULT 0
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  unknown_usage_count INTEGER NOT NULL DEFAULT 0
 );`;
 
 const UPSERT = `
-INSERT INTO sessions (session_id, first_seen, last_seen, request_count, input_tokens, output_tokens)
-VALUES (@session_id, @ts, @ts, 1, @input, @output)
+INSERT INTO sessions (session_id, first_seen, last_seen, request_count, input_tokens, output_tokens, unknown_usage_count)
+VALUES (@session_id, @ts, @ts, 1, @input, @output, @unknown)
 ON CONFLICT(session_id) DO UPDATE SET
   last_seen = @ts,
   request_count = request_count + 1,
   input_tokens = input_tokens + @input,
-  output_tokens = output_tokens + @output;`;
+  output_tokens = output_tokens + @output,
+  unknown_usage_count = unknown_usage_count + @unknown;`;
+
+/**
+ * Bring a sessions.db created before Task 86 up to date: its table lacks
+ * `unknown_usage_count`. Adding a column with a default keeps every row.
+ */
+function migrate(db: Database.Database): void {
+  const columns = db.prepare('PRAGMA table_info(sessions)').all() as Array<{
+    name: string;
+  }>;
+  if (!columns.some((c) => c.name === 'unknown_usage_count')) {
+    db.exec(
+      'ALTER TABLE sessions ADD COLUMN unknown_usage_count INTEGER NOT NULL DEFAULT 0',
+    );
+  }
+}
 
 export class SessionsSink implements UsageEventSink {
   readonly name = 'sessions';
@@ -63,6 +87,7 @@ export class SessionsSink implements UsageEventSink {
       this.db = openDb(path);
     }
     this.db.exec(SCHEMA);
+    migrate(this.db);
   }
 
   onLogicalRequestFinal(event: CanonicalUsageEvent): void {
@@ -72,8 +97,15 @@ export class SessionsSink implements UsageEventSink {
     this.db.prepare(UPSERT).run({
       session_id: event.sessionId,
       ts: event.timestampCompleted,
-      input: event.inputTokens,
-      output: event.outputTokens,
+      input: event.inputTokens ?? 0,
+      output: event.outputTokens ?? 0,
+      unknown:
+        event.inputTokens === null ||
+        event.inputTokens === undefined ||
+        event.outputTokens === null ||
+        event.outputTokens === undefined
+          ? 1
+          : 0,
     });
   }
 

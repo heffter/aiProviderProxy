@@ -75,6 +75,13 @@ A restart forgets all bindings. The next turn is routed afresh and pinned
 again. The continuation guard still protects any bound state, but now with
 the provider-level default origin, because the account is no longer known.
 
+Separately, `sessions.db` in the aipp home keeps per-session totals: first
+and last request, `request_count`, `input_tokens` and `output_tokens`. A
+request whose provider reported no token count is still counted, in
+`unknown_usage_count`, and adds nothing to the token totals, so a session
+with unknown usage has totals that are a lower bound (Task 86). An older
+`sessions.db` gains that column on the next start, keeping its rows.
+
 ## The continuation guard
 
 | State                                                                | Found in                     | Bound to                                    |
