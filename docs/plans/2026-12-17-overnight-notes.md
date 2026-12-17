@@ -165,7 +165,10 @@ default). council.md recommends a Gemini judge for that reason.
   council as the on-demand MCP tool. Task 79 closed.
 - Q4: add an xAI key. Done: xai/grok-4.3 passes on both surfaces
   (`eb9bfd5`); Task 61 closed.
-- Q5: the owner mints the Tokemetry limits token; I wire it up afterwards.
+- Q5: the owner minted the Tokemetry limits token (scope `ingest:limits`); the
+  push is on and Tokemetry stores gateway snapshots (fix `5dc7ee3`: the batch
+  envelope needed `schema_version`). A separate read-only dashboard token
+  (`query:read`) opens the Tokemetry dashboard. Task 67 closed.
 
 ## Progress log
 
