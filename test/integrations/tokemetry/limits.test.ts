@@ -13,6 +13,7 @@ import {
   TokemetryLimitPusher,
   limitRecords,
   windowKind,
+  rejectionReason,
 } from '../../../src/integrations/tokemetry/limits.js';
 
 const SOURCE = { name: 'aiproviderproxy', version: '2.2.0' };
@@ -121,6 +122,8 @@ describe('limit pusher', () => {
     expect(requests[0].url).toBe('http://tk/api/v2/ingest/limits');
     expect(requests[0].headers.authorization).toBe('Bearer lim-token');
     expect(sentKinds(requests[0])).toEqual(['five_hour=40', 'seven_day=81']);
+    // Tokemetry validates the envelope's schema_version too (Task 67.5).
+    expect(JSON.parse(requests[0].body ?? '{}').schema_version).toBe(2);
     // Same readings again: nothing to send.
     pusher.observe(claude(0.4));
     expect(pusher.pendingCount()).toBe(0);
@@ -163,6 +166,35 @@ describe('limit pusher', () => {
     expect(warnings[0]).toContain('ingest:limits');
     expect(await pusher.flush()).toEqual({ sent: 0 });
     expect(requests).toHaveLength(1);
+  });
+
+  it('names the field Tokemetry rejected, not the scope, on a 422', () => {
+    expect(
+      rejectionReason(
+        422,
+        JSON.stringify({
+          detail: {
+            errors: [
+              {
+                index: -1,
+                field_path: 'schema_version',
+                message: 'schema_version must be 2',
+              },
+            ],
+          },
+        }),
+      ),
+    ).toBe('Tokemetry said: schema_version: schema_version must be 2');
+    expect(
+      rejectionReason(
+        400,
+        JSON.stringify({ detail: 'body must be a JSON object' }),
+      ),
+    ).toBe('Tokemetry said: body must be a JSON object');
+    expect(rejectionReason(422, 'not json')).toBe(
+      'see the Tokemetry server log',
+    );
+    expect(rejectionReason(401, '')).toContain('ingest:limits');
   });
 
   it('keeps a reading that arrived while a post was in flight', async () => {

@@ -109,7 +109,11 @@ Only windows whose utilization or reset changed are sent, at most one batch
 per export interval (5 s), plus a final flush on shutdown. Tokemetry also
 drops snapshots that arrive faster than its per-source minimum interval. A
 network error, 429 or 5xx keeps the batch for the next interval; any other
-4xx (for example a token without `ingest:limits`) drops it with a warning.
+4xx drops it with a warning: for 401/403 it points at the token and its
+`ingest:limits` scope, otherwise it quotes Tokemetry's first validation
+error. The request body is `{ "schema_version": 2, "snapshots": [...] }`;
+until 2026-12-17 the envelope lacked `schema_version` and Tokemetry answered
+422 to every batch.
 
 ## Deduplication
 

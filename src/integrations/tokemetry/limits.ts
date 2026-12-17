@@ -97,6 +97,38 @@ export function limitRecords(
   }));
 }
 
+/**
+ * Why Tokemetry refused a batch, for the warning: the token for 401/403,
+ * otherwise the server's first validation message, which names the field.
+ */
+export function rejectionReason(status: number, body: string): string {
+  if (status === 401 || status === 403) {
+    return 'check the token and its ingest:limits scope';
+  }
+  try {
+    const detail = (
+      JSON.parse(body) as {
+        detail?:
+          | string
+          | { errors?: Array<{ field_path?: string; message?: string }> };
+      }
+    ).detail;
+    const first = typeof detail === 'string' ? detail : detail?.errors?.[0];
+    const text =
+      typeof first === 'string'
+        ? first
+        : first
+          ? `${first.field_path ?? '?'}: ${first.message ?? ''}`
+          : undefined;
+    if (text) {
+      return `Tokemetry said: ${text.slice(0, 200)}`;
+    }
+  } catch {
+    // not JSON
+  }
+  return 'see the Tokemetry server log';
+}
+
 /** What makes two readings of one window the same, for change detection. */
 function readingValue(record: LimitSnapshotWire): string {
   return `${record.utilization_pct}|${record.resets_at ?? ''}`;
@@ -161,6 +193,7 @@ export class TokemetryLimitPusher {
     }
     const batch = [...this.pending];
     let status: number;
+    let reply = '';
     try {
       const res = await this.deps.transport({
         url: this.cfg.endpoint,
@@ -169,9 +202,16 @@ export class TokemetryLimitPusher {
           'content-type': 'application/json',
           authorization: `Bearer ${this.cfg.token}`,
         },
-        body: JSON.stringify({ snapshots: batch.map(([, r]) => r) }),
+        // The batch envelope carries schema_version as well as each record:
+        // Tokemetry answers 422 invalid_schema_version without it (seen live
+        // 2026-12-17, Task 67.5).
+        body: JSON.stringify({
+          schema_version: 2,
+          snapshots: batch.map(([, r]) => r),
+        }),
       });
       status = res.status;
+      reply = res.body ?? '';
     } catch {
       status = 0;
     }
@@ -200,7 +240,7 @@ export class TokemetryLimitPusher {
       `tokemetry: limit push got ${status === 0 ? 'no response' : `HTTP ${status}`}; ` +
         (retry
           ? 'will retry'
-          : 'dropped the batch (check the token scope ingest:limits)'),
+          : `dropped the batch (${rejectionReason(status, reply)})`),
     );
     return { sent: 0, status };
   }
