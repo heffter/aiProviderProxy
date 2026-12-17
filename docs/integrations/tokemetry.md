@@ -63,11 +63,18 @@ Prompts and responses are never included. Export is **off by default**.
   `cache_write_tokens`).
 - **Pricing snapshot (Task 25).** With budgets or anomaly alerts on, aipp reads
   Tokemetry's current rate cards from `GET /api/v2/pricing` (scope
-  `query:read`) into a local, expiring snapshot used only for those estimates.
+  `pricing:read` or `query:read`) into a local, expiring snapshot used only for those estimates.
   Tokemetry stays the pricing authority. See [docs/budget.md](../budget.md).
 - `aipp tokemetry status` shows exporter health (queue depth, exported count,
   dead-lettered count). `aipp tokemetry dlq` lists dead-lettered events; their
   stored error records are redacted.
+- `aipp tokemetry backfill` (Task 91) rebuilds requests Tokemetry never
+  received from `history.jsonl`: one final `attempt` event per request, with
+  an event id derived from the history entry, queued in the outbox. It skips
+  subscription traffic (the collector's), requests already in the outbox, and
+  anything outside `--since`/`--until`. Dry run unless `--apply`. History
+  records no protocols, streaming flag or tool calls, so those go out as
+  `unknown`, `false` and `0`, and `extra.gateway.backfilled_from` is `history`.
 
 ## Window readings as limit snapshots (Task 67.3)
 

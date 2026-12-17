@@ -200,6 +200,10 @@ export function mapToIngest(
         cost_estimate_usd: event.costEstimateUsd,
         usage_provenance: event.provenance,
         usage_uncertain: event.provenance === 'uncertain',
+        // Task 91: an event rebuilt from history.jsonl says so.
+        ...(typeof event.extra?.backfilled_from === 'string'
+          ? { backfilled_from: event.extra.backfilled_from }
+          : {}),
         // Advisor iterations (Task 32.4): the wire counters are the executor's;
         // the v2 event has no per-model split, so these travel as diagnostics.
         ...(event.subInferences

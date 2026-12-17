@@ -118,16 +118,24 @@ value that is not one of the three, the platform is detected. The install
 hint is printed to stderr. `aipp service install` and `uninstall` do the
 install for you; see [connect.md](connect.md).
 
-## `aipp tokemetry status|dlq`
+## `aipp tokemetry status|dlq|backfill`
 
 ```bash
 aipp tokemetry status
 aipp tokemetry dlq
+aipp tokemetry backfill [--since ISO] [--until ISO] [--history PATH] [--apply]
 ```
 
 `status` prints the Tokemetry exporter's health. `dlq` prints the number of
 dead-lettered events and, for the first 50, each event id and its last error.
 Both read the local outbox (`<home>/tokemetry-outbox.db`) and send nothing.
+
+`backfill` (Task 91) finds requests in `history.jsonl` that Tokemetry never
+received, for example ones made while export was off, and prints them per
+model. With `--apply` it queues them in the outbox, and the running gateway's
+exporter sends them. It skips subscription traffic (the Claude Code collector
+reports it), any request already in the outbox, and entries outside
+`--since`/`--until`; a rerun queues nothing new.
 See [integrations/tokemetry.md](integrations/tokemetry.md).
 
 ## HTTP routes
@@ -160,7 +168,7 @@ How an unauthorized request is refused differs by route:
 | POST   | `/v1/estimate`              | Cost estimate for a Chat-shaped body (JSON with a string `model`). Priced from the Tokemetry snapshot when it has the model, otherwise unpriced. Limited to 60 requests per minute per client (429 `rate_limited` beyond). 400 for an unknown model.                                                          | Token             |
 | POST   | `/api/council`              | Runs the council on one question. 403 when `council.enabled` is false. Spends API money, so it is gated like inference. See [council.md](council.md).                                                                                                                                                         | Token             |
 | GET    | `/`, `/dashboard`           | The local dashboard (HTML).                                                                                                                                                                                                                                                                                   | Token (403)       |
-| GET    | `/api/summary`              | Summary of every entry in the history log. The first request after startup scans the log once; later requests read only what was appended.                                                                                                                                                                                                                                                                                   | Token (403)       |
+| GET    | `/api/summary`              | Summary of every entry in the history log. The first request after startup scans the log once; later requests read only what was appended.                                                                                                                                                                    | Token (403)       |
 | GET    | `/api/runs`                 | List of recorded runs. Request and response content is included only when `contentLog.enabled` is true.                                                                                                                                                                                                       | Token (403)       |
 | GET    | `/api/runs/:id`             | One run by id, or 404 `run not found`. Content is included only when `contentLog.enabled` is true.                                                                                                                                                                                                            | Token (403)       |
 | GET    | `/api/exporter`             | Tokemetry exporter health: `pending`, `exported`, `dead`, `healthy`. Without an outbox: zeros and `healthy: true`.                                                                                                                                                                                            | Token (403)       |

@@ -3,6 +3,9 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { runCli, type CliIO } from '../../src/cli/cli.js';
 import { TokemetryOutbox } from '../../src/integrations/tokemetry/outbox.js';
@@ -60,5 +63,91 @@ describe('aipp tokemetry', () => {
           new TokemetryOutbox({ database: new Database(':memory:') }),
       }),
     ).toBe(2);
+  });
+
+  describe('backfill (Task 91)', () => {
+    const line = (id: string, credentialClass: string) =>
+      JSON.stringify({
+        schemaVersion: 2,
+        id,
+        timestamp: '2026-12-15T10:00:00.000Z',
+        provider: 'xai',
+        requestedModel: 'grok-4.3',
+        routedModel: 'grok-4.3',
+        nativeModel: 'grok-4.3',
+        outcome: 'success',
+        success: true,
+        inputTokens: 10,
+        outputTokens: 2,
+        cacheReadTokens: 0,
+        credentialClass,
+        latencyMs: 100,
+      });
+    const history = () => {
+      const dir = mkdtempSync(join(tmpdir(), 'aipp-backfill-cli-'));
+      const path = join(dir, 'history.jsonl');
+      writeFileSync(
+        path,
+        [line('a', 'configured'), line('s', 'subscription')].join('\n'),
+      );
+      return path;
+    };
+
+    it('reports without queueing on a dry run', async () => {
+      const outbox = new TokemetryOutbox({
+        database: new Database(':memory:'),
+      });
+      const { io, out } = collector();
+      const code = await runCli(
+        ['tokemetry', 'backfill', '--history', history()],
+        {
+          io,
+          openTokemetryOutbox: () => outbox,
+        },
+      );
+      expect(code).toBe(0);
+      expect(out[0]).toContain('1 request(s) to backfill');
+      expect(out[0]).toContain('1 subscription');
+      expect(out.join('\n')).toContain('xai/grok-4.3');
+      expect(out.join('\n')).toContain('dry run');
+      expect(outbox.counts().pending).toBe(0);
+    });
+
+    it('queues with --apply, and a rerun queues nothing', async () => {
+      const outbox = new TokemetryOutbox({
+        database: new Database(':memory:'),
+      });
+      const path = history();
+      const deps = () => ({
+        io: collector().io,
+        openTokemetryOutbox: () => outbox,
+      });
+      expect(
+        await runCli(
+          ['tokemetry', 'backfill', '--history', path, '--apply'],
+          deps(),
+        ),
+      ).toBe(0);
+      expect(outbox.counts().pending).toBe(1);
+      const { io, out } = collector();
+      await runCli(['tokemetry', 'backfill', '--history', path, '--apply'], {
+        io,
+        openTokemetryOutbox: () => outbox,
+      });
+      expect(out[0]).toContain('0 request(s) to backfill');
+      expect(outbox.counts().pending).toBe(1);
+    });
+
+    it('rejects a bad date', async () => {
+      const { io, err } = collector();
+      expect(
+        await runCli(['tokemetry', 'backfill', '--since', 'yesterday-ish'], {
+          io,
+          openTokemetryOutbox: () =>
+            new TokemetryOutbox({ database: new Database(':memory:') }),
+        }),
+      ).toBe(2);
+      expect(err[0]).toContain('ISO');
+    });
   });
 });

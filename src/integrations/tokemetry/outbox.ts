@@ -189,6 +189,21 @@ export class TokemetryOutbox {
       .run(beforeMs).changes;
   }
 
+  /**
+   * Logical request ids of every queued event, in any state (Task 91): the
+   * backfill skips these so a request exported live is never sent twice.
+   */
+  queuedLogicalIds(): Set<string> {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT json_extract(payload, '$.logicalRequestId') AS id
+           FROM outbox_events
+          WHERE json_extract(payload, '$.logicalRequestId') IS NOT NULL`,
+      )
+      .all() as Array<{ id: string }>;
+    return new Set(rows.map((r) => r.id));
+  }
+
   /** Read dead-lettered rows (for diagnostics/CLI). */
   deadLetters(): OutboxRecord[] {
     return this.db

@@ -62,7 +62,7 @@ reference in the config, or are passed through from the client.
 aipp start                     Start the gateway
 aipp config show               Print the effective config (secrets redacted)
 aipp content-log on|off|status Toggle local request-content logging (+ disclosure)
-aipp tokemetry status|dlq      Exporter health / dead-lettered events
+aipp tokemetry status|dlq|backfill  Exporter health / dead letters / history backfill
 aipp policy replay             Simulate a routing policy over the routing log
 aipp policy explain <model>    Explain one route: candidates, exclusions, admission
 aipp alerts recent|counts      Recent alerts or counts by type

@@ -27,6 +27,7 @@ import {
 import {
   TokemetryOutbox,
   exporterHealth,
+  planBackfill,
   formatExporterHealth,
 } from '../integrations/tokemetry/index.js';
 import { createGatewayRuntime } from '../runtime/index.js';
@@ -327,6 +328,8 @@ function helpText(): string {
     '  config schema             Print the JSON Schema of config.json for editors',
     '  content-log on|off|status Toggle or show request/response content logging',
     '  tokemetry status|dlq      Show exporter health or dead-lettered events',
+    '  tokemetry backfill [--since ISO] [--until ISO] [--apply]',
+    '                            Queue history requests Tokemetry never received (dry run without --apply)',
     '  policy replay|explain     Simulate a policy over the routing log, or explain one route',
     '  alerts recent|counts      Show recent alerts or counts by type',
     '  cache stats|clear         Show cache stats or clear the cache',
@@ -409,10 +412,17 @@ function cmdContentLog(args: string[], io: CliIO, file: string): number {
   }
 }
 
-function cmdTokemetry(args: string[], io: CliIO, deps: CliDeps): number {
+function cmdTokemetry(
+  args: string[],
+  io: CliIO,
+  deps: CliDeps,
+): number | Promise<number> {
   const sub = args[0];
+  if (sub === 'backfill') {
+    return cmdTokemetryBackfill(args.slice(1), io, deps);
+  }
   if (sub !== 'status' && sub !== 'dlq') {
-    io.err('usage: aipp tokemetry status|dlq');
+    io.err('usage: aipp tokemetry status|dlq|backfill');
     return 2;
   }
   const outbox =
@@ -428,6 +438,74 @@ function cmdTokemetry(args: string[], io: CliIO, deps: CliDeps): number {
         io.out(`  ${row.event_id}  ${row.last_error ?? ''}`);
       }
     }
+    return 0;
+  } catch (err) {
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  } finally {
+    if (!deps.openTokemetryOutbox) {
+      outbox.close();
+    }
+  }
+}
+
+/**
+ * `aipp tokemetry backfill` (Task 91): rebuild the requests Tokemetry never
+ * received from history.jsonl and queue them in the outbox, where the running
+ * gateway's exporter sends them. A dry run (the default) only reports.
+ */
+async function cmdTokemetryBackfill(
+  args: string[],
+  io: CliIO,
+  deps: CliDeps,
+): Promise<number> {
+  const bound = (flag: string): number | undefined | null => {
+    const raw = flagValue(args, flag);
+    if (raw === undefined) {
+      return undefined;
+    }
+    const at = Date.parse(raw);
+    return Number.isNaN(at) ? null : at;
+  };
+  const since = bound('--since');
+  const until = bound('--until');
+  if (since === null || until === null) {
+    io.err('error: --since and --until take an ISO date or time');
+    return 2;
+  }
+  const apply = args.includes('--apply');
+  const historyPath =
+    flagValue(args, '--history') ?? dataFile(DATA_FILES.history);
+  const outbox =
+    deps.openTokemetryOutbox?.() ??
+    new TokemetryOutbox({ path: join(configHome(), 'tokemetry-outbox.db') });
+  try {
+    const plan = await planBackfill(historyPath, {
+      since,
+      until,
+      queuedLogicalIds: outbox.queuedLogicalIds(),
+    });
+    const s = plan.skipped;
+    io.out(
+      `${plan.events.length} request(s) to backfill; skipped: ` +
+        `${s.subscription} subscription (the collector reports them), ` +
+        `${s.alreadyQueued} already queued, ${s.outOfRange} out of range, ` +
+        `${s.unreadable} unreadable`,
+    );
+    for (const [model, n] of [...plan.byModel].sort((a, b) => b[1] - a[1])) {
+      io.out(`  ${String(n).padStart(5)}  ${model}`);
+    }
+    if (!apply) {
+      io.out('dry run: nothing queued; add --apply to queue them');
+      return 0;
+    }
+    for (const event of plan.events) {
+      outbox.enqueue(event);
+    }
+    io.out(
+      `queued ${plan.events.length}; the gateway exports them when ` +
+        'integrations.tokemetry.enabled is true (aipp tokemetry status)',
+    );
     return 0;
   } catch (err) {
     io.err(`error: ${redactError(err)}`);
