@@ -203,5 +203,23 @@ With the 95% intervals (Task 90, computed from the W/L/T above):
 The three strong candidates' intervals overlap, so these turns do not rank
 them; all three are not clearly worse than the original on single turns.
 gpt-5.4-mini is inconclusive: it may be worse. These runs predate the
-calibration, position and length checks, so a judge bias toward the
-candidate cannot be ruled out yet; a calibration run would show it.
+calibration, position and length checks.
+
+### 2026-12-17, calibration of gpt-6.2-sol
+
+`aipp replay-eval --calibrate --judge gpt-6.2-sol --turns 40 --seed 1`, $0.16
+of an approved $2.50. Report:
+`~/.aiproviderproxy/replay-eval-2026-12-17T10-49-02.913Z.json`. The history
+had been trimmed to its 500 MiB cap the same morning, so seed 1 picked a
+mostly different 40 turns than sets A and B (16 of set B's turns kept their
+content).
+
+Result: **40 ties of 40**. The judge does not pick a winner between two
+identical answers, so it does not choose at random or by position when
+there is nothing to choose. That is all an identity calibration can show:
+it cannot reveal a preference for longer or differently worded answers. The
+win rates above therefore still read as "not clearly worse than the
+original", not as "better". (The report's `inconclusive` label is the
+candidate verdict applied to a calibration; for a calibration the tie count
+is the result.) A stronger check would show each candidate/original pair in
+both orders and count the verdicts that flip.
