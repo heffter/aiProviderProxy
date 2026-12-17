@@ -35,8 +35,8 @@ const CASES = [
   { label: 'deepseek-v4-pro (via openrouter)', model: 'deepseek-v4-pro', expect: 'ok' },
   // The owner keeps DeepSeek's own API refused: it may train on content.
   { label: 'deepseek native', model: 'deepseek/deepseek-flash', expect: 403 },
-  // No xAI key yet: change to 'ok' once XAI_API_KEY is set.
-  { label: 'xai', model: 'xai/grok-4-fast', expect: 401 },
+  // grok-4.3: the cheapest current text model in xAI's list (2026-12-17).
+  { label: 'xai', model: 'xai/grok-4.3', expect: 'ok' },
 ];
 
 function option(name, fallback) {

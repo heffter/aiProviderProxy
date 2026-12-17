@@ -21,7 +21,7 @@ client's own token ([subscription-credentials.md](subscription-credentials.md)).
 | Together   | `TOGETHER_API_KEY`          | `no-training` | `together/Qwen/Qwen3.5-9B`: OK on both surfaces                       |
 | Perplexity | `PERPLEXITY_API_KEY`        | `no-training` | `perplexity/sonar`: OK on both surfaces                               |
 | DeepSeek   | `DEEPSEEK_API_KEY`          | `training`    | refused on purpose; its models are served via Together and OpenRouter |
-| xAI        | none yet (`XAI_API_KEY`)    | `no-training` | 401 "No credentials presented" until a key exists                     |
+| xAI        | `XAI_API_KEY`               | `no-training` | `xai/grok-4.3`: OK on both surfaces (2026-12-17)                      |
 
 "Both surfaces" means `POST /v1/chat/completions` and `POST /v1/messages`
 through the live gateway. The proof is repeatable: see [Proof](#proof).
@@ -65,11 +65,18 @@ user environment is no longer needed and can be removed. That the gateway
 reads it from the file was proven by starting a gateway with the variable
 removed from its environment: Perplexity still answered.
 
-To add xAI: create a key at console.x.ai, uncomment the `# XAI_API_KEY=` line
-at the end of `secrets.env` and put the key after the `=`, add
+xAI was added on 2026-12-17: `XAI_API_KEY` in `secrets.env` (the line must
+not start with `#`), and
 `"xai": { "credential": { "type": "dotenv", "path": "...", "name": "XAI_API_KEY" } }`
-under `providers`, restart, and change the xAI case in
-`scripts/provider-proof.mjs` from `401` to `ok`.
+under `providers`. xAI's model list that day: `grok-4.3`, `grok-4.5`,
+`grok-4.6`, `grok-4.7` and `grok-4.20-0309-reasoning` /
+`-non-reasoning` / `multi-agent-0309`, plus image and video models. xAI
+itself answers older names with a current model, shown in the response's
+`model` field: `grok-4`, `grok-4-fast`, `grok-3` and `grok-3-mini` were
+served by `grok-4.3`, and `grok-4.20` (aipp alias `grok-4.20-beta`) by
+`grok-4.20-0309-reasoning`. `grok-4.1-fast` is retired: xAI answers 404.
+Prices from third-party trackers (September 2026, not on xAI's page):
+grok-4.3 $1.25 in / $2.50 out per million tokens, grok-4.7 $2 / $6.
 
 ## Naming models
 
