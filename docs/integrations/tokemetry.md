@@ -154,9 +154,15 @@ placeholder). Idempotency is by `event_id`: re-posting the same event returns
 
 ### Live run log
 
-| Date       | Server                    | Surfaces                  | Result                     | Dedup                                                |
-| ---------- | ------------------------- | ------------------------- | -------------------------- | ---------------------------------------------------- |
-| 2026-07-27 | local v2 (migration 0027) | Messages, Chat, Responses | flush exported 3/3, dead 0 | re-post same `event_id`: accepted 1 then duplicate 1 |
+| Date       | Server                    | Surfaces                  | Result                            | Dedup                                                                                |
+| ---------- | ------------------------- | ------------------------- | --------------------------------- | ------------------------------------------------------------------------------------ |
+| 2026-07-27 | local v2 (migration 0027) | Messages, Chat, Responses | flush exported 3/3, dead 0        | re-post same `event_id`: accepted 1 then duplicate 1                                 |
+| 2026-12-17 | local v2, live use        | Claude Code proxy         | 3 batches, 3 accepted, 0 rejected | all 3 merged with the collector's reports (`source_ids` [1, 4]); no request id twice |
+
+Export was switched on for daily use on 2026-12-17 with a token labelled
+`aipp-gateway`: scopes `ingest:events` and `pricing:read` (the same credential
+fetches prices), source allowlist `aiproviderproxy`. Window readings use their
+own `ingest:limits` token (`integrations.tokemetry.limits.credential`).
 
 ## Cross-source overlap check (AC-006)
 
