@@ -380,6 +380,89 @@ describe('Responses requests newer than this gateway (Task 99)', () => {
   });
 });
 
+describe('a Responses request for a Claude model (Task 100)', () => {
+  const body = JSON.stringify({ model: 'claude-haiku-4-5', input: 'hi' });
+
+  it('is refused: before, a chat-shaped body went to /v1/messages', async () => {
+    const { gateway, sent } = harness();
+    const res = await gateway.handle(post('/v1/responses', body));
+    expect(res.status).toBe(400);
+    const error = (JSON.parse(res.body) as { error: Record<string, string> })
+      .error;
+    expect(error.code).toBe('unsupported_on_translated_route');
+    expect(error.message).toContain(
+      'anthropic cannot serve /v1/responses (no translation to the Messages API)',
+    );
+    expect(error.message).toContain('/v1/chat/completions');
+    // Nothing reaches Anthropic in a shape it does not speak.
+    expect(sent).toHaveLength(0);
+  });
+
+  it('goes to the next model of a cascade that can serve the surface', async () => {
+    const config = attestNoTraining(allowChinaHosted(defaultConfig()));
+    config.routing.mode = 'cascade';
+    (config.routing.cascade as Record<string, unknown>).models = [
+      'claude-haiku-4-5',
+      'glm-5.2',
+    ];
+    const { gateway, sent } = harness(undefined, config);
+    const res = await gateway.handle(post('/v1/responses', body));
+    expect(res.status).toBe(200);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).not.toContain('anthropic.com');
+    expect(res.headers[TRANSFORM_HEADER]).toContain(
+      'protocol(openai_responses->openai_chat)',
+    );
+  });
+});
+
+describe('thinking nobody signed, replayed by the client (Task 100)', () => {
+  const history = (model: string) =>
+    JSON.stringify({
+      model,
+      max_tokens: 64,
+      messages: [
+        { role: 'user', content: 'hi' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'reasoning from a chat upstream' },
+            { type: 'text', text: 'hello' },
+          ],
+        },
+        { role: 'user', content: 'again' },
+      ],
+    });
+
+  it('is removed before a native Anthropic hop, and declared', async () => {
+    const { gateway, sent } = harness();
+    const res = await gateway.handle(
+      post('/v1/messages', history('claude-haiku-4-5')),
+    );
+    expect(res.status).toBe(200);
+    const forwarded = JSON.parse(sent[0].body ?? '{}') as {
+      messages: Array<{ content: unknown }>;
+    };
+    expect(forwarded.messages[1].content).toEqual([
+      { type: 'text', text: 'hello' },
+    ]);
+    expect(sent[0].body).not.toContain('signature');
+    expect(res.headers[TRANSFORM_HEADER]).toBe(
+      'messages(continuation), unsigned_thinking(dropped)',
+    );
+  });
+
+  it('is declared on a translated hop too', async () => {
+    const { gateway, sent } = harness();
+    const res = await gateway.handle(post('/v1/messages', history('glm-5.2')));
+    expect(res.status).toBe(200);
+    expect(sent[0].body).not.toContain('reasoning from a chat upstream');
+    expect(res.headers[TRANSFORM_HEADER]).toBe(
+      'protocol(anthropic->openai_chat), unsigned_thinking(dropped)',
+    );
+  });
+});
+
 describe('chat requests on an Anthropic route (Task 99)', () => {
   const chat = (extra: Record<string, unknown>) =>
     JSON.stringify({

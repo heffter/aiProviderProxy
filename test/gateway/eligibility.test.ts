@@ -52,13 +52,13 @@ function disallow(
   return { provider, credential, status, evidence: 'test fixture' };
 }
 
-function cascadeConfig(records: EligibilityRecord[]): Config {
+function cascadeConfig(
+  records: EligibilityRecord[],
+  models: string[] = ['claude-sonnet-4-5', 'glm-5.2'],
+): Config {
   const config = attestNoTraining(allowChinaHosted(defaultConfig()));
   config.routing.mode = 'cascade';
-  (config.routing.cascade as Record<string, unknown>).models = [
-    'claude-sonnet-4-5',
-    'glm-5.2',
-  ];
+  (config.routing.cascade as Record<string, unknown>).models = models;
   config.routing.eligibility = records;
   return config;
 }
@@ -296,12 +296,17 @@ describe('upstream error after an excluded fallback (Q10, option B)', () => {
     );
 
   it('relays the 429 on /v1/responses with the exclusion header', async () => {
-    const { gateway, calls } = cascade();
+    // An OpenAI model: /v1/responses has no route to a Claude model
+    // (Task 100), so the surface is exercised on its native provider.
+    const { gateway, calls } = harness(
+      cascadeConfig([disallow('zai')], ['gpt-4o', 'glm-5.2']),
+      (url) => (url.includes('openai.com') ? 429 : 200),
+    );
     const res = await gateway.handle({
       method: 'POST',
       url: '/v1/responses',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model: 'claude-sonnet-4-5', input: 'hi' }),
+      body: JSON.stringify({ model: 'gpt-4o', input: 'hi' }),
     });
     expect(calls.some(toZai)).toBe(false);
     expect(res.status).toBe(429);

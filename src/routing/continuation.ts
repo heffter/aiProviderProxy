@@ -9,6 +9,12 @@
  *     encrypted for the organization that produced them.
  *   - `cache_control` directives: not state, but dropping them silently costs
  *     money, so their removal is always declared.
+ *   - Unsigned thinking (`thinking` blocks without a `signature`): what the
+ *     gateway itself hands a Messages client when a chat upstream (GLM,
+ *     DeepSeek) reports its reasoning. No provider signed it, so no provider
+ *     accepts it back: Anthropic rejects a thinking block without a valid
+ *     signature. It is removed on every hop and the removal is declared
+ *     (Task 100). A signature is never made up.
  *
  * Before a hop is dispatched the gateway asks {@link checkContinuation}
  * whether that hop may carry the request's bound state. A hop that would drop
@@ -24,7 +30,13 @@ export type ContinuationSurface =
 
 /** One kind of provider-bound state found in a request body. */
 export type BoundStateKind =
-  'signed_thinking' | 'encrypted_reasoning' | 'cache_control';
+  | 'signed_thinking'
+  | 'encrypted_reasoning'
+  | 'cache_control'
+  | 'unsigned_thinking';
+
+/** The kinds that are replay-bound to the provider that issued them. */
+type IssuedKind = 'signed_thinking' | 'encrypted_reasoning';
 
 /** What the gateway does with a hop that cannot carry the bound state. */
 export type ContinuationPolicy = 'reject' | 'transform';
@@ -64,10 +76,7 @@ export type ContinuationDecision =
   | { action: 'reject'; reason: string };
 
 /** The provider whose own API issues each kind of replay-bound state. */
-const HOME_PROVIDER: Record<
-  Exclude<BoundStateKind, 'cache_control'>,
-  string
-> = {
+const HOME_PROVIDER: Record<IssuedKind, string> = {
   signed_thinking: 'anthropic',
   encrypted_reasoning: 'openai',
 };
@@ -77,6 +86,7 @@ const DROP_TRANSFORM: Record<BoundStateKind, string> = {
   signed_thinking: 'thinking(dropped)',
   encrypted_reasoning: 'reasoning(dropped)',
   cache_control: 'cache_control(dropped)',
+  unsigned_thinking: 'unsigned_thinking(dropped)',
 };
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -101,6 +111,15 @@ function isSignedThinking(block: unknown): boolean {
     block.type === 'thinking' &&
     typeof block.signature === 'string' &&
     block.signature.length > 0
+  );
+}
+
+/** A thinking block no provider signed (see the file comment). */
+function isUnsignedThinking(block: unknown): boolean {
+  return (
+    isObject(block) &&
+    block.type === 'thinking' &&
+    !(typeof block.signature === 'string' && block.signature.length > 0)
   );
 }
 
@@ -133,6 +152,12 @@ export function detectBoundState(
       ) {
         found.add('signed_thinking');
       }
+      if (
+        message.role === 'assistant' &&
+        message.content.some(isUnsignedThinking)
+      ) {
+        found.add('unsigned_thinking');
+      }
     }
   } else if (surface === 'openai_responses') {
     for (const item of Array.isArray(body.input) ? body.input : []) {
@@ -150,6 +175,7 @@ export function detectBoundState(
     'signed_thinking',
     'encrypted_reasoning',
     'cache_control',
+    'unsigned_thinking',
   ];
   return order.filter((k) => found.has(k));
 }
@@ -173,7 +199,9 @@ const accountOf = (account: string | undefined): string => account ?? 'default';
  * allowed with the state removed: a translated hop drops it in translation,
  * a native hop has it stripped by the caller; both declare the removal.
  * `cache_control` is never a reason to reject: a translated hop drops it and
- * declares so.
+ * declares so. Unsigned thinking is never a reason to reject either: it is
+ * valid nowhere, so every hop drops it (a translated hop in translation, a
+ * native hop by the caller's strip) and declares so.
  */
 export function checkContinuation(
   kinds: readonly BoundStateKind[],
@@ -188,6 +216,13 @@ export function checkContinuation(
     if (kind === 'cache_control') {
       if (!target.native) {
         transforms.push(DROP_TRANSFORM.cache_control);
+      }
+      continue;
+    }
+    if (kind === 'unsigned_thinking') {
+      transforms.push(DROP_TRANSFORM.unsigned_thinking);
+      if (target.native) {
+        strip.push(kind);
       }
       continue;
     }
@@ -237,6 +272,33 @@ export function stripBoundState(
   body: Record<string, unknown>,
   kinds: readonly BoundStateKind[],
 ): Record<string, unknown> {
+  if (
+    surface === 'anthropic_messages' &&
+    !kinds.includes('signed_thinking') &&
+    kinds.includes('unsigned_thinking') &&
+    Array.isArray(body.messages)
+  ) {
+    // Only the blocks nobody signed go; signed thinking stays valid here.
+    return {
+      ...body,
+      messages: body.messages.flatMap((m: unknown) => {
+        if (
+          !isObject(m) ||
+          m.role !== 'assistant' ||
+          !Array.isArray(m.content) ||
+          !m.content.some(isUnsignedThinking)
+        ) {
+          return [m];
+        }
+        const content = m.content.filter(
+          (b: unknown) => !isUnsignedThinking(b),
+        );
+        // A turn that held nothing else would be sent empty, which
+        // Anthropic rejects; it goes as a whole.
+        return content.length > 0 ? [{ ...m, content }] : [];
+      }),
+    };
+  }
   if (
     surface === 'anthropic_messages' &&
     kinds.includes('signed_thinking') &&

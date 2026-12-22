@@ -43,14 +43,10 @@ describe('detectBoundState', () => {
     ).toEqual(['signed_thinking']);
   });
 
-  it('ignores unsigned thinking and thinking in a user turn', () => {
+  it('ignores thinking in a user turn', () => {
     expect(
       detectBoundState('anthropic_messages', {
         messages: [
-          {
-            role: 'assistant',
-            content: [{ type: 'thinking', thinking: 't', signature: '' }],
-          },
           {
             role: 'user',
             content: [{ type: 'thinking', thinking: 't', signature: 's' }],
@@ -58,6 +54,43 @@ describe('detectBoundState', () => {
         ],
       }),
     ).toEqual([]);
+  });
+
+  // Task 100. The gateway hands a Messages client such a block when a chat
+  // upstream reports reasoning; before, the guard did not see it and it was
+  // replayed to Anthropic, which rejects thinking without a valid signature.
+  it('finds thinking nobody signed, apart from signed thinking', () => {
+    const unsigned = {
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: 'glm reasoning' },
+        { type: 'text', text: 'hello' },
+      ],
+    };
+    expect(
+      detectBoundState('anthropic_messages', { messages: [unsigned] }),
+    ).toEqual(['unsigned_thinking']);
+    expect(
+      detectBoundState('anthropic_messages', {
+        messages: [
+          {
+            role: 'assistant',
+            content: [{ type: 'thinking', thinking: 't', signature: '' }],
+          },
+        ],
+      }),
+    ).toEqual(['unsigned_thinking']);
+    expect(
+      detectBoundState('anthropic_messages', {
+        messages: [
+          unsigned,
+          {
+            role: 'assistant',
+            content: [{ type: 'thinking', thinking: 't', signature: 'sig' }],
+          },
+        ],
+      }),
+    ).toEqual(['signed_thinking', 'unsigned_thinking']);
   });
 
   it('finds cache_control on system, tools and message blocks', () => {
@@ -308,5 +341,88 @@ describe('credential class (Task 56)', () => {
         'reject',
       ).action,
     ).toBe('allow');
+  });
+});
+
+describe('unsigned thinking (Task 100)', () => {
+  const body = {
+    model: 'claude-haiku-4-5',
+    messages: [
+      { role: 'user', content: 'hi' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'glm reasoning' },
+          { type: 'thinking', thinking: 'claude reasoning', signature: 'sig' },
+          { type: 'text', text: 'hello' },
+        ],
+      },
+      // A turn that held only reasoning nobody signed.
+      {
+        role: 'assistant',
+        content: [{ type: 'thinking', thinking: 'only this' }],
+      },
+      { role: 'user', content: 'again' },
+    ],
+  };
+
+  it('is stripped and declared on a native hop, under either policy', () => {
+    for (const policy of ['reject', 'transform'] as const) {
+      expect(
+        checkContinuation(
+          ['unsigned_thinking'],
+          { provider: 'anthropic', native: true },
+          undefined,
+          policy,
+        ),
+        policy,
+      ).toEqual({
+        action: 'allow',
+        transforms: ['unsigned_thinking(dropped)'],
+        strip: ['unsigned_thinking'],
+      });
+    }
+  });
+
+  it('is declared on a translated hop, which drops it in translation', () => {
+    expect(
+      checkContinuation(
+        ['unsigned_thinking'],
+        { provider: 'zai', native: false },
+        undefined,
+        'reject',
+      ),
+    ).toEqual({
+      action: 'allow',
+      transforms: ['unsigned_thinking(dropped)'],
+      strip: [],
+    });
+  });
+
+  it('removes only the unsigned blocks, and a turn left empty', () => {
+    const out = stripBoundState('anthropic_messages', body, [
+      'unsigned_thinking',
+    ]);
+    expect(out.messages).toEqual([
+      { role: 'user', content: 'hi' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'claude reasoning', signature: 'sig' },
+          { type: 'text', text: 'hello' },
+        ],
+      },
+      { role: 'user', content: 'again' },
+    ]);
+    // The input is not changed in place.
+    expect(body.messages).toHaveLength(4);
+  });
+
+  it('never adds a signature', () => {
+    const out = stripBoundState('anthropic_messages', body, [
+      'unsigned_thinking',
+    ]);
+    const signatures = JSON.stringify(out).match(/"signature":"[^"]*"/g);
+    expect(signatures).toEqual(['"signature":"sig"']);
   });
 });

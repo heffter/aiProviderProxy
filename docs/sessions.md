@@ -144,6 +144,15 @@ its reasoning is replayed as usual. Other clients should send
   hop on another account has it stripped from the body. The provider may then
   answer without the earlier reasoning.
 
+Thinking that nobody signed is handled apart (Task 100). When a chat
+upstream such as GLM reports its reasoning, aipp hands it to a Messages
+client as a `thinking` block without a `signature`, and the client sends it
+back with the next turn. No provider accepts such a block: Anthropic rejects
+thinking without a valid signature. aipp removes it on every hop, whatever
+`onBoundState` says, and declares `unsigned_thinking(dropped)`; signed
+thinking in the same conversation is left alone. A signature is never made
+up.
+
 `cache_control` is never a reason to refuse. A translated hop drops it and
 declares `cache_control(dropped)`.
 

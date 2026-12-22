@@ -3899,10 +3899,25 @@ export class Gateway {
     // tool type or input item type this gateway cannot translate) keeps the
     // request off translated hops, instead of failing it at the parser.
     const blockers = parsed.request.translationBlockers;
-    const unfit = (h: RoutingHop): string | undefined =>
-      blockers.length > 0 && !nativeFor(h.provider)
+    // Task 100: a translated Responses hop is sent a Chat Completions body.
+    // An adapter that speaks only the Anthropic Messages protocol posted
+    // that body to /v1/messages as it was (no max_tokens, chat-shaped
+    // messages) and the answer was then read as a chat completion and came
+    // out empty. Until there is a Responses-to-Messages translation, such a
+    // hop is not a route for this surface.
+    let noMessagesTranslation = false;
+    const unfit = (h: RoutingHop): string | undefined => {
+      if (nativeFor(h.provider)) {
+        return undefined;
+      }
+      if (this.speaks(h.provider, 'anthropic')) {
+        noMessagesTranslation = true;
+        return `${h.provider} cannot serve /v1/responses (no translation to the Messages API)`;
+      }
+      return blockers.length > 0
         ? `${blockers.join(', ')} cannot be translated for ${h.provider}`
         : undefined;
+    };
     const admissible = (h: RoutingHop): boolean => {
       const reason = unfit(h);
       if (reason !== undefined) {
@@ -3968,11 +3983,16 @@ export class Gateway {
       });
       return responsesErrorResponse(
         400,
-        blockers.length > 0
+        blockers.length > 0 || noMessagesTranslation
           ? responsesError(
               'invalid_request_error',
-              `No route can serve this request: ${exclusions.join('; ')}. ` +
-                'These are available only on a direct OpenAI route.',
+              `No route can serve this request: ${[...new Set(exclusions)].join('; ')}.` +
+                (blockers.length > 0
+                  ? ' These are available only on a direct OpenAI route.'
+                  : '') +
+                (noMessagesTranslation
+                  ? ' Claude models are served on /v1/messages and /v1/chat/completions.'
+                  : ''),
               { code: 'unsupported_on_translated_route' },
             )
           : responsesError(

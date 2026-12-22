@@ -95,6 +95,14 @@ list, and when no native route remains the request fails with a 400
 A tool type the gateway does not know at all is treated as a hosted tool, so
 it needs `protocols.openaiResponses.allowedHostedTools` like `web_search`.
 
+`/v1/responses` has no route to a Claude model (Task 100). There is no
+translation from the Responses API to the Messages API yet, so an Anthropic
+hop is left out of the candidate list for this surface, and a request whose
+only route is Anthropic fails with a 400 (`unsupported_on_translated_route`).
+Use `/v1/messages` or `/v1/chat/completions` for Claude models. Before, the
+request was sent to Anthropic in Chat Completions form and the answer came
+back empty.
+
 On a chat route to Anthropic, `usage.prompt_tokens` is the whole prompt:
 Anthropic's `input_tokens` plus cache reads plus cache writes, with
 `prompt_tokens_details.cached_tokens` as a part of it, as OpenAI reports it.

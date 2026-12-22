@@ -28,6 +28,7 @@ Ground rules kept overnight:
 | 96   | Done. CI actions pinned, build + audit + Windows job added, lint and typecheck cover all of src, fork leftovers out of configs, semver advisory fixed. File removals wait for the owner.                                      | `7710655`            |
 | 97   | Done. Tool results before user text; flattened tool results, images moved and declared; parallel Responses calls merged; Anthropic-defined tools kept off translated routes.                                                  | `c406b3b`            |
 | 98   | Done. Gemini function responses paired and grouped, thinking tokens counted, refused and malformed answers visible; Ollama streams keep tool calls and usage; shared error classification. Not checked against the live APIs. | `f1e7237`            |
+| 99   | Done. Chat to Anthropic: token cap, images, stop and tool-choice controls, usage totals; declared drops on all three surfaces; lenient Responses parsing for native routes; error envelopes per surface.                      | `b60e81b`            |
 
 ## Decisions taken
 
@@ -232,6 +233,34 @@ Ground rules kept overnight:
 - **Consecutive tool messages become one Anthropic user turn** together with
   a user message that follows, tool results first. Empty messages are left
   out instead of sent as empty text blocks.
+
+### Task 100: Responses to Claude, and unsigned thinking
+
+- **Both defects were real.** A probe test showed: a Responses request for
+  `claude-haiku-4-5` was posted to `api.anthropic.com/v1/messages` as
+  `{"model", "messages":[{"role":"user","content":"hi"}], "stream":false}`
+  (no `max_tokens`), and the answer "ok" came back as a response with an
+  empty `output`. An unsigned thinking block was forwarded to Anthropic
+  unchanged with no declaration.
+- **Responses to Claude: refuse, do not build the codec now.** The task
+  allowed either. A codec today would chain three translators
+  (Responses to chat, chat to Messages, and back through two stream
+  translators). The owner's decision of 2026-12-22 is to build one canonical
+  model with the Gateway split (Tasks 108 and 110); the chained codec would
+  be thrown away then, and a Responses client asking for a Claude model is
+  rare here (Codex uses its ChatGPT login). The refusal names
+  `/v1/messages` and `/v1/chat/completions`. In cascade mode the next model
+  that can serve the surface is used and the model change is declared.
+- **An existing eligibility test used a Claude model on `/v1/responses`** as
+  its vehicle. It now uses `gpt-4o`, the surface's native provider; what it
+  checks (an upstream 429 is relayed after an excluded fallback) is the same.
+- **Unsigned thinking is removed on every hop, under either
+  `onBoundState` policy.** It is not state any provider issued, so refusing
+  the hop would strand every session that ever touched a chat upstream with
+  reasoning. On a native hop the body is no longer byte-identical for such a
+  request, which the response declares (`messages(continuation)`).
+  **Not verified live:** that Anthropic rejects an unsigned thinking block is
+  from its documentation, not from a call tonight.
 
 ## Waiting for the owner
 

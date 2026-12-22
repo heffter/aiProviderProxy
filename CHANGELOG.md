@@ -6,6 +6,14 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Two translation failures confirmed by test and fixed (Task 100).
+  **Behaviour change:** `/v1/responses` no longer routes to a Claude model.
+  The request used to go to Anthropic in Chat Completions form and return an
+  empty answer; it is now refused with a 400 that names the surfaces that do
+  serve Claude, or served by the next model of a cascade. Thinking blocks
+  without a signature (what a Messages client receives when a chat upstream
+  reports reasoning) are removed before every hop and declared as
+  `unsigned_thinking(dropped)`; before, they were replayed to Anthropic.
 - Chat and Responses surface fixes (Task 99). Chat to Anthropic:
   `max_completion_tokens` is honoured (it was ignored, so answers were cut at
   4096 tokens); the default cap is the new `protocols.chatDefaultMaxTokens`;
