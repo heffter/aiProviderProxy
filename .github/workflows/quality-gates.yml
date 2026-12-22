@@ -1,29 +1,48 @@
-# Quality gates (epic AIPP-2, subtask 2.2).
+# Quality gates.
 #
-# Runs the AIPP-2+ quality gates on every PR and push to main: Prettier format
-# check, ESLint (zero warnings), strict TypeScript typecheck of new code, Vitest
-# with 80% line / 70% branch coverage over new source, and a trivy scan. These
-# gates cover new code only; legacy RelayPlane sources are excluded until
-# migrated. Configure this job as a required status check on main.
-name: Quality gates (AIPP-2)
+# Runs on every PR and push to main: Prettier format check, ESLint (zero
+# warnings), strict TypeScript typecheck, the production build, Vitest with
+# coverage thresholds (80% line / 70% branch), npm audit and a trivy scan.
+# Configure the jobs as required status checks on main.
+#
+# Every action is pinned to a commit SHA (Task 96). A tag can be moved to
+# other code: on 2026-03-19 the tags of aquasecurity/trivy-action were
+# force-pushed to a credential stealer; a pinned commit was not affected.
+name: Quality gates
 
 on:
   pull_request:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   gates:
-    name: Format, lint, typecheck, coverage, scan
-    runs-on: ubuntu-latest
+    name: Gates (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The lowest Node the package supports (package.json engines).
+          - os: ubuntu-latest
+            node: '20.18.1'
+          # What the owner runs: the Windows permission, service and proxy
+          # paths are exercised only here.
+          - os: windows-latest
+            node: '22'
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '20'
+          node-version: ${{ matrix.node }}
 
       # Install scripts stay off for every package (supply-chain hardening).
       - name: Install dependencies
@@ -41,14 +60,30 @@ jobs:
       - name: ESLint
         run: npm run lint
 
-      - name: TypeScript typecheck (new code)
+      - name: TypeScript typecheck (strict)
         run: npm run typecheck
+
+      # The shipped artifact: dist/ must compile from a clean checkout.
+      - name: Production build
+        run: npm run build
 
       - name: Vitest with coverage (80 line / 70 branch)
         run: npm run test:gates
 
-      - name: Trivy filesystem scan (secrets, HIGH/CRITICAL vulns)
-        uses: aquasecurity/trivy-action@master
+      - name: npm audit (runtime dependencies, HIGH and above)
+        run: npm audit --omit=dev --audit-level=high
+
+  scan:
+    name: Trivy filesystem scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Trivy filesystem scan (secrets, misconfiguration, HIGH/CRITICAL vulns)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scanners: vuln,secret,misconfig

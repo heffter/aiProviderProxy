@@ -20,9 +20,6 @@
     "test": "tsc && vitest run",
     "test:watch": "vitest",
     "harness:v1.7": "bash ./scripts/v1.7-harness.sh",
-    "prepublishOnly": "npm run build",
-    "test:integration": "vitest run __tests__/integration/",
-    "test:e2e": "vitest run test/e2e/",
     "test:parity": "vitest run test/fixtures test/parity",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
@@ -33,19 +30,19 @@
     "gates": "npm run lint && npm run typecheck && npm run test:gates"
   },
   "keywords": [
-    "relayplane",
     "ai",
     "llm",
     "proxy",
+    "gateway",
     "routing",
     "anthropic",
     "openai",
     "gemini",
-    "openclaw",
-    "observability",
-    "agent-ops"
+    "claude-code",
+    "codex",
+    "observability"
   ],
-  "author": "RelayPlane",
+  "author": "Tamas Heffter",
   "license": "MIT",
   "dependencies": {
     "better-sqlite3": "^11.10.0",
@@ -65,7 +62,7 @@
     "vitest": "^4.1.12"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20.18.1"
   },
   "files": [
     "dist",

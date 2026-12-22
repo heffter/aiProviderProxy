@@ -67,9 +67,7 @@ export default defineConfig({
         statements: 80,
       },
     },
-    // See vitest.config.mts: `poolOptions` was removed in Vitest 4 and its
-    // contents are now top-level.
+    // Parallel forks; see vitest.config.mts for why nothing is serialized.
     pool: 'forks',
-    singleFork: true,
   },
 });

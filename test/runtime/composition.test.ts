@@ -69,6 +69,8 @@ function recordingTransport(): {
 function fullConfig(home: string): Config {
   const config = defaultConfig();
   config.server.port = 0; // ephemeral bind for listen tests
+  // The proxy too: its default port is the live service's (Task 96).
+  config.proxy.port = 0;
   config.budget.enabled = true;
   config.alerts.enabled = true;
   config.anomaly.enabled = true;

@@ -20,10 +20,11 @@ Ground rules kept overnight:
 
 ## Task log
 
-| Task | Result                                                                                                                                                                      | Commit    |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| 93   | Done. Host, Origin and Content-Type guard on the listener; dashboard escaping and CSP; 400 on a malformed run id.                                                           | `e2fff14` |
-| 94   | Done. Proxy cancels upstream on hang-up; server certificate renewal; IP exclusion on new authorities; Codex path strips the gateway token; optional private-tunnel refusal. | `79dcb75` |
+| Task | Result                                                                                                                                                                      | Commit               |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| 93   | Done. Host, Origin and Content-Type guard on the listener; dashboard escaping and CSP; 400 on a malformed run id.                                                           | `e2fff14`            |
+| 94   | Done. Proxy cancels upstream on hang-up; server certificate renewal; IP exclusion on new authorities; Codex path strips the gateway token; optional private-tunnel refusal. | `79dcb75`            |
+| 95   | Done. Invalid JSON config is fatal; state directory and files private on Windows; doctor check; atomic, link-safe writes of other tools' settings.                          | `4b38806`, `c4f2375` |
 
 ## Decisions taken
 
@@ -103,7 +104,48 @@ Ground rules kept overnight:
   this is skipped on this machine (creating links needs a privilege here); it
   runs on Linux and macOS.
 
+### Task 96: CI and hygiene
+
+- **Review claim corrected: Task Master has no dangling dependencies.**
+  `task-master validate-dependencies` reports all 97 valid. The warning I
+  quoted in the review came from a status-filtered list that hid the finished
+  tasks. Nothing to fix.
+- **Review claim corrected: `src/net` and `src/runtime` were already in the
+  strict typecheck.** Missing were `src/council`, `src/proxy` and their
+  tests; ESLint missed all four. Adding them found no problem.
+- **`singleFork` removed, tests stay parallel.** The option does not exist in
+  Vitest 4 (the supported one is `fileParallelism: false`). The suites have
+  in fact always run in parallel and pass. Serializing them would lengthen the
+  gate from about 100 seconds to several minutes for no gain, because every
+  listener binds port 0. One exception existed: the runtime composition tests
+  started the Claude Code proxy on its default port 4101, which collides with
+  the live service on this machine (seen as `EADDRINUSE` in the test log).
+  That helper now uses port 0.
+- **Action versions.** `actions/checkout` and `actions/setup-node` stay on
+  their v4 line, pinned to today's v4 commit. `trivy-action` is pinned to
+  release v0.36.0 (2026-04-22, after the March incident). Newer majors of the
+  first two exist (v7); upgrading is a separate, untested step.
+- **CI matrix: Ubuntu on Node 20.18.1 (the declared minimum) and Windows on
+  Node 22.** Two jobs, not a full matrix, to keep CI minutes low.
+  **Not verified:** the Windows job has never run. Nothing was pushed, so the
+  first push will show whether it passes.
+- **`package.json` author** set to the repository owner's name as git has it
+  (it said "RelayPlane"). No e-mail address added.
+- **`.taskmaster/` is not added to `.gitignore`.** It is untracked today, but
+  whether to commit task state is the owner's call. `.claude/` is ignored
+  now: `settings.local.json` in it holds the proxy token.
+- **`npm audit` moderate finding fixed, not waived.** One lockfile line; the
+  installed `semver` moved to a patched release.
+
 ## Waiting for the owner
+
+- **Files to retire from the repository (Task 96).** Leftovers of the upstream
+  fork, still tracked. I removed nothing. Say which may go:
+  `relayplane-proxy-1.5.46.tgz`, `relayplane-proxy-1.7.0.tgz`,
+  `relayplane-proxy-1.9.19.tgz`, `README.md.bak`, `AUTO-ROUTING-NOTES.md`,
+  `assets/relayplane-proxy.service`, `scripts/extract-knowledge.js`,
+  `scripts/v1.7-harness.sh` (with its `harness:v1.7` npm script), and the
+  untracked `aiProviderProxy_multi_protocol_gateway_prd.md.v1.bak`.
 
 - **Rotate the proxy authority** to pick up the IP exclusion (Task 94):
   `aipp proxy init --rotate`, then `aipp connect claude` for each scope, then

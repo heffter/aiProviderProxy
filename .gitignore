@@ -29,3 +29,11 @@ dev-debug.log
 # Task files
 # tasks.json
 # tasks/ 
+
+# Claude Code state: worktrees, and settings.local.json holds the proxy token
+.claude/
+.remember/
+# MCP config references API keys; never commit it
+.mcp.json
+# Editor and hand-made backups
+*.bak

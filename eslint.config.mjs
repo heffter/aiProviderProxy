@@ -1,8 +1,8 @@
 // ESLint flat config (epic AIPP-2, subtask 2.2).
 //
-// Zero-warning policy for NEW (AIPP-2+) code and tests. Legacy RelayPlane
-// sources under src/ are intentionally excluded until they are migrated or
-// deleted in later epics; linting them wholesale would drown the signal.
+// Zero-warning policy for all source and test code. Every directory under
+// src/ is listed below; a new one must be added here and to
+// tsconfig.gates.json (Task 96).
 
 import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
@@ -10,13 +10,10 @@ import prettier from 'eslint-config-prettier';
 
 export default tseslint.config(
   {
-    // Legacy RelayPlane sources and their tests are not linted yet.
     ignores: [
       'dist/**',
       'node_modules/**',
       'coverage/**',
-      'test/e2e/**',
-      '__tests__/**',
       // Claude Code agent worktrees are separate checkouts with their own builds.
       '.claude/**',
     ],
@@ -34,7 +31,12 @@ export default tseslint.config(
       'src/config/**/*.ts',
       'src/cli/**/*.ts',
       'src/tools/**/*.ts',
+      'src/net/**/*.ts',
+      'src/runtime/**/*.ts',
+      'src/council/**/*.ts',
+      'src/proxy/**/*.ts',
       'src/identity.ts',
+      'src/index.ts',
       'src/fixtures/**/*.ts',
       'test/**/*.ts',
     ],

@@ -6,6 +6,16 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- CI and repository hygiene (Task 96). Every GitHub action is pinned to a
+  commit SHA (`trivy-action` was on the mutable `master` ref). CI now also
+  runs the production build, `npm audit` and a Windows job, and tests the
+  lowest supported Node. ESLint and the strict typecheck cover `src/net`,
+  `src/runtime`, `src/council` and `src/proxy`, which were skipped.
+  `engines.node` is `>=20.18.1` (what undici 7 needs; it said `>=18`).
+  Leftovers of the upstream fork are gone from `package.json`, the Vitest
+  and TypeScript configs. The transitive `semver` advisory
+  (GHSA-rfgr-cjwv-66j6, moderate) is fixed in the lockfile. The README
+  installs from a checkout; the package was never on npm.
 - Config and state-file safety (Task 95). **Behaviour change:** a
   `config.json` that is not valid JSON now stops every command with the line
   and column, instead of running on defaults; before, a later
