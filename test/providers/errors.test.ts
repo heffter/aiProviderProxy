@@ -9,6 +9,7 @@ import {
   classifyConnectionError,
   classifyGenericError,
   classifyHttpStatus,
+  timedOutAfterSend,
   classifyOpenAIError,
   isRetryable,
   RETRYABLE_CATEGORIES,
@@ -134,5 +135,57 @@ describe('isRetryable keys on category only (no message matching)', () => {
     expect(isRetryable(a, 'pre_stream', safety)).toBe(
       isRetryable(b, 'pre_stream', safety),
     );
+  });
+});
+
+describe('transport timeouts (Task 104)', () => {
+  /** A timeout as fetch reports it: a TypeError wrapping undici's error. */
+  const wrapped = (code: string): Error =>
+    new TypeError('fetch failed', {
+      cause: Object.assign(new Error('timeout'), { code }),
+    });
+
+  it('classifies each undici timeout as provider_timeout', () => {
+    for (const code of [
+      'UND_ERR_CONNECT_TIMEOUT',
+      'UND_ERR_HEADERS_TIMEOUT',
+      'UND_ERR_BODY_TIMEOUT',
+    ]) {
+      expect(classifyConnectionError(wrapped(code)), code).toBe(
+        'provider_timeout',
+      );
+    }
+  });
+
+  it('finds a body timeout wrapped twice, as a stalled stream reports it', () => {
+    const twice = new TypeError('terminated', {
+      cause: wrapped('UND_ERR_BODY_TIMEOUT'),
+    });
+    expect(classifyConnectionError(twice)).toBe('provider_timeout');
+  });
+
+  it('does not call a refused connection a timeout', () => {
+    expect(
+      classifyConnectionError(
+        Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }),
+      ),
+    ).not.toBe('provider_timeout');
+  });
+
+  it('forbids a retry only when the request may have been sent', () => {
+    const t = 'provider_timeout';
+    expect(timedOutAfterSend(t, wrapped('UND_ERR_HEADERS_TIMEOUT'))).toBe(true);
+    expect(timedOutAfterSend(t, wrapped('UND_ERR_BODY_TIMEOUT'))).toBe(true);
+    // A connect timeout proves nothing was sent: retrying is safe.
+    expect(timedOutAfterSend(t, wrapped('UND_ERR_CONNECT_TIMEOUT'))).toBe(
+      false,
+    );
+    // Other failures keep their own retry rules.
+    expect(
+      timedOutAfterSend(
+        'provider_connection_error',
+        wrapped('UND_ERR_HEADERS_TIMEOUT'),
+      ),
+    ).toBe(false);
   });
 });

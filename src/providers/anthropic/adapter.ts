@@ -21,6 +21,7 @@ import type {
   TransportRequest,
   TransportResponse,
 } from '../types.js';
+import { DEFAULT_TIMEOUTS } from '../types.js';
 import { buildAnthropicHeaders, type AnthropicAuthContext } from './auth.js';
 import type { TokenPool } from './token-pool.js';
 import type { SubInferenceUsage } from '../../lifecycle/usage-event.js';
@@ -205,7 +206,7 @@ export function createAnthropicAdapter(
       promptCaching: true,
       reasoning: true,
     },
-    timeouts: { connectMs: 5000, requestMs: 120000, streamIdleMs: 60000 },
+    timeouts: { ...DEFAULT_TIMEOUTS, streamIdleMs: 120_000 },
     retrySafety: { preStream: true, postStream: false },
 
     resolveBaseUrl: (config?: ProviderAdapterConfig) =>

@@ -23,6 +23,7 @@ import type {
   TransportRequest,
   TransportResponse,
 } from './types.js';
+import { DEFAULT_TIMEOUTS } from './types.js';
 
 /** Per-provider parameters for an OpenAI-compatible adapter. */
 export interface OpenAICompatibleParams {
@@ -229,7 +230,7 @@ export function createOpenAICompatibleAdapter(
       ? ['env', 'header_passthrough']
       : ['env'],
     capabilities,
-    timeouts: { connectMs: 5000, requestMs: 120000, streamIdleMs: 60000 },
+    timeouts: { ...DEFAULT_TIMEOUTS },
     retrySafety: { preStream: true, postStream: false },
 
     resolveBaseUrl: (config?: ProviderAdapterConfig) =>

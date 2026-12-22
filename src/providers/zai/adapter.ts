@@ -23,6 +23,7 @@ import type {
   TransportRequest,
   TransportResponse,
 } from '../types.js';
+import { DEFAULT_TIMEOUTS } from '../types.js';
 import {
   extractGlmResponseExtras,
   extractGlmUsageExtras,
@@ -91,7 +92,7 @@ export function createZaiAdapter(deps: ZaiAdapterDeps = {}): ProviderAdapter {
       promptCaching: true,
       reasoning: true,
     },
-    timeouts: { connectMs: 5000, requestMs: 120000, streamIdleMs: 60000 },
+    timeouts: { ...DEFAULT_TIMEOUTS },
     retrySafety: { preStream: true, postStream: false },
 
     resolveBaseUrl: (config?: ProviderAdapterConfig) =>

@@ -37,9 +37,11 @@ import {
   type IdGen,
   type TerminalState,
 } from '../lifecycle/index.js';
-import { requestNeverSent } from '../providers/errors.js';
+import { requestNeverSent, timedOutAfterSend } from '../providers/errors.js';
+import { relayWithFailure, UpstreamStreamError } from './stream-failure.js';
 import { ProviderRegistryError } from '../providers/registry.js';
 import type {
+  AdapterTimeouts,
   CanonicalProviderRequest,
   ErrorCategory,
   ProviderAdapter,
@@ -201,6 +203,7 @@ import {
   observeVerbatimStream,
   withoutChatUsageFrames,
   type StreamCompletion,
+  type StreamEnd,
 } from './stream-pipeline.js';
 import type { UsageProvenance } from '../lifecycle/usage-event.js';
 import type { PriceSource } from '../ops/pricing/store.js';
@@ -2532,6 +2535,51 @@ export class Gateway {
   }
 
   /**
+   * Record how a hop that answered 2xx ended (Task 104). The returned
+   * function is called once: at once for a buffered answer, and when the
+   * stream ends for a streamed one.
+   *
+   * Before, a streamed hop was recorded as a success when its headers
+   * arrived: the attempt's latency was the time to the headers, the session
+   * was marked as served by it, and the provider's cooldown counter was
+   * reset, even when the stream then died. Now a stream that fails counts
+   * against the provider like any other failed call, and one the client
+   * abandoned counts neither way.
+   *
+   * @param served Marks the session as served by this hop (success only).
+   */
+  private settleHop(
+    ctx: RequestContext,
+    attempt: RequestContext['attempts'][number],
+    provider: string,
+    httpStatus: number,
+    served: () => void,
+  ): (end: StreamEnd) => void {
+    let settled = false;
+    return (end) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (end === 'complete') {
+        attempt.complete('success', httpStatus);
+        ctx.complete('success');
+        served();
+        this.cooldown.recordSuccess(provider);
+        return;
+      }
+      const state = categoryToTerminalState(
+        end === 'cancelled' ? 'client_cancelled' : 'provider_stream_error',
+      );
+      attempt.complete(state, httpStatus);
+      ctx.complete(state);
+      if (end === 'error') {
+        this.cooldown.recordFailure(provider);
+      }
+    };
+  }
+
+  /**
    * Build the completion callback that emits a streaming response's usage event
    * (Task 17, subtask 17.6).
    *
@@ -2546,12 +2594,15 @@ export class Gateway {
    * @param capture Records the response content, when content logging is on.
    * @param clientSignal The client's abort signal. When it fired, a failed
    *   upstream read is the cancelled fetch, not a provider fault (Task 54.3).
+   * @param settle Records how the hop ended (see {@link settleHop}), called
+   *   once, before the event is emitted.
    * @returns A completion callback safe to pass to a stream pipeline.
    */
   private emitOnStreamEnd(
     emit: (usage: ProviderUsage | undefined, failure?: StreamFailure) => void,
     capture?: (response: unknown) => void,
     clientSignal?: AbortSignal,
+    settle?: (end: StreamEnd) => void,
   ): (result: StreamCompletion) => void {
     let emitted = false;
     return ({ usage, response, end: reportedEnd, relayedChars }) => {
@@ -2565,6 +2616,9 @@ export class Gateway {
         return; // a pipeline completes once; guard against a double drain
       }
       emitted = true;
+      // Before the event is built: it reads the attempt's terminal state,
+      // latency and first-token time (Task 104).
+      settle?.(end ?? 'complete');
       // Content first: the sink drains the buffer as part of the usage event,
       // so recording afterwards would always miss (see captureContent).
       if (response !== undefined) {
@@ -2674,12 +2728,52 @@ export class Gateway {
     return this.deps.accountsFor?.(provider) ?? [];
   }
 
-  /** Sleep for a backoff interval (injectable for deterministic tests). */
-  private sleep(ms: number): Promise<void> {
-    if (this.deps.sleep) {
-      return this.deps.sleep(ms);
+  /**
+   * The upstream timeouts of a hop (Task 104): the adapter's defaults with
+   * `providers.<id>.timeouts` from the config on top.
+   */
+  private timeoutsFor(
+    provider: string,
+    adapter: ProviderAdapter,
+  ): AdapterTimeouts {
+    const configured = (
+      this.deps.config.providers as Record<
+        string,
+        { timeouts?: Partial<AdapterTimeouts> } | undefined
+      >
+    )[provider]?.timeouts;
+    if (!configured) {
+      return adapter.timeouts;
     }
-    return new Promise((resolve) => setTimeout(resolve, ms));
+    const set = Object.fromEntries(
+      Object.entries(configured).filter(([, v]) => v !== undefined),
+    );
+    return { ...adapter.timeouts, ...set };
+  }
+
+  /**
+   * Sleep for a backoff interval (injectable for deterministic tests). Ends
+   * at once when `signal` aborts (Task 104): before, a client that left
+   * during the backoff kept its request alive until the sleep was over.
+   */
+  private sleep(ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = (): void => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', done);
+        resolve();
+      };
+      signal?.addEventListener('abort', done, { once: true });
+      if (this.deps.sleep) {
+        void this.deps.sleep(ms).then(done, done);
+      } else {
+        timer = setTimeout(done, ms);
+      }
+    });
   }
 
   /** The active pre-stream retry policy (from config, with defaults). */
@@ -2708,6 +2802,7 @@ export class Gateway {
     hop: RoutingHop,
     accountCursor: Map<string, number>,
     admissible?: (hop: RoutingHop) => boolean,
+    signal?: AbortSignal,
   ): Promise<boolean> {
     const retryCount = hop.retryCount ?? 0;
     const policy = this.retryPolicy();
@@ -2727,7 +2822,13 @@ export class Gateway {
       if (!admissible || admissible(retry)) {
         await this.sleep(
           backoffDelayMs(retryCount, policy, this.deps.random ?? Math.random),
+          signal,
         );
+        if (signal?.aborted) {
+          // Task 104: the client left during the backoff. Nobody is waiting
+          // for a retry, so the failure stands.
+          return false;
+        }
         queue.unshift(retry);
         return true;
       }
@@ -3453,7 +3554,11 @@ export class Gateway {
           { ...serialized, body: outbound.body },
           // Both paths stream: a verbatim Anthropic upstream passes through,
           // a chat upstream is translated chunk by chunk (subtasks 17.3/17.5).
-          { signal: request.signal, stream: parsed.request.stream },
+          {
+            signal: request.signal,
+            stream: parsed.request.stream,
+            timeouts: this.timeoutsFor(hop.provider, adapter),
+          },
         );
       } catch (cause) {
         // A hop that never reached the provider is a known zero, so its
@@ -3475,6 +3580,9 @@ export class Gateway {
         );
         if (
           !pinned &&
+          // Task 104: the provider may still be generating, and billing,
+          // this answer; a second call would be paid on top of it.
+          !timedOutAfterSend(category, cause) &&
           (await this.advanceAfterFailure(
             category,
             undefined,
@@ -3483,6 +3591,7 @@ export class Gateway {
             hop,
             accountCursor,
             admissible,
+            request.signal,
           ))
         ) {
           this.emitAttempt(ctx, attempt, {
@@ -3545,6 +3654,7 @@ export class Gateway {
             hop,
             accountCursor,
             admissible,
+            request.signal,
           ))
         ) {
           this.emitAttempt(ctx, attempt, {
@@ -3569,10 +3679,16 @@ export class Gateway {
       }
 
       // Success: this hop wins the request.
-      attempt.complete('success', transportResponse.status);
-      this.recordServed(session, hop, hopAuth.credentialClass);
-      ctx.complete('success');
-      this.cooldown.recordSuccess(hop.provider);
+      const settle = this.settleHop(
+        ctx,
+        attempt,
+        hop.provider,
+        transportResponse.status,
+        () => this.recordServed(session, hop, hopAuth.credentialClass),
+      );
+      if (!transportResponse.stream) {
+        settle('complete');
+      }
       // A streamed response has no body here; its content is reconstructed from
       // the deltas and recorded when the stream ends (Task 21).
       const captureResponse = (response: unknown): void => {
@@ -3624,24 +3740,29 @@ export class Gateway {
           emitSuccess,
           captureResponse,
           request.signal,
+          settle,
         );
         return {
           status: 200,
           headers: outHeaders,
           body: '',
-          stream: verbatim
-            ? observeVerbatimStream(transportResponse.stream, {
-                adapter,
-                protocol: 'anthropic',
-                onComplete,
-              })
-            : chatToAnthropicStream(
-                viaResponses
-                  ? responsesSseToChatSse(transportResponse.stream)
-                  : transportResponse.stream,
-                { adapter, model: hop.model, onComplete },
-                { genId: this.deps.genId },
-              ),
+          stream: relayWithFailure(
+            'messages',
+            verbatim
+              ? observeVerbatimStream(transportResponse.stream, {
+                  adapter,
+                  protocol: 'anthropic',
+                  onComplete,
+                })
+              : chatToAnthropicStream(
+                  viaResponses
+                    ? responsesSseToChatSse(transportResponse.stream)
+                    : transportResponse.stream,
+                  { adapter, model: hop.model, onComplete },
+                  { genId: this.deps.genId },
+                ),
+            () => attempt.markFirstToken(),
+          ),
         };
       }
 
@@ -3823,7 +3944,10 @@ export class Gateway {
           url: `${serialized.url}/count_tokens`,
           body: outbound.body,
         },
-        { signal: request.signal },
+        {
+          signal: request.signal,
+          timeouts: this.timeoutsFor(resolved.provider, adapter),
+        },
       );
     } catch (cause) {
       const category: ErrorCategory = request.signal?.aborted
@@ -4365,7 +4489,11 @@ export class Gateway {
           { ...serialized, body: outbound.body },
           // Both upstream protocols stream: a native one passes through, a chat
           // one is translated chunk by chunk (subtask 17.4).
-          { signal: request.signal, stream: parsed.request.stream },
+          {
+            signal: request.signal,
+            stream: parsed.request.stream,
+            timeouts: this.timeoutsFor(resolved.provider, adapter),
+          },
         );
       } catch (cause) {
         // A hop that never reached the provider is a known zero, so its
@@ -4382,7 +4510,10 @@ export class Gateway {
           responsesError(mapped.type, 'Upstream request failed'),
         );
         if (
-          await this.advanceAfterFailure(
+          // Task 104: no second call after a timeout once the request was
+          // sent; the first one may still be billed.
+          !timedOutAfterSend(category, cause) &&
+          (await this.advanceAfterFailure(
             category,
             undefined,
             adapter,
@@ -4390,7 +4521,8 @@ export class Gateway {
             resolved,
             accountCursor,
             admissible,
-          )
+            request.signal,
+          ))
         ) {
           this.emitAttempt(ctx, attempt, {
             success: false,
@@ -4445,6 +4577,7 @@ export class Gateway {
             resolved,
             accountCursor,
             admissible,
+            request.signal,
           )
         ) {
           this.emitAttempt(ctx, attempt, {
@@ -4468,10 +4601,16 @@ export class Gateway {
         return failure;
       }
 
-      attempt.complete('success', transportResponse.status);
-      ctx.complete('success');
-      this.cooldown.recordSuccess(resolved.provider);
-      this.recordServed(session, resolved, hopAuth.credentialClass);
+      const settle = this.settleHop(
+        ctx,
+        attempt,
+        resolved.provider,
+        transportResponse.status,
+        () => this.recordServed(session, resolved, hopAuth.credentialClass),
+      );
+      if (!transportResponse.stream) {
+        settle('complete');
+      }
       // A streamed response has no body here; its content is reconstructed from
       // the deltas and recorded when the stream ends (Task 21).
       const captureResponse = (response: unknown): void => {
@@ -4521,15 +4660,20 @@ export class Gateway {
             status: 200,
             headers: outHeaders,
             body: '',
-            stream: observeVerbatimStream(transportResponse.stream, {
-              adapter,
-              protocol: 'openai_responses',
-              onComplete: this.emitOnStreamEnd(
-                emitSuccess,
-                captureResponse,
-                request.signal,
-              ),
-            }),
+            stream: relayWithFailure(
+              'responses',
+              observeVerbatimStream(transportResponse.stream, {
+                adapter,
+                protocol: 'openai_responses',
+                onComplete: this.emitOnStreamEnd(
+                  emitSuccess,
+                  captureResponse,
+                  request.signal,
+                  settle,
+                ),
+              }),
+              () => attempt.markFirstToken(),
+            ),
           };
         }
         emitSuccess(parsedResponse.usage);
@@ -4554,18 +4698,23 @@ export class Gateway {
           status: 200,
           headers: outHeaders,
           body: '',
-          stream: chatToResponsesStream(
-            transportResponse.stream,
-            {
-              adapter,
-              model: resolved.model,
-              onComplete: this.emitOnStreamEnd(
-                emitSuccess,
-                captureResponse,
-                request.signal,
-              ),
-            },
-            { genId: this.deps.genId, now: this.deps.now, echo },
+          stream: relayWithFailure(
+            'responses',
+            chatToResponsesStream(
+              transportResponse.stream,
+              {
+                adapter,
+                model: resolved.model,
+                onComplete: this.emitOnStreamEnd(
+                  emitSuccess,
+                  captureResponse,
+                  request.signal,
+                  settle,
+                ),
+              },
+              { genId: this.deps.genId, now: this.deps.now, echo },
+            ),
+            () => attempt.markFirstToken(),
           ),
         };
       }
@@ -5027,6 +5176,7 @@ export class Gateway {
           // chunk. Everything else is reconstructed from a completed body.
           {
             signal: request.signal,
+            timeouts: this.timeoutsFor(resolved.provider, adapter),
             stream:
               (chatMode === 'verbatim' && parsed.request.stream) ||
               streamAnthropic,
@@ -5047,14 +5197,19 @@ export class Gateway {
           chatError(mapped.type, 'Upstream request failed'),
         );
         if (
-          await this.advanceAfterFailure(
+          // Task 104: no second call after a timeout once the request was
+          // sent; the first one may still be billed.
+          !timedOutAfterSend(category, cause) &&
+          (await this.advanceAfterFailure(
             category,
             undefined,
             adapter,
             queue,
             resolved,
             accountCursor,
-          )
+            undefined,
+            request.signal,
+          ))
         ) {
           this.emitAttempt(ctx, attempt, {
             success: false,
@@ -5109,6 +5264,8 @@ export class Gateway {
             queue,
             resolved,
             accountCursor,
+            undefined,
+            request.signal,
           )
         ) {
           this.emitAttempt(ctx, attempt, {
@@ -5132,10 +5289,16 @@ export class Gateway {
         return failure;
       }
 
-      attempt.complete('success', transportResponse.status);
-      ctx.complete('success');
-      this.cooldown.recordSuccess(resolved.provider);
-      this.recordServed(session, resolved, hopAuth.credentialClass);
+      const settle = this.settleHop(
+        ctx,
+        attempt,
+        resolved.provider,
+        transportResponse.status,
+        () => this.recordServed(session, resolved, hopAuth.credentialClass),
+      );
+      if (!transportResponse.stream) {
+        settle('complete');
+      }
       // A streamed response has no body here; its content is reconstructed from
       // the deltas and recorded when the stream ends (Task 21).
       const captureResponse = (response: unknown): void => {
@@ -5190,16 +5353,21 @@ export class Gateway {
             status: 200,
             headers: outHeaders,
             body: '',
-            stream: observeVerbatimStream(transportResponse.stream, {
-              adapter,
-              protocol: 'openai_chat',
-              dropUsageChunk: usageInjected,
-              onComplete: this.emitOnStreamEnd(
-                emitSuccess,
-                captureResponse,
-                request.signal,
-              ),
-            }),
+            stream: relayWithFailure(
+              'chat',
+              observeVerbatimStream(transportResponse.stream, {
+                adapter,
+                protocol: 'openai_chat',
+                dropUsageChunk: usageInjected,
+                onComplete: this.emitOnStreamEnd(
+                  emitSuccess,
+                  captureResponse,
+                  request.signal,
+                  settle,
+                ),
+              }),
+              () => attempt.markFirstToken(),
+            ),
           };
         }
         emitSuccess(parsedResponse.usage);
@@ -5225,18 +5393,23 @@ export class Gateway {
           status: 200,
           headers: outHeaders,
           body: '',
-          stream: anthropicToChatStream(
-            transportResponse.stream,
-            {
-              adapter,
-              model: resolved.model,
-              onComplete: this.emitOnStreamEnd(
-                emitSuccess,
-                captureResponse,
-                request.signal,
-              ),
-            },
-            { genId: this.deps.genId, now: this.deps.now },
+          stream: relayWithFailure(
+            'chat',
+            anthropicToChatStream(
+              transportResponse.stream,
+              {
+                adapter,
+                model: resolved.model,
+                onComplete: this.emitOnStreamEnd(
+                  emitSuccess,
+                  captureResponse,
+                  request.signal,
+                  settle,
+                ),
+              },
+              { genId: this.deps.genId, now: this.deps.now },
+            ),
+            () => attempt.markFirstToken(),
           ),
         };
       }
@@ -5678,6 +5851,17 @@ export async function writeResponse(
     }
     return;
   }
+  // Chunks handed to the socket but not yet written out by it. Only the
+  // failure path below needs the count: it must not cut the connection
+  // while the error frame is still queued.
+  let unflushed = 0;
+  let onFlushed: (() => void) | undefined;
+  const wrote = (): void => {
+    unflushed -= 1;
+    if (unflushed === 0) {
+      onFlushed?.();
+    }
+  };
   try {
     res.writeHead(response.status, response.headers);
     if (!response.stream) {
@@ -5691,15 +5875,30 @@ export async function writeResponse(
         // which releases the upstream reader.
         return;
       }
-      if (!res.write(chunk)) {
+      unflushed += 1;
+      if (!res.write(chunk, wrote)) {
         await drained(res);
       }
     }
-  } catch {
-    // The socket failed, or the upstream stream broke after we had already
-    // committed to a status. Nothing can be renegotiated here -- post-stream
-    // retry is forbidden -- so close the response and let the client's SSE
-    // parser observe a truncated stream.
+  } catch (cause) {
+    // The upstream stream broke after the status was committed. Nothing can
+    // be renegotiated -- post-stream retry is forbidden -- and the surface's
+    // error frame has already been written. Ending the body here would send
+    // the final chunk marker, which tells the client the response arrived
+    // whole; destroying the socket shows it was cut short (Task 104).
+    if (cause instanceof UpstreamStreamError) {
+      if (unflushed > 0) {
+        // Let the error frame reach the client first. `close` covers a
+        // client that is already gone.
+        await new Promise<void>((resolve) => {
+          onFlushed = resolve;
+          res.once('close', resolve);
+        });
+      }
+      res.destroy();
+      return;
+    }
+    // Anything else is the client's socket failing: close what is left.
   }
   if (!res.writableEnded) {
     res.end();

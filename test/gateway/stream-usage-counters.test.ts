@@ -117,6 +117,7 @@ describe('stream usage counters', () => {
         'message_delta',
         { type: 'message_delta', delta: {}, usage: { output_tokens: 7 } },
       ],
+      ['message_stop', { type: 'message_stop' }],
     ]);
     const { usage } = await observe('anthropic', 'anthropic', body);
     expect(usage.cacheWriteShortTokens).toBe(30);

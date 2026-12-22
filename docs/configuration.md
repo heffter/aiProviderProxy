@@ -107,24 +107,36 @@ with a startup warning. Unknown keys inside an entry are kept.
 
 Fields common to every `providers.<id>` entry:
 
-| Field                                   | Default                      | Meaning                                                                                                                                                                                                 |
-| --------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `providers.<id>.enabled`                | `true`                       | `false` turns the provider off. Requests for its models are answered with an error that names the setting, and it is never used as a fallback.                                                          |
-| `providers.<id>.baseUrl`                | unset                        | Send this provider's traffic to another endpoint. Must be `https` unless `allowPrivateNetwork` is set; every connection is still checked by the egress guard.                                           |
-| `providers.<id>.credential`             | unset                        | Where the API key comes from (a credential reference). Without it the provider's own variable (`OPENAI_API_KEY`, ...) is used.                                                                          |
-| `providers.<id>.allowPrivateNetwork`    | `false`                      | Opt in to a private, loopback or plain-http base URL for this provider. Otherwise SSRF validation rejects private destinations.                                                                         |
-| `providers.<id>.credentialMode`         | unset (`client-passthrough`) | `client-passthrough` forwards a client's own credential, but only on a native, primary route to the provider it belongs to. `configured` always uses the configured key and ignores client credentials. |
-| `providers.<id>.limits.budgetUsd`       | unset                        | USD per `period`; reaching it skips the provider until the period ends.                                                                                                                                 |
-| `providers.<id>.limits.period`          | `"1mo"`                      | One of `1d`, `7d`, `30d`, `1mo`. `1d` and `1mo` are UTC calendar periods; `7d` and `30d` roll by UTC day.                                                                                               |
-| `providers.<id>.limits.rpm`             | unset                        | Requests per minute.                                                                                                                                                                                    |
-| `providers.<id>.limits.tpm`             | unset                        | Tokens per minute, input (cached included) plus output.                                                                                                                                                 |
-| `providers.<id>.limits.models`          | unset (all)                  | Allowed models; a trailing `*` matches a prefix.                                                                                                                                                        |
-| `providers.<id>.limits.alertThresholds` | `[50, 80, 95]`               | Percent-of-budget thresholds that alert once per period.                                                                                                                                                |
-| `providers.<id>.prepaid.amountUsd`      | unset                        | Money put on this provider's prepaid account, in USD.                                                                                                                                                   |
-| `providers.<id>.prepaid.asOf`           | unset                        | The date (or datetime with offset) `amountUsd` was true. `aipp balance` subtracts aipp's recorded spend since then to estimate what is left, for providers without a balance API.                       |
+| Field                                   | Default                          | Meaning                                                                                                                                                                                                 |
+| --------------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `providers.<id>.enabled`                | `true`                           | `false` turns the provider off. Requests for its models are answered with an error that names the setting, and it is never used as a fallback.                                                          |
+| `providers.<id>.baseUrl`                | unset                            | Send this provider's traffic to another endpoint. Must be `https` unless `allowPrivateNetwork` is set; every connection is still checked by the egress guard.                                           |
+| `providers.<id>.credential`             | unset                            | Where the API key comes from (a credential reference). Without it the provider's own variable (`OPENAI_API_KEY`, ...) is used.                                                                          |
+| `providers.<id>.allowPrivateNetwork`    | `false`                          | Opt in to a private, loopback or plain-http base URL for this provider. Otherwise SSRF validation rejects private destinations.                                                                         |
+| `providers.<id>.credentialMode`         | unset (`client-passthrough`)     | `client-passthrough` forwards a client's own credential, but only on a native, primary route to the provider it belongs to. `configured` always uses the configured key and ignores client credentials. |
+| `providers.<id>.limits.budgetUsd`       | unset                            | USD per `period`; reaching it skips the provider until the period ends.                                                                                                                                 |
+| `providers.<id>.limits.period`          | `"1mo"`                          | One of `1d`, `7d`, `30d`, `1mo`. `1d` and `1mo` are UTC calendar periods; `7d` and `30d` roll by UTC day.                                                                                               |
+| `providers.<id>.limits.rpm`             | unset                            | Requests per minute.                                                                                                                                                                                    |
+| `providers.<id>.limits.tpm`             | unset                            | Tokens per minute, input (cached included) plus output.                                                                                                                                                 |
+| `providers.<id>.limits.models`          | unset (all)                      | Allowed models; a trailing `*` matches a prefix.                                                                                                                                                        |
+| `providers.<id>.limits.alertThresholds` | `[50, 80, 95]`                   | Percent-of-budget thresholds that alert once per period.                                                                                                                                                |
+| `providers.<id>.prepaid.amountUsd`      | unset                            | Money put on this provider's prepaid account, in USD.                                                                                                                                                   |
+| `providers.<id>.prepaid.asOf`           | unset                            | The date (or datetime with offset) `amountUsd` was true. `aipp balance` subtracts aipp's recorded spend since then to estimate what is left, for providers without a balance API.                       |
+| `providers.<id>.timeouts.connectMs`     | `10000`                          | Longest wait, in ms, for the connection to the provider to open. A request that times out here was never sent and is retried.                                                                           |
+| `providers.<id>.timeouts.firstByteMs`   | `300000` (`ollama`: `600000`)    | Streamed requests: longest wait for the response headers.                                                                                                                                               |
+| `providers.<id>.timeouts.requestMs`     | `600000`                         | Requests that are not streamed: longest wait for the complete answer.                                                                                                                                   |
+| `providers.<id>.timeouts.streamIdleMs`  | `300000` (`anthropic`: `120000`) | Streamed requests: longest silence between two chunks. Past it the stream ends with an error event.                                                                                                     |
 
 A provider over a limit is skipped in routing; only API spend counts, never
-subscription use. `limits` and `prepaid` reject unknown keys.
+subscription use. `limits`, `prepaid` and `timeouts` reject unknown keys.
+
+Each `timeouts` value overrides the provider adapter's default; unset values
+keep it. A request that times out after it was sent (`firstByteMs`,
+`requestMs`, `streamIdleMs`) is not retried and does not fall back to another
+model, because the provider may still be producing, and billing, the answer.
+Timeouts fire up to a second late. Raise `firstByteMs` for a model that
+thinks for minutes before its first token; see
+[streaming](architecture/streaming.md#timeouts).
 
 Fields specific to one provider:
 

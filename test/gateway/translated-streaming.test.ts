@@ -101,6 +101,21 @@ function streamOf(
 }
 
 /** Collect a streamed response into one transcript. */
+/** Drain a stream that is expected to fail; what arrived, and the error. */
+async function failingTranscript(
+  res: GatewayResponse,
+): Promise<{ sse: string; error: unknown }> {
+  let sse = '';
+  try {
+    for await (const chunk of res.stream ?? []) {
+      sse += chunk;
+    }
+  } catch (error) {
+    return { sse, error };
+  }
+  return { sse, error: undefined };
+}
+
 async function transcript(res: GatewayResponse): Promise<string> {
   let out = '';
   for await (const chunk of res.stream!) {
@@ -291,15 +306,32 @@ describe('Anthropic upstream -> Chat client', () => {
     expect(sse).toContain('"content":"visible"');
   });
 
-  it('terminates a truncated upstream stream cleanly', async () => {
+  it('tells the client when the upstream stream is truncated (Task 104)', async () => {
     // Upstream dies after one delta: no message_delta, no message_stop.
+    // Before Task 104 the gateway closed the stream with a finish_reason and
+    // [DONE], so the partial answer looked complete.
     const { gateway } = harness(streamOf(ANTHROPIC_STREAM.slice(0, 4)));
     const res = await gateway.handle(
       chatPost('claude-sonnet-4', { stream: true }),
     );
-    const sse = await transcript(res);
+    const { sse, error } = await failingTranscript(res);
     expect(sse).toContain('"content":"Hel"');
-    // The client still sees a well-formed, terminated stream.
+    expect(sse).not.toContain('"finish_reason":"stop"');
+    expect(sse).not.toContain('[DONE]');
+    const last = sse.trimEnd().split('\n\n').at(-1) ?? '';
+    expect(JSON.parse(last.replace(/^data: /, ''))).toMatchObject({
+      error: { type: 'server_error', code: 'provider_stream_error' },
+    });
+    expect(error).toMatchObject({ name: 'UpstreamStreamError' });
+  });
+
+  it('finishes normally when only message_stop is missing', async () => {
+    // The stop reason arrived (message_delta); the answer is complete.
+    const { gateway } = harness(streamOf(ANTHROPIC_STREAM.slice(0, -1)));
+    const res = await gateway.handle(
+      chatPost('claude-sonnet-4', { stream: true }),
+    );
+    const sse = await transcript(res);
     expect(sse).toContain('"finish_reason"');
     expect(sse.trimEnd().endsWith('data: [DONE]')).toBe(true);
   });
@@ -375,19 +407,36 @@ describe('Chat upstream -> Responses client', () => {
     await iterator.return?.();
   });
 
-  it('reports a truncated upstream stream as incomplete', async () => {
-    // No finish_reason, no [DONE].
+  it('reports a truncated upstream stream as failed (Task 104)', async () => {
+    // No finish_reason, no [DONE]. Before Task 104 this ended with
+    // response.incomplete and was recorded as a successful request.
     const { gateway } = harness(streamOf(CHAT_STREAM.slice(0, 3)));
     const res = await gateway.handle(
       responsesPost('deepseek', {
         stream: true,
       }),
     );
-    const records = sseRecords(await transcript(res));
+    const { sse, error } = await failingTranscript(res);
+    const records = sseRecords(sse);
     const last = records[records.length - 1];
-    expect(last.event).toBe('response.incomplete');
-    // Any open output item was closed before the terminal event.
-    expect(records.map((r) => r.event)).toContain('response.output_item.done');
+    expect(last.event).toBe('response.failed');
+    expect(last.data).toMatchObject({
+      type: 'response.failed',
+      response: { status: 'failed', error: { code: 'server_error' } },
+    });
+    expect(records.map((r) => r.event)).not.toContain('response.completed');
+    expect(error).toMatchObject({ name: 'UpstreamStreamError' });
+  });
+
+  it('completes when the finish reason arrived but [DONE] did not', async () => {
+    const { gateway } = harness(streamOf(CHAT_STREAM.slice(0, 4)));
+    const res = await gateway.handle(
+      responsesPost('deepseek', {
+        stream: true,
+      }),
+    );
+    const records = sseRecords(await transcript(res));
+    expect(records[records.length - 1].event).toBe('response.completed');
   });
 
   it('translates a tool call into a function_call output item', async () => {
@@ -544,16 +593,21 @@ describe('Chat upstream -> Anthropic Messages client (17.5)', () => {
     ).toMatchObject({ delta: { stop_reason: 'tool_use' } });
   });
 
-  it('terminates a truncated upstream stream cleanly', async () => {
-    // Upstream dies mid-generation: no finish_reason, no [DONE].
+  it('tells the client when the upstream stream is truncated (Task 104)', async () => {
+    // Upstream dies mid-generation: no finish_reason, no [DONE]. Before Task
+    // 104 the message was closed with message_delta and message_stop, which
+    // an Anthropic client reads as a complete answer.
     const { gateway } = harness(streamOf(CHAT_STREAM.slice(0, 2)));
     const res = await gateway.handle(messagesPost('gpt-4o', { stream: true }));
-    const records = sseRecords(await transcript(res));
+    const { sse, error } = await failingTranscript(res);
+    const records = sseRecords(sse);
     const names = records.map((r) => r.event);
-    // The open block is closed and the message terminated, so an Anthropic SSE
-    // client sees a well-formed stream rather than a dangling one.
-    expect(names[names.length - 2]).toBe('message_delta');
-    expect(names[names.length - 1]).toBe('message_stop');
-    expect(names).toContain('content_block_stop');
+    expect(names).not.toContain('message_stop');
+    expect(names[names.length - 1]).toBe('error');
+    expect(records[records.length - 1].data).toMatchObject({
+      type: 'error',
+      error: { type: 'api_error' },
+    });
+    expect(error).toMatchObject({ name: 'UpstreamStreamError' });
   });
 });

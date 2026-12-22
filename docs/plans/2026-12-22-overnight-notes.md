@@ -32,7 +32,8 @@ Ground rules kept overnight:
 | 100  | Done. Responses requests no longer route to Claude (they were sent in chat form and answered empty); unsigned thinking is removed on every hop and declared.                                                                  | `bbeb36f`            |
 | 101  | Done. Conformance suite over nine translated routes and a generated coverage matrix; it found and fixed silent losses on the Gemini, Ollama and Messages translators.                                                         | `faf7ebd`            |
 | 102  | Done. Unpriced models are priced at a fallback, streamed chat reports usage, cache writes are estimated, the overflow cap reserves, the unused reset is gone, and totals follow other processes.                              | `0d0c5d9`            |
-| 103  | Done. Tokemetry export retries by age instead of five attempts, dead events can be redriven, the outbox is purged, and claims are leased.                                                                                     | this commit          |
+| 103  | Done. Tokemetry export retries by age instead of five attempts, dead events can be redriven, the outbox is purged, and claims are leased.                                                                                     | `6e91f4e`            |
+| 104  | Done. Upstream timeouts are enforced and configurable, a timed-out request is not sent twice, a stream that fails ends with an error event and a cut connection, and success is recorded when the stream ends.                | this commit          |
 
 ## Decisions taken
 
@@ -410,6 +411,54 @@ Ground rules kept overnight:
   (harmless, see above). A crashed process delays its claimed rows by at
   most that long.
 
+### Task 104: timeouts and failed streams
+
+- **Timeouts are set in the HTTP client, one connection pool per set of
+  values.** undici takes timeouts per pool, not per request. A timer per
+  chunk in the gateway would have cost something on every chunk; this costs
+  nothing per chunk and a handful of pools. The price: undici checks these
+  timers about twice a second, so a timeout fires up to a second late (found
+  by a test against a real slow local server, not from the documentation).
+- **Defaults: connect 10 s, first byte 300 s, whole request 600 s, stream
+  idle 300 s.** The adapters declared 120 s and 60 s before, and nothing
+  applied them; what really applied was undici's own 300 s for headers and
+  for body silence. Enforcing the declared 60 s would have cut off every
+  model that thinks for more than a minute before its first token. So the
+  first-byte and idle defaults stay where real behaviour already was, and
+  the new parts are the connect timeout, the 600 s limit for requests that
+  are not streamed, and the per-provider override. Anthropic's idle timeout
+  is 120 s because it sends pings during long thinking; Ollama's first byte
+  is 600 s because a local model may have to load first.
+- **A request that times out after it was sent is not retried and does not
+  fall back.** The provider may still be generating and will bill for it. A
+  connect timeout proves nothing was sent and stays retryable.
+- **The client's status for a timeout stays 500.** I did not change the
+  status or add a header; see the open concern below.
+- **A failed stream ends with the surface's error event, then the socket is
+  destroyed.** The event is for clients that read it; the cut connection is
+  for those that do not. The frame names the kind of failure only, never the
+  upstream's error text.
+- **A stream that stops without finishing is a failure, also on translated
+  routes.** Before, the translators closed such a stream with a normal
+  finish (`finish_reason: "stop"` and `[DONE]`, `message_stop`, or
+  `response.incomplete`), and it was recorded as a success. Three existing
+  tests pinned that ("terminates a truncated upstream stream cleanly"); I
+  rewrote them, because the task says a partial answer must not look
+  complete. A stream that has its stop reason but lacks only the very last
+  record is still completed normally.
+- **"Finished" on a chat stream means a `finish_reason` or `[DONE]`.**
+  Requiring `[DONE]` alone would fail providers that omit it.
+- **A stream that fails counts against the provider's cooldown; one the
+  client abandoned does not.**
+- **The frame-size limit (32 MiB) is a documented constant with a constructor
+  option, not a config key.** It is a safety limit nobody should need to
+  tune; a key can be added when someone does.
+- **The splitter needed more than the task said.** The task named the
+  repeated search from the start of the buffer. Starting the search later
+  was not enough: the test still took 5.9 s, because the engine copies a
+  string built by concatenation before every search. The splitter now keeps
+  the unfinished frame in pieces and searches only the new chunk.
+
 ## Waiting for the owner
 
 - **Live check of Gemini tool calls (Task 98).** One Claude Code or Codex
@@ -443,6 +492,25 @@ Ground rules kept overnight:
   `content-type: application/json` gets 415 (Task 93).
 
 ## Open concerns
+
+- **Client SDKs retry a timeout themselves** (Task 104, not changed). The
+  gateway no longer sends a timed-out request twice, but it answers 500, and
+  the Anthropic and OpenAI SDKs retry a 500 on their own (twice by default).
+  So the same request can still reach the provider again, sent by the
+  client. The gateway could answer with `x-should-retry: false`, which
+  those SDKs obey. I left it: it would turn a slow answer into a hard error
+  in Claude Code, which is a change in how the owner's own sessions behave.
+  Owner's call.
+- **Not checked against a live provider (Task 104):** that every provider's
+  stream ends with the event the gateway now requires (`message_stop`; a
+  `finish_reason` or `[DONE]`; `response.completed`). The protocols say so
+  and the recorded fixtures do. A provider that ends a good stream without
+  it would now be reported to the client as a failed stream. If that shows
+  up after the restart, the event's outcome is `provider_stream_error` with
+  the full answer delivered.
+- **Streaming got slightly slower** (Task 104): about one millisecond on a
+  205-chunk stream at most, within the spread of the measurements. Numbers
+  in `docs/architecture/performance-baseline.md`.
 
 - **Two Tokemetry config keys do nothing** (found in Task 103, not changed):
   `integrations.tokemetry.batchMaxBytes` and `queueMaxBytes` are in the

@@ -249,7 +249,20 @@ describe('Codex Responses to Ergo', () => {
       })(),
     }));
     const res = await gateway.handle(codex({ stream: true }));
-    expect(await drain(res)).toBe(chunks.join(''));
+    // Task 104: the stream ended without response.completed, so the client
+    // is told it failed instead of being left with a stream that just stops.
+    let out = '';
+    await expect(
+      (async () => {
+        for await (const chunk of res.stream ?? []) {
+          out += chunk;
+        }
+      })(),
+    ).rejects.toMatchObject({ name: 'UpstreamStreamError' });
+    expect(out.startsWith(chunks.join(''))).toBe(true);
+    expect(out.slice(chunks.join('').length)).toMatch(
+      /^event: response\.failed\n/,
+    );
     expect(events[0].provider).toBe('bedrock');
     // No usage was reported: the event must not claim zero tokens.
     expect(events[0].inputTokens).toBeNull();

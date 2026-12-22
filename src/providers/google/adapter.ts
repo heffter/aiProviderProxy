@@ -23,6 +23,7 @@ import type {
   TransportRequest,
   TransportResponse,
 } from '../types.js';
+import { DEFAULT_TIMEOUTS } from '../types.js';
 import { classifyGenericError } from '../errors.js';
 import {
   chatToGeminiRequest,
@@ -125,7 +126,7 @@ export function createGoogleAdapter(
       promptCaching: false,
       reasoning: false,
     },
-    timeouts: { connectMs: 5000, requestMs: 120000, streamIdleMs: 60000 },
+    timeouts: { ...DEFAULT_TIMEOUTS },
     retrySafety: { preStream: true, postStream: false },
 
     resolveBaseUrl: (config?: ProviderAdapterConfig) =>

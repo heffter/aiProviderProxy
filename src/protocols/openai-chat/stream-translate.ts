@@ -76,6 +76,15 @@ export class AnthropicToChatTranslator {
     return this.finished;
   }
 
+  /**
+   * Whether the upstream said its answer was complete: it sent a stop
+   * reason, or `message_stop` (Task 104). False for a stream that simply
+   * stopped, which must not be closed as if it had finished.
+   */
+  get upstreamFinished(): boolean {
+    return this.finished || this.stopReason !== undefined;
+  }
+
   /** Usage seen so far, in chat shape. Complete once the stream has ended. */
   get chatUsage(): CanonicalChatUsage | undefined {
     return toChatUsage(this.usage);

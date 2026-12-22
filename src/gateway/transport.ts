@@ -14,6 +14,11 @@
  * is what keeps error classification and pre-stream retry unchanged: the gateway
  * cannot have emitted a byte to the client before it has seen the status.
  *
+ * Task 104: the caller's timeouts are applied to the socket. A streamed
+ * request waits `firstByteMs` for the response headers and `streamIdleMs`
+ * between chunks; a request that is not streamed waits `requestMs` for
+ * both, because the provider answers only once the whole reply exists.
+ *
  * Task 30: requests go through the socket-level egress guard
  * ({@link createEgressFetch}); redirects are never followed, and an upstream
  * 3xx becomes a 502 so its Location is never relayed to the client.
@@ -56,8 +61,16 @@ async function* decodeTextChunks(
       yield tail;
     }
   } finally {
-    // Releasing on early exit (client disconnect, downstream throw) lets the
-    // underlying connection be torn down instead of leaking a locked reader.
+    // Cancel before releasing (Task 104). On an early exit (client
+    // disconnect, downstream throw) releasing alone left the upstream body
+    // unread: the socket stayed checked out, and the provider kept
+    // generating, until the upstream closed it. After a complete read, or a
+    // failed one, the cancel is a no-op.
+    try {
+      await reader.cancel();
+    } catch {
+      // Already errored or closed; nothing left to cancel.
+    }
     reader.releaseLock();
   }
 }
@@ -80,11 +93,27 @@ function redirectRefused(status: number): string {
  */
 export function createHttpTransport(egressFetch: EgressFetch): Transport {
   return async (request, options) => {
+    const t = options?.timeouts;
     const response = await egressFetch(request.url, {
       method: request.method,
       headers: request.headers,
       body: request.body,
       signal: options?.signal,
+      ...(t
+        ? {
+            timeouts: options.stream
+              ? {
+                  connectMs: t.connectMs,
+                  headersMs: t.firstByteMs,
+                  bodyMs: t.streamIdleMs,
+                }
+              : {
+                  connectMs: t.connectMs,
+                  headersMs: t.requestMs,
+                  bodyMs: t.requestMs,
+                },
+          }
+        : {}),
     });
     if (response.status >= 300 && response.status < 400) {
       // Drain and drop the redirect body; nothing of it reaches the client.

@@ -306,7 +306,12 @@ describe('post-stream retry is forbidden', () => {
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toBe('text/event-stream');
 
-    await expect(drain(res)).rejects.toThrow(/connection reset/);
+    await expect(drain(res)).rejects.toMatchObject({
+      name: 'UpstreamStreamError',
+      cause: expect.objectContaining({
+        message: expect.stringMatching(/connection reset/),
+      }),
+    });
     await sinks.drain();
 
     // No second dispatch: the failure happened after bytes reached the client.

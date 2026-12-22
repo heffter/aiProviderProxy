@@ -7,7 +7,12 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { SseFrameSplitter, sseFrames } from '../../src/gateway/sse.js';
+import {
+  DEFAULT_MAX_FRAME_CHARS,
+  SseFrameSplitter,
+  SseFrameTooLargeError,
+  sseFrames,
+} from '../../src/gateway/sse.js';
 
 /** Feed a whole body one character at a time: the worst-case chunking. */
 function splitByCharacter(body: string): string[] {
@@ -129,5 +134,87 @@ describe('sseFrames', () => {
       frames.push(frame);
     }
     expect(frames).toEqual(['data: one', 'data: cut']);
+  });
+});
+
+describe('SseFrameSplitter scanning and size cap (Task 104)', () => {
+  it('finds a separator split across chunks at every position', () => {
+    for (const separator of ['\n\n', '\r\n\r\n', '\n\r\n', '\r\n\n']) {
+      const text = `data: one${separator}data: two${separator}`;
+      for (let cut = 1; cut < text.length; cut += 1) {
+        const splitter = new SseFrameSplitter();
+        const frames = [
+          ...splitter.push(text.slice(0, cut)),
+          ...splitter.push(text.slice(cut)),
+          ...splitter.flush(),
+        ];
+        expect(frames, `${JSON.stringify(separator)} cut at ${cut}`).toEqual([
+          'data: one',
+          'data: two',
+        ]);
+      }
+    }
+  });
+
+  it('gives the same frames one character at a time as in one piece', () => {
+    const text =
+      'event: a\ndata: {"x":1}\n\n: comment\n\nevent: b\r\ndata: 2\r\n\r\ndata: tail';
+    const whole = new SseFrameSplitter();
+    const expected = [...whole.push(text), ...whole.flush()];
+    const byChar = new SseFrameSplitter();
+    const got: string[] = [];
+    for (const ch of text) {
+      got.push(...byChar.push(ch));
+    }
+    got.push(...byChar.flush());
+    expect(got).toEqual(expected);
+    expect(got).toHaveLength(4);
+  });
+
+  it('does not rescan a long frame for every chunk', () => {
+    // 4000 chunks of 1000 characters, one frame. Scanning from the start on
+    // every push reads 8 billion characters; resuming reads 4 million. The
+    // bound is loose: the old code needed seconds here.
+    const splitter = new SseFrameSplitter();
+    const chunk = 'x'.repeat(1000);
+    const started = performance.now();
+    splitter.push('data: ');
+    for (let i = 0; i < 4000; i += 1) {
+      expect(splitter.push(chunk)).toEqual([]);
+    }
+    const frames = splitter.push('\n\n');
+    const elapsed = performance.now() - started;
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toHaveLength(6 + 4_000_000);
+    expect(elapsed).toBeLessThan(1000);
+  });
+
+  it('refuses a frame that grows past the cap', () => {
+    const splitter = new SseFrameSplitter(100);
+    expect(splitter.push('data: ' + 'x'.repeat(50))).toEqual([]);
+    let thrown: unknown;
+    try {
+      splitter.push('x'.repeat(60));
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(SseFrameTooLargeError);
+    expect((thrown as SseFrameTooLargeError).code).toBe(
+      'AIPP_SSE_FRAME_TOO_LARGE',
+    );
+    // The oversized text is dropped, not kept in memory.
+    expect(splitter.flush()).toEqual([]);
+  });
+
+  it('measures the cap per frame, not per stream', () => {
+    const splitter = new SseFrameSplitter(100);
+    const frame = 'data: ' + 'x'.repeat(80) + '\n\n';
+    for (let i = 0; i < 10; i += 1) {
+      expect(splitter.push(frame)).toHaveLength(1);
+    }
+  });
+
+  it('caps at 32 MiB of text by default', () => {
+    expect(DEFAULT_MAX_FRAME_CHARS).toBe(32 * 1024 * 1024);
   });
 });

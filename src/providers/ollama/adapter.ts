@@ -23,6 +23,7 @@ import type {
   TransportRequest,
   TransportResponse,
 } from '../types.js';
+import { DEFAULT_TIMEOUTS } from '../types.js';
 import { classifyGenericError } from '../errors.js';
 import {
   chatToOllamaRequest,
@@ -95,7 +96,7 @@ export function createOllamaAdapter(
       promptCaching: false,
       reasoning: false,
     },
-    timeouts: { connectMs: 5000, requestMs: 300000, streamIdleMs: 120000 },
+    timeouts: { ...DEFAULT_TIMEOUTS, firstByteMs: 600_000 },
     retrySafety: { preStream: true, postStream: false },
 
     resolveBaseUrl: (config?: ProviderAdapterConfig) =>

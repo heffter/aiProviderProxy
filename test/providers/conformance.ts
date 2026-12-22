@@ -61,7 +61,12 @@ export function makeStubAdapter(id = 'stub'): ProviderAdapter {
       promptCaching: false,
       reasoning: false,
     },
-    timeouts: { connectMs: 5000, requestMs: 60000, streamIdleMs: 30000 },
+    timeouts: {
+      connectMs: 5000,
+      firstByteMs: 30000,
+      requestMs: 60000,
+      streamIdleMs: 30000,
+    },
     retrySafety: { preStream: true, postStream: false },
     resolveBaseUrl: (config) => config?.baseUrl ?? defaultBaseUrl,
     serializeRequest: (request, config) => ({

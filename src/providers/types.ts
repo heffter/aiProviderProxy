@@ -46,12 +46,45 @@ export interface ProviderCapabilities {
   reasoning: boolean;
 }
 
-/** Idle/connect/request timeouts (ms). */
+/**
+ * Upstream timeouts in ms (Task 104). An adapter declares its defaults;
+ * `providers.<id>.timeouts` in the config overrides them per provider.
+ */
 export interface AdapterTimeouts {
+  /** Opening the connection, TLS handshake included. */
   connectMs: number;
+  /**
+   * A streamed request: from the request being sent to the response
+   * headers. The provider has accepted the request and starts answering.
+   */
+  firstByteMs: number;
+  /**
+   * A request that is not streamed: from the request being sent to the
+   * complete answer, which the provider only sends once it is generated.
+   */
   requestMs: number;
+  /** A streamed answer: the longest silence between two chunks. */
   streamIdleMs: number;
 }
+
+/**
+ * The timeouts of a provider that sends nothing while its model reasons.
+ *
+ * - `connectMs`: 10 s, undici's own default.
+ * - `firstByteMs` and `streamIdleMs`: 5 minutes, what undici applied
+ *   implicitly before these were read. Reasoning models on Chat Completions
+ *   stream nothing until they have finished thinking, so anything shorter
+ *   would cut off answers that are merely slow.
+ * - `requestMs`: 10 minutes, the default request timeout of the Anthropic
+ *   and OpenAI SDKs. Before, undici's 5 minutes cut a long non-streamed call
+ *   short and the gateway retried it while the first call was still billed.
+ */
+export const DEFAULT_TIMEOUTS: Readonly<AdapterTimeouts> = Object.freeze({
+  connectMs: 10_000,
+  firstByteMs: 300_000,
+  requestMs: 600_000,
+  streamIdleMs: 300_000,
+});
 
 /** Whether an attempt is safe to retry before/after streaming has begun. */
 export interface RetrySafety {
@@ -87,6 +120,8 @@ export interface TransportResponse {
 export interface TransportOptions {
   /** Aborts the in-flight request (e.g. on client disconnect). */
   signal?: AbortSignal;
+  /** Connect, first-byte, request and stream-idle timeouts (Task 104). */
+  timeouts?: AdapterTimeouts;
   /**
    * Request the response body incrementally rather than pre-read as text. The
    * transport honours it only for a successful event-stream response; anything

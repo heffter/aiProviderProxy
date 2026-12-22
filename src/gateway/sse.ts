@@ -20,6 +20,27 @@
 /** Blank-line separator between SSE blocks, tolerating CRLF line endings. */
 const FRAME_SEPARATOR = /\r?\n\r?\n/g;
 
+/** The longest separator is `\r\n\r\n`; one may straddle two chunks. */
+const SEPARATOR_OVERLAP = 3;
+
+/**
+ * The most text a splitter holds while waiting for a frame to end
+ * (Task 104): 32 MiB of characters. A real frame is far smaller, even one
+ * carrying a base64 image; a stream that never sends a blank line would
+ * otherwise grow the buffer until the process ran out of memory.
+ */
+export const DEFAULT_MAX_FRAME_CHARS = 32 * 1024 * 1024;
+
+/** An SSE frame grew past the splitter's limit without ending. */
+export class SseFrameTooLargeError extends Error {
+  readonly code = 'AIPP_SSE_FRAME_TOO_LARGE';
+
+  constructor(limit: number) {
+    super(`upstream sent an SSE frame larger than ${limit} characters`);
+    this.name = 'SseFrameTooLargeError';
+  }
+}
+
 /**
  * A stateful splitter turning an SSE byte/text chunk stream into whole frames.
  *
@@ -27,11 +48,32 @@ const FRAME_SEPARATOR = /\r?\n\r?\n/g;
  * carries the partial-frame remainder between calls.
  */
 export class SseFrameSplitter {
-  /** Text received but not yet terminated by a blank line. */
-  private buffer = '';
+  /**
+   * The unfinished frame, in the pieces it arrived in, without its last
+   * {@link SEPARATOR_OVERLAP} characters (those are in `tail`). Already
+   * searched: no separator ends in here.
+   */
+  private parts: string[] = [];
+  /** The end of the unfinished frame: it may be the start of a separator. */
+  private tail = '';
+  /** Characters held in `parts` and `tail`. */
+  private held = 0;
+
+  /**
+   * @param maxFrameChars The most text held for one unfinished frame;
+   *   {@link push} throws {@link SseFrameTooLargeError} past it.
+   */
+  constructor(private readonly maxFrameChars = DEFAULT_MAX_FRAME_CHARS) {}
 
   /**
    * Consume one chunk of the stream.
+   *
+   * Only the new chunk is searched, with the few characters before it in
+   * case a separator straddles the boundary (Task 104). Searching the whole
+   * unfinished frame on every chunk, as this did before, made a frame that
+   * arrives in n chunks cost n*n/2 characters: the search itself, and the
+   * copy the engine makes of a string built by concatenation before it can
+   * search it.
    *
    * @param chunk Arbitrary text from the upstream body; may contain zero, one,
    *   or many frames, and may end mid-frame.
@@ -43,23 +85,35 @@ export class SseFrameSplitter {
     if (chunk.length === 0) {
       return [];
     }
-    this.buffer += chunk;
+    const text = this.tail + chunk;
     const frames: string[] = [];
     let consumed = 0;
-    // Reset the shared regex: it is /g, so lastIndex persists between calls.
+    // The shared regex is /g, so lastIndex persists between calls.
     FRAME_SEPARATOR.lastIndex = 0;
     let match: RegExpExecArray | null;
-    while ((match = FRAME_SEPARATOR.exec(this.buffer)) !== null) {
-      const frame = this.buffer.slice(consumed, match.index);
+    while ((match = FRAME_SEPARATOR.exec(text)) !== null) {
+      const end = text.slice(consumed, match.index);
+      const frame = this.parts.length > 0 ? this.parts.join('') + end : end;
+      this.parts = [];
       consumed = match.index + match[0].length;
       if (frame.trim().length > 0) {
         frames.push(frame);
       }
     }
-    if (consumed > 0) {
-      // Keep only the trailing partial frame; a lone "\n" or "\n\r" tail stays
-      // buffered because it may yet turn out to be half of a separator.
-      this.buffer = this.buffer.slice(consumed);
+    // Keep the trailing partial frame; its last characters stay apart
+    // because a lone "\n" or "\n\r" may yet turn out to be half a separator.
+    const rest = consumed > 0 ? text.slice(consumed) : text;
+    const keep = Math.max(0, rest.length - SEPARATOR_OVERLAP);
+    if (keep > 0) {
+      this.parts.push(rest.slice(0, keep));
+    }
+    this.tail = rest.slice(keep);
+    this.held =
+      (consumed > 0 ? 0 : this.held - (text.length - chunk.length)) +
+      rest.length;
+    if (this.held > this.maxFrameChars) {
+      this.reset();
+      throw new SseFrameTooLargeError(this.maxFrameChars);
     }
     return frames;
   }
@@ -71,9 +125,15 @@ export class SseFrameSplitter {
    * rather than dropping it silently.
    */
   flush(): string[] {
-    const rest = this.buffer;
-    this.buffer = '';
+    const rest = this.parts.join('') + this.tail;
+    this.reset();
     return rest.trim().length > 0 ? [rest] : [];
+  }
+
+  private reset(): void {
+    this.parts = [];
+    this.tail = '';
+    this.held = 0;
   }
 }
 

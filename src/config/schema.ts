@@ -174,6 +174,23 @@ export const providerSchema = z
      */
     limits: providerLimitsSchema.optional(),
     /**
+     * Upstream timeouts in ms (Task 104); each one overrides the provider
+     * adapter's default. `connectMs`: opening the connection. `firstByteMs`:
+     * a streamed request, until the response headers. `requestMs`: a
+     * request that is not streamed, until the complete answer.
+     * `streamIdleMs`: the longest silence between two chunks of a stream.
+     * A request that times out after it was sent is not retried.
+     */
+    timeouts: z
+      .object({
+        connectMs: z.number().int().positive().optional(),
+        firstByteMs: z.number().int().positive().optional(),
+        requestMs: z.number().int().positive().optional(),
+        streamIdleMs: z.number().int().positive().optional(),
+      })
+      .strict()
+      .optional(),
+    /**
      * Money put on this provider's prepaid account (Task 81): the amount in
      * USD and the date it was true. `aipp balance` subtracts aipp's recorded
      * spend since then to estimate what is left, for providers without a

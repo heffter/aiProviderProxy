@@ -151,3 +151,35 @@ describe('unknown-key preservation', () => {
     expect(parsed.experimental).toEqual({ flag: true });
   });
 });
+
+describe('providers.<id>.timeouts (Task 104)', () => {
+  it('is absent by default, so the adapter defaults apply', () => {
+    const parsed = configSchema.parse({});
+    for (const provider of Object.values(parsed.providers)) {
+      expect((provider as { timeouts?: unknown }).timeouts).toBeUndefined();
+    }
+  });
+
+  it('accepts any subset of the four timeouts', () => {
+    const parsed = configSchema.parse({
+      providers: { anthropic: { timeouts: { streamIdleMs: 30000 } } },
+    });
+    expect(
+      (parsed.providers.anthropic as { timeouts?: unknown }).timeouts,
+    ).toEqual({ streamIdleMs: 30000 });
+  });
+
+  it('rejects zero, a fraction and a misspelt key', () => {
+    for (const timeouts of [
+      { connectMs: 0 },
+      { requestMs: 1.5 },
+      { streamIdleMS: 1000 },
+    ]) {
+      expect(
+        configSchema.safeParse({ providers: { anthropic: { timeouts } } })
+          .success,
+        JSON.stringify(timeouts),
+      ).toBe(false);
+    }
+  });
+});

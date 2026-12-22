@@ -57,6 +57,35 @@ Representative single run:
 Re-run this benchmark and update the table if the request path or the outbox
 schema changes materially.
 
+## Streaming relay (Task 104)
+
+Task 104 added a streaming benchmark (`streaming relay overhead` in
+`test/perf/benchmark.test.ts`): one native Messages stream of 205 chunks
+through the gateway, with an upstream that answers at once. It was measured
+before and after the task's changes to the stream path (a wrapper that
+reports failures and the first chunk, success recorded at the end of the
+stream, the truncation check), on the same machine, 2026-12-23, two runs each:
+
+| Metric                           | Before         | After            |
+| -------------------------------- | -------------- | ---------------- |
+| Streaming relay, 205 chunks, p50 | 1.78 – 2.65 ms | 2.78 – 2.86 ms   |
+| Streaming relay, 205 chunks, p95 | 2.75 – 3.34 ms | 3.34 – 3.41 ms   |
+| Per chunk, p50                   | 9 – 13 us      | 13.6 – 13.9 us   |
+| Non-streaming overhead, p50      | 0.169 ms       | 0.168 – 0.169 ms |
+| Non-streaming overhead, p95      | 0.24 – 0.25 ms | 0.26 – 0.27 ms   |
+
+The "before" runs varied by half between themselves, so the cost of the
+change cannot be read more precisely than this: at most about one millisecond
+on a 205-chunk stream, a few microseconds per chunk. The non-streaming
+numbers in this table are from the same runs and are higher than the table at
+the top of this page, which was measured earlier on another build; they are
+comparable with each other, not with that table.
+
+The reframer's cost for one large frame is covered by a test instead of a
+benchmark (`does not rescan a long frame for every chunk` in
+`test/gateway/sse.test.ts`): a 4 MB frame in 4000 chunks took 5.9 s when
+every chunk rescanned the whole frame, and passes a one-second bound now.
+
 ## Spend admission (Task 36)
 
 `test/perf/admission.test.ts` measures the per-hop cost of soft admission on a

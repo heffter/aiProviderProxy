@@ -22,6 +22,10 @@ import {
 } from '../../src/net/egress.js';
 import { isPrivateHost } from '../../src/config/ssrf.js';
 import { createHttpTransport } from '../../src/gateway/transport.js';
+import {
+  classifyConnectionError,
+  timedOutAfterSend,
+} from '../../src/providers/errors.js';
 
 /** A resolver stub that answers from a table, one entry list per call. */
 function stubResolver(table: Record<string, string[][]>): {
@@ -307,5 +311,106 @@ describe('egress fetch against a local server', () => {
     expect(res.status).toBe(502);
     expect(res.body).toMatch(/redirect/);
     expect(res.headers.location).toBeUndefined();
+  });
+});
+
+describe('egress timeouts against a slow local server (Task 104)', () => {
+  let server: Server;
+  let port: number;
+
+  beforeAll(async () => {
+    server = createServer((req, res) => {
+      if (req.url === '/slow-headers') {
+        // Headers only after 2.5 s. undici checks its header and body
+        // timers about twice a second, so a timeout fires up to a second
+        // late; the delays here leave room for that.
+        setTimeout(() => {
+          res.writeHead(200, { 'content-type': 'text/plain' });
+          res.end('late');
+        }, 2500);
+        return;
+      }
+      if (req.url === '/stalls') {
+        // One chunk, then silence.
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write('data: first\n\n');
+        setTimeout(() => res.end(), 4000);
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('ok');
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    port = (server.address() as AddressInfo).port;
+  });
+
+  afterAll(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+
+  const egress = () =>
+    createEgressFetch(buildEgressPolicy([`http://127.0.0.1:${port}`]));
+
+  /** The error code at the bottom of a fetch failure's cause chain. */
+  function codeOf(error: unknown): string | undefined {
+    let current = error as { code?: string; cause?: unknown } | undefined;
+    let code: string | undefined;
+    for (let depth = 0; depth < 5 && current; depth += 1) {
+      code = current.code ?? code;
+      current = current.cause as typeof current;
+    }
+    return code;
+  }
+
+  it('gives up when the headers do not arrive in headersMs', async () => {
+    const error = await egress()(`http://127.0.0.1:${port}/slow-headers`, {
+      method: 'GET',
+      timeouts: { headersMs: 200 },
+    }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(codeOf(error)).toBe('UND_ERR_HEADERS_TIMEOUT');
+    expect(classifyConnectionError(error)).toBe('provider_timeout');
+    // The request had been sent: this timeout must not be retried.
+    expect(timedOutAfterSend('provider_timeout', error)).toBe(true);
+  });
+
+  it('waits for the same headers when the timeout allows it', async () => {
+    const res = await egress()(`http://127.0.0.1:${port}/slow-headers`, {
+      method: 'GET',
+      timeouts: { headersMs: 10_000 },
+    });
+    expect(await res.text()).toBe('late');
+  });
+
+  it('gives up when the body goes silent for bodyMs', async () => {
+    const res = await egress()(`http://127.0.0.1:${port}/stalls`, {
+      method: 'GET',
+      timeouts: { bodyMs: 200 },
+    });
+    const reader = res.body!.getReader();
+    const first = await reader.read();
+    expect(new TextDecoder().decode(first.value)).toBe('data: first\n\n');
+    const error = await reader.read().then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(codeOf(error)).toBe('UND_ERR_BODY_TIMEOUT');
+    expect(classifyConnectionError(error)).toBe('provider_timeout');
+  });
+
+  it('keeps separate timeouts for separate requests of one fetch', async () => {
+    // One egress fetch, two timeout sets: the patient request must not
+    // inherit the impatient one's dispatcher.
+    const fetch = egress();
+    const url = `http://127.0.0.1:${port}/slow-headers`;
+    const [impatient, patient] = await Promise.allSettled([
+      fetch(url, { method: 'GET', timeouts: { headersMs: 200 } }),
+      fetch(url, { method: 'GET', timeouts: { headersMs: 10_000 } }),
+    ]);
+    expect(impatient.status).toBe('rejected');
+    expect(patient.status).toBe('fulfilled');
   });
 });

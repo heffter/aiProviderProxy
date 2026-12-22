@@ -136,6 +136,16 @@ export class ChatToResponsesTranslator {
   }
 
   /**
+   * Whether the upstream said its answer was complete: it sent a finish
+   * reason, or its terminal record (Task 104). False for a stream that
+   * simply stopped; the gateway then reports a failure instead of calling
+   * {@link end}.
+   */
+  get upstreamFinished(): boolean {
+    return this.finished || this.finishReason !== undefined;
+  }
+
+  /**
    * Close the stream, emitting the terminal event if the upstream never sent
    * `[DONE]`. A stream cut short before any finish reason is reported as
    * `incomplete`, which is what a Responses client expects for a truncated

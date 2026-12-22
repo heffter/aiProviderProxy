@@ -118,7 +118,8 @@ describe('advisor iterations', () => {
         type: 'message_delta',
         delta: { stop_reason: 'end_turn' },
         usage: ADVISOR_USAGE,
-      })}\n\n`;
+      })}\n\n` +
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n';
     let done: StreamCompletion | undefined;
     for await (const _ of observeVerbatimStream(
       (async function* () {

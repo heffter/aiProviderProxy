@@ -127,6 +127,72 @@ describe('performance baseline', () => {
     expect(s.p95).toBeLessThan(50);
   });
 
+  it('streaming relay overhead', async () => {
+    // A native Messages stream of 200 text deltas, relayed chunk by chunk
+    // (Task 104): the whole pipeline per stream, and the cost per chunk.
+    const frames = [
+      'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_s","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"stop_reason":null,"usage":{"input_tokens":10,"output_tokens":1}}}\n\n',
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+      ...Array.from(
+        { length: 200 },
+        () =>
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"word "}}\n\n',
+      ),
+      'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":200}}\n\n',
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+    ];
+    const transport: Transport = async () => ({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream', 'request-id': 'r' },
+      body: '',
+      stream: (async function* () {
+        for (const frame of frames) {
+          yield frame;
+        }
+      })(),
+    });
+    const gateway = createGateway({
+      config: defaultConfig(),
+      registry: buildProviderRegistry({ env }),
+      transport,
+    });
+    const req: GatewayRequest = {
+      method: 'POST',
+      url: '/v1/messages',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-5',
+        max_tokens: 64,
+        stream: true,
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    };
+    const once = async (): Promise<number> => {
+      const res = await gateway.handle(req);
+      let chunks = 0;
+      for await (const chunk of res.stream ?? []) {
+        void chunk;
+        chunks += 1;
+      }
+      return chunks;
+    };
+    for (let i = 0; i < 50; i++) await once(); // warm up
+    const samples: number[] = [];
+    let chunks = 0;
+    for (let i = 0; i < 500; i++) {
+      const t0 = performance.now();
+      chunks = await once();
+      samples.push(performance.now() - t0);
+    }
+    const s = stats(samples);
+    console.log(
+      `[perf] streaming relay (${chunks} chunks) p50=${s.p50.toFixed(3)}ms p95=${s.p95.toFixed(3)}ms p99=${s.p99.toFixed(3)}ms; per chunk p50=${((s.p50 / chunks) * 1000).toFixed(2)}us`,
+    );
+    expect(chunks).toBeGreaterThan(200);
+    expect(s.p95).toBeLessThan(100);
+  });
+
   it('outbox insert latency', () => {
     const outbox = new TokemetryOutbox({ database: new Database(':memory:') });
     const samples: number[] = [];

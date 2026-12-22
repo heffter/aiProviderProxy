@@ -48,6 +48,7 @@ import {
   type ResponsesStreamEncoderDeps,
 } from '../protocols/openai-responses/index.js';
 import { sseFrames, SseFrameSplitter } from './sse.js';
+import { UpstreamTruncatedError } from './stream-failure.js';
 import { extractAnthropicUsage } from '../providers/anthropic/adapter.js';
 import type { SubInferenceUsage } from '../lifecycle/usage-event.js';
 
@@ -168,7 +169,13 @@ export async function* anthropicToChatStream(
         break;
       }
     }
-    // Terminate a stream the upstream left open (truncated body, error frame).
+    // Task 104: an upstream that stopped without a stop reason (a truncated
+    // body, or its own error frame) did not finish. Closing the client's
+    // stream with a normal finish here made a partial answer look complete.
+    if (!translator.upstreamFinished) {
+      throw new UpstreamTruncatedError();
+    }
+    // A stop reason without `message_stop`: complete; send the terminal chunk.
     for (const chatEvent of translator.end()) {
       if (chatEvent.type === 'finish') {
         terminalDelivered = true;
@@ -260,6 +267,10 @@ export async function* chatToAnthropicStream(
         break;
       }
     }
+    // Task 104: see anthropicToChatStream. No finish reason, no answer.
+    if (!translator.upstreamFinished) {
+      throw new UpstreamTruncatedError();
+    }
     for (const anthropicEvent of translator.end()) {
       if (anthropicEvent.type === 'message_stop') {
         terminalDelivered = true;
@@ -324,6 +335,10 @@ export async function* chatToResponsesStream(
       if (translator.isFinished) {
         break;
       }
+    }
+    // Task 104: see anthropicToChatStream. The client gets response.failed.
+    if (!translator.upstreamFinished) {
+      throw new UpstreamTruncatedError();
     }
     for (const responsesEvent of translator.end()) {
       if (responsesEvent.type === 'response_done') {
@@ -588,7 +603,9 @@ function chatUsageAccumulator(): StreamObserver {
   return {
     observe(event) {
       for (const decoded of decodeChatStreamEvent(event)) {
-        if (decoded.type === 'done') {
+        // `[DONE]`, or a finish reason: some OpenAI-compatible providers
+        // end their stream without the `[DONE]` record.
+        if (decoded.type === 'done' || decoded.type === 'finish') {
           terminal = true;
         }
         accumulateChat(captured, decoded);
@@ -783,6 +800,12 @@ export async function* observeVerbatimStream(
     const rest = read(splitter.flush());
     if (options.dropUsageChunk && rest.length > 0) {
       yield rest;
+    }
+    // Task 104: the upstream closed without its terminal event and without
+    // an error frame of its own. The relayed bytes end mid-answer, so the
+    // client is told (the caller appends the surface's error frame).
+    if (!accumulator.sawTerminal() && !accumulator.sawError()) {
+      throw new UpstreamTruncatedError();
     }
     end = 'complete';
   } catch (err) {

@@ -52,7 +52,8 @@ export function classifyConnectionError(
   if (
     name === 'AbortError' ||
     code === 'ETIMEDOUT' ||
-    code === 'ESOCKETTIMEDOUT'
+    code === 'ESOCKETTIMEDOUT' ||
+    timedOut(cause)
   ) {
     return 'provider_timeout';
   }
@@ -68,6 +69,47 @@ export function classifyConnectionError(
   }
   // Any other thrown transport error is a connection error, not a fallthrough.
   return 'provider_connection_error';
+}
+
+/** The codes undici raises for the timeouts the transport sets (Task 104). */
+const TIMEOUT_CODES: ReadonlySet<string> = new Set([
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+]);
+
+/**
+ * Whether a thrown transport error is one of the transport's timeouts.
+ * Follows the `cause` chain: fetch wraps the timeout in a TypeError, and a
+ * body that stops mid-read wraps it once more.
+ */
+function timedOut(cause: unknown): boolean {
+  let current: unknown = cause;
+  for (let depth = 0; depth < 5 && current; depth += 1) {
+    const { code, name } = asErrorLike(current);
+    if (
+      (typeof code === 'string' && TIMEOUT_CODES.has(code.toUpperCase())) ||
+      name === 'TimeoutError'
+    ) {
+      return true;
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+/**
+ * Whether a failed hop must not be tried again, on this provider or another
+ * (Task 104): it timed out, and the request may have reached the provider.
+ * The provider is then possibly still generating, and billing, the answer;
+ * a second call would be paid on top of it. A timeout while connecting
+ * proves the request was never sent and stays retryable.
+ */
+export function timedOutAfterSend(
+  category: ErrorCategory,
+  cause: unknown,
+): boolean {
+  return category === 'provider_timeout' && !requestNeverSent(cause);
 }
 
 /**

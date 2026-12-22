@@ -299,6 +299,35 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Upstream timeouts and failed streams (Task 104).
+  - **Timeouts are enforced.** Each provider has four: `connectMs` (10 s),
+    `firstByteMs` (300 s; Ollama 600 s), `requestMs` (600 s) and
+    `streamIdleMs` (300 s; Anthropic 120 s), each overridable under
+    `providers.<id>.timeouts`. The values the adapters declared before were
+    never applied; only the HTTP client's own 300 s defaults were.
+  - **Visible change:** a request that times out after it was sent is no
+    longer retried and no longer falls back to another model. The provider
+    may still be generating the answer, so a second call could be billed on
+    top of the first. A timeout while connecting is still retried.
+  - **Visible change:** a stream that fails midway (connection lost, idle
+    timeout, or the upstream closing without finishing) now ends with the
+    surface's error event, `event: error` on Messages, an `error` chunk on
+    chat, `response.failed` on Responses, and the connection is then cut.
+    Before, the body ended normally; on translated routes the gateway even
+    wrote a normal finish, so a partial answer looked complete.
+  - A streamed request counts as a success, resets the provider's cooldown
+    counter and marks its session as served only when the stream has ended
+    well. A stream that fails counts against the provider's cooldown. The
+    attempt's latency covers the whole stream, and time to first token is
+    recorded for streamed requests.
+  - A client that disconnects during a retry backoff ends the request at
+    once instead of after the backoff.
+  - The upstream body is cancelled, not only released, when the client stops
+    reading early.
+  - The SSE reframer no longer rescans a whole unfinished frame for every
+    chunk (a 4 MB frame in 4000 chunks: 5.9 s before), and refuses a frame
+    over 32 MiB instead of growing without limit.
+
 - Tokemetry export survives an outage (Task 103). An event was
   dead-lettered after five attempts, about half a minute; it is now retried
   with a capped backoff until it has failed for

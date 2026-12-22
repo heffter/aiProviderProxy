@@ -302,14 +302,20 @@ export interface EgressDeps {
 export function createEgressDispatcher(
   policy: EgressPolicy,
   deps: EgressDeps = {},
+  timeouts: EgressTimeouts = {},
 ): Agent {
+  // undici's connector has its own connect timeout (10 s when unset).
+  const connectTimeout =
+    timeouts.connectMs !== undefined ? { timeout: timeouts.connectMs } : {};
   const guarded = buildConnector({
     lookup: createGuardedLookup(deps.lookup),
     blockList: egressBlockList(),
+    ...connectTimeout,
   } as buildConnector.BuildOptions);
-  const open = buildConnector(
-    (deps.lookup ? { lookup: deps.lookup } : {}) as buildConnector.BuildOptions,
-  );
+  const open = buildConnector({
+    ...(deps.lookup ? { lookup: deps.lookup } : {}),
+    ...connectTimeout,
+  } as buildConnector.BuildOptions);
   const connect: buildConnector.connector = (opts, callback) => {
     const host = opts.hostname.replace(/^\[|\]$/g, '').toLowerCase();
     const port = opts.port ? Number(opts.port) : defaultPort(opts.protocol);
@@ -325,7 +331,27 @@ export function createEgressDispatcher(
     }
     return guarded(opts, callback);
   };
-  return new Agent({ connect });
+  return new Agent({
+    connect,
+    ...(timeouts.headersMs !== undefined
+      ? { headersTimeout: timeouts.headersMs }
+      : {}),
+    ...(timeouts.bodyMs !== undefined ? { bodyTimeout: timeouts.bodyMs } : {}),
+  });
+}
+
+/**
+ * Timeouts of one outbound request, in ms (Task 104). undici enforces all
+ * three on the socket, so nothing is timed in JavaScript per chunk. Unset
+ * means undici's default: 10 s to connect, 300 s for headers and body.
+ */
+export interface EgressTimeouts {
+  /** Opening the connection, TLS included. */
+  connectMs?: number;
+  /** From the request being sent to the response headers. */
+  headersMs?: number;
+  /** The longest silence between two chunks of the response body. */
+  bodyMs?: number;
 }
 
 /** Request init accepted by the egress fetch. */
@@ -334,6 +360,7 @@ export interface EgressInit {
   headers?: Record<string, string>;
   body?: string;
   signal?: AbortSignal;
+  timeouts?: EgressTimeouts;
 }
 
 /** The single outbound HTTP function every subsystem uses. */
@@ -361,9 +388,27 @@ export function createEgressFetch(
   policy: EgressPolicy,
   deps: EgressDeps = {},
 ): EgressFetch {
-  const dispatcher = createEgressDispatcher(policy, deps);
-  return (url, init) =>
-    egressRuntime.fetch(url, { ...init, dispatcher, redirect: 'manual' });
+  // undici sets its timeouts per dispatcher, not per request, so there is
+  // one dispatcher (with its own connection pool) per distinct set. The sets
+  // come from the provider config, so there are only a handful.
+  const dispatchers = new Map<string, Agent>();
+  const dispatcherFor = (timeouts: EgressTimeouts | undefined): Agent => {
+    const key = timeouts
+      ? `${timeouts.connectMs ?? ''}/${timeouts.headersMs ?? ''}/${timeouts.bodyMs ?? ''}`
+      : '';
+    let dispatcher = dispatchers.get(key);
+    if (!dispatcher) {
+      dispatcher = createEgressDispatcher(policy, deps, timeouts);
+      dispatchers.set(key, dispatcher);
+    }
+    return dispatcher;
+  };
+  return (url, { timeouts, ...init }) =>
+    egressRuntime.fetch(url, {
+      ...init,
+      dispatcher: dispatcherFor(timeouts),
+      redirect: 'manual',
+    });
 }
 
 let defaultFetch: EgressFetch | undefined;

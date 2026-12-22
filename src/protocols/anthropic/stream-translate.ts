@@ -97,6 +97,15 @@ export class ChatToAnthropicTranslator {
   }
 
   /**
+   * Whether the upstream said its answer was complete: it sent a finish
+   * reason, or its terminal record (Task 104). False for a stream that
+   * simply stopped, which must not be closed as if it had finished.
+   */
+  get upstreamFinished(): boolean {
+    return this.finished || this.finishReason !== undefined;
+  }
+
+  /**
    * Usage as the upstream reported it (prompt count includes cached tokens).
    * Accounting reads this: the canonical usage event keeps provider counts.
    */

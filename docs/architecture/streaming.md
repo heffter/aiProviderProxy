@@ -75,13 +75,44 @@ finished normally, so Claude Code runs the tools.
 the response is committed: no retry, no fallback, no status change. This is
 structural rather than defensive — the transport only exposes a stream for a
 `2xx` event-stream response, so every error status arrives fully buffered and is
-classified and retried before any byte is emitted. An upstream that fails
-_after_ streaming has begun cuts the stream short; the client keeps its `200`
-and sees a truncated body.
+classified and retried before any byte is emitted.
 
-**A client always sees a well-formed stream.** If an upstream ends without its
-terminator, the translator's `end()` closes any open block or item and emits the
-terminal event, so an SSE client never waits on a stream that will not finish.
+**A stream that fails is reported as failed (Task 104).** The upstream can
+fail after streaming has begun in three ways: the connection breaks, it goes
+silent for longer than `streamIdleMs`, or it closes the body without the
+event that ends an answer. In each case the gateway writes one last frame, the
+client surface's own error event, and then destroys the socket instead of
+ending the body:
+
+| Surface                | Last frame                                                              |
+| ---------------------- | ----------------------------------------------------------------------- |
+| `/v1/messages`         | `event: error` with `{"type":"error","error":{"type":"api_error",...}}` |
+| `/v1/chat/completions` | `data: {"error":{"type":"server_error",...}}`, and no `[DONE]`          |
+| `/v1/responses`        | `event: response.failed` with a response whose `status` is `failed`     |
+
+A timeout is named as one (`timeout_error` on Messages, code
+`provider_timeout` on chat). The frame says what kind of failure it was and
+nothing else: the upstream's error text can hold hosts and addresses and is
+never repeated. A client that reads the error event reports the failure; one
+that does not still sees a response cut short, because the body never gets
+its final chunk marker. An upstream that sends its own error event and then
+closes is relayed as it is, with no second frame.
+
+"Without the event that ends an answer" means: no `message_stop` on an
+Anthropic stream; neither a `finish_reason` nor `[DONE]` on a chat stream;
+no `response.completed`, `response.incomplete` or `response.failed` on a
+Responses stream. A translated stream that received the stop reason but not
+the very last record is complete, and the translator's `end()` writes the
+terminal event for it. Before Task 104 `end()` also closed a stream that had
+no stop reason, with a normal finish, so a partial answer looked complete to
+the client and was recorded as a success.
+
+**A hop succeeds when its stream ends, not when its headers arrive (Task
+104).** The attempt's latency, the session's "served by" record and the
+provider's cooldown counter are all settled by the stream's end: a complete
+stream counts as a success, a failed one counts against the provider like any
+failed call, and one the client abandoned counts neither way. The time to the
+first relayed chunk is recorded as the attempt's time to first token.
 
 **Ordering is enforced by the encoders.** The client-surface encoders are state
 machines that throw on an illegal transition rather than emitting a malformed
@@ -165,3 +196,42 @@ twice on streamed GLM answers and saw no cache reads on non-streamed ones.
 non-event-stream body — is fully buffered into `TransportResponse.body`, which
 is what keeps error classification and pre-stream retry unchanged. When `stream`
 is set, `body` is empty and the stream may be consumed at most once.
+
+A consumer that stops early (the client disconnected, or a later stage threw)
+cancels the upstream body before releasing it, so the provider's connection
+is closed instead of left generating into a socket nobody reads.
+
+### Timeouts
+
+Each request carries four timeouts, from the provider adapter with
+`providers.<id>.timeouts` on top (see
+[configuration](../configuration.md#providers)):
+
+| Timeout        | Applies to                                         | Default                  |
+| -------------- | -------------------------------------------------- | ------------------------ |
+| `connectMs`    | Opening the connection, TLS included               | 10 s                     |
+| `firstByteMs`  | A streamed request, until the response headers     | 300 s (Ollama: 600 s)    |
+| `requestMs`    | A request that is not streamed, until the answer   | 600 s                    |
+| `streamIdleMs` | The longest silence between two chunks of a stream | 300 s (Anthropic: 120 s) |
+
+They are enforced by the HTTP client (undici) on the socket, not by a timer
+per chunk in the gateway. undici sets timeouts per connection pool, so the
+gateway keeps one pool per distinct set of values. undici checks its header
+and body timers about twice a second: a timeout fires up to a second late,
+which does not matter at these sizes and does mean values under a second are
+not honoured exactly.
+
+A request that times out while connecting was never sent and is retried like
+any connection failure. A request that times out **after it was sent** is not
+retried and does not fall back to another model: the provider may still be
+generating, and billing, the answer, and a second call would be paid on top
+of it. The client gets the surface's error with status 500.
+
+### Frame size
+
+The SSE reframer holds at most 32 MiB of text for one unfinished frame
+(`DEFAULT_MAX_FRAME_CHARS`). A stream that never sends a blank line would
+otherwise grow the buffer until the process ran out of memory; past the limit
+the stream fails as described above. The reframer searches only the text that
+just arrived, so a large frame delivered in many chunks costs time in
+proportion to its size.

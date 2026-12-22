@@ -386,7 +386,12 @@ describe('client disconnect that aborts the upstream (Task 54.3)', () => {
           }
         }
       })(),
-    ).rejects.toThrow(/aborted/);
+    ).rejects.toMatchObject({
+      name: 'UpstreamStreamError',
+      cause: expect.objectContaining({
+        message: expect.stringMatching(/aborted/),
+      }),
+    });
     expect(events).toHaveLength(1);
     expect(events[0].outcome).toBe('client_cancelled');
     expect(events[0].provenance).toBe('abort-estimated');

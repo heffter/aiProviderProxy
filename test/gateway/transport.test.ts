@@ -139,3 +139,106 @@ describe('httpTransport', () => {
     expect(response.stream).toBeDefined();
   });
 });
+
+describe('transport timeouts (Task 104)', () => {
+  const TIMEOUTS = {
+    connectMs: 1_000,
+    firstByteMs: 2_000,
+    requestMs: 3_000,
+    streamIdleMs: 4_000,
+  };
+
+  /** Run one request and return the init the egress fetch was given. */
+  async function initFor(
+    options: Parameters<Transport>[1],
+  ): Promise<Record<string, unknown>> {
+    let seen: Record<string, unknown> = {};
+    const transport = createHttpTransport(async (_url, init) => {
+      seen = init as unknown as Record<string, unknown>;
+      return new Response('{}', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    await transport(REQUEST, options);
+    return seen;
+  }
+
+  it('waits firstByteMs for headers and streamIdleMs between chunks of a stream', async () => {
+    const init = await initFor({ stream: true, timeouts: TIMEOUTS });
+    expect(init.timeouts).toEqual({
+      connectMs: 1_000,
+      headersMs: 2_000,
+      bodyMs: 4_000,
+    });
+  });
+
+  it('waits requestMs for a buffered answer', async () => {
+    const init = await initFor({ timeouts: TIMEOUTS });
+    expect(init.timeouts).toEqual({
+      connectMs: 1_000,
+      headersMs: 3_000,
+      bodyMs: 3_000,
+    });
+  });
+
+  it('sets no timeouts when the caller gave none', async () => {
+    const init = await initFor({ stream: true });
+    expect('timeouts' in init).toBe(false);
+  });
+});
+
+describe('releasing the upstream body (Task 104)', () => {
+  /** A stream that never ends by itself and records its cancellation. */
+  function endless(): {
+    body: ReadableStream<Uint8Array>;
+    cancelled: () => boolean;
+  } {
+    let cancelled = false;
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(encoder.encode('data: x\n\n'));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    return { body, cancelled: () => cancelled };
+  }
+
+  it('cancels the upstream body when the consumer stops early', async () => {
+    const { body, cancelled } = endless();
+    stubFetch(
+      new Response(body, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+    const response = await httpTransport(REQUEST, { stream: true });
+    for await (const _ of response.stream!) {
+      break; // the client disconnected
+    }
+    // Releasing the reader alone would leave the provider generating.
+    expect(cancelled()).toBe(true);
+  });
+
+  it('cancels the upstream body when the consumer throws', async () => {
+    const { body, cancelled } = endless();
+    stubFetch(
+      new Response(body, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+    const response = await httpTransport(REQUEST, { stream: true });
+    await expect(
+      (async () => {
+        for await (const _ of response.stream!) {
+          throw new Error('downstream failed');
+        }
+      })(),
+    ).rejects.toThrow('downstream failed');
+    expect(cancelled()).toBe(true);
+  });
+});
