@@ -181,6 +181,12 @@ warning.
   management, dashboard and memory endpoint then requires that token (compared
   in constant time; only `/health` and `/healthz` stay open). Clients send it in the `x-aipp-token` header or as their API key; the
   gateway strips it before anything is forwarded upstream.
+- **Closed to web pages.** A page in your browser cannot use a loopback
+  gateway: requests with a foreign `Host` (DNS rebinding) or `Origin`
+  (cross-site) are refused, and POST bodies must be sent as
+  `application/json`. See `server.allowedHosts`, `server.allowedOrigins` and
+  `server.requireJsonContentType` in
+  [docs/configuration.md](docs/configuration.md).
 - **SSRF-safe.** Provider base URLs, the Tokemetry endpoint and the alert
   webhook must be https public hosts; private, loopback, or metadata addresses
   require an explicit opt-in. The check is repeated at connect time on the

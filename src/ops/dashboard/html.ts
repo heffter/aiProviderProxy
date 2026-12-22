@@ -36,7 +36,9 @@ export function dashboardHtml(): string {
 <table id="runs"><thead><tr><th>time</th><th>provider</th><th>model</th><th>outcome</th><th>tokens</th><th>cost</th></tr></thead><tbody></tbody></table>
 <script>
 async function j(u){ const r = await fetch(u); if(!r.ok) throw new Error(u+': '+r.status); return r.json(); }
-// Window names come from upstream headers: escape them before display.
+// Every value that came from a request, a response or the log is escaped
+// before it is put into the page (Task 93): model names and outcomes are
+// client- or upstream-influenced.
 function esc(v){ return String(v).replace(/[&<>"']/g,function(c){ return '&#'+c.charCodeAt(0)+';'; }); }
 function card(l,n){ return '<div class="card"><div class="n">'+n+'</div><div class="l">'+l+'</div></div>'; }
 async function refresh(){
@@ -65,9 +67,9 @@ async function refresh(){
       '<div class="card"><div class="n '+(e.healthy?'ok':'bad')+'">'+(e.healthy?'healthy':'degraded')+'</div><div class="l">status</div></div>';
     const runs = await j('/api/runs');
     document.querySelector('#runs tbody').innerHTML = runs.map(function(r){
-      return '<tr><td>'+r.timestamp+'</td><td>'+r.provider+'</td><td>'+r.routedModel+'</td>'+
-        '<td class="'+(r.success?'ok':'bad')+'">'+r.outcome+'</td>'+
-        '<td>'+(r.inputTokens==null?'?':r.inputTokens)+'/'+(r.outputTokens==null?'?':r.outputTokens)+'</td><td>'+((r.costEstimateUsd||0).toFixed(4))+'</td></tr>';
+      return '<tr><td>'+esc(r.timestamp)+'</td><td>'+esc(r.provider)+'</td><td>'+esc(r.routedModel)+'</td>'+
+        '<td class="'+(r.success?'ok':'bad')+'">'+esc(r.outcome)+'</td>'+
+        '<td>'+(r.inputTokens==null?'?':esc(r.inputTokens))+'/'+(r.outputTokens==null?'?':esc(r.outputTokens))+'</td><td>'+esc((Number(r.costEstimateUsd)||0).toFixed(4))+'</td></tr>';
     }).join('');
   } catch (err) { console.error(err); }
 }

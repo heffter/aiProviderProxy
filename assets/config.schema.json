@@ -97,6 +97,26 @@
               "type": "null"
             }
           ]
+        },
+        "allowedHosts": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "allowedOrigins": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "requireJsonContentType": {
+          "default": true,
+          "type": "boolean"
         }
       },
       "additionalProperties": {}

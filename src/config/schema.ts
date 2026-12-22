@@ -57,6 +57,23 @@ export const serverSchema = z
       .union([z.string().min(1), credentialRefSchema])
       .nullable()
       .default(null),
+    /**
+     * Extra names clients may use for a loopback-bound gateway in the `Host`
+     * header, besides 127.0.0.1, localhost and ::1 (Task 93). A name that is
+     * not listed is refused, which is what stops DNS rebinding.
+     */
+    allowedHosts: z.array(z.string().min(1)).default([]),
+    /**
+     * Browser origins (scheme://host[:port]) allowed to call the gateway.
+     * Empty by default: a request carrying any other `Origin` header than
+     * the gateway's own is refused (Task 93).
+     */
+    allowedOrigins: z.array(z.string().min(1)).default([]),
+    /**
+     * Require `content-type: application/json` on POST requests (Task 93).
+     * A cross-site browser form or no-cors fetch cannot send that type.
+     */
+    requireJsonContentType: z.boolean().default(true),
   })
   .passthrough();
 

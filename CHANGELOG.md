@@ -6,6 +6,16 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Browser-attack guard on the listener (Task 93). A loopback gateway now
+  refuses requests whose `Host` is not a loopback name (DNS rebinding, 403),
+  requests carrying a foreign `Origin` (cross-site, 403) and POST requests
+  not sent as `application/json` (415). New settings `server.allowedHosts`,
+  `server.allowedOrigins` and `server.requireJsonContentType`. The dashboard
+  escapes every value it shows and is served with a Content-Security-Policy.
+  **Behaviour change:** a client that POSTs without
+  `content-type: application/json` (for example `curl -d` with no header) is
+  now refused; add the header or set `server.requireJsonContentType` to
+  `false`. A malformed run id on `/api/runs/<id>` answers 400, not 500.
 - Claude Code proxy mode, with Remote Control (Task 82, D-022). aipp runs a
   local HTTPS proxy (`proxy` config, `127.0.0.1:4101`, on by default) and
   `aipp connect claude` now points Claude Code at it with `HTTPS_PROXY`,

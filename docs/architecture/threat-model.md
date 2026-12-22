@@ -81,6 +81,39 @@ Controls:
   nothing on a non-loopback host refuses to start. Inline tokens still load but
   log a deprecation warning.
 
+### 3a. Web pages in the owner's browser (loopback deployment)
+
+A loopback-bound gateway needs no token, and a page open in the owner's
+browser is a local caller. Two attacks follow.
+
+- **Cross-site request.** A page sends a "simple" POST (no CORS preflight) to
+  `/v1/messages`, `/v1/chat/completions` or `/api/council`. It cannot read
+  the answer, but the request would spend the configured provider keys.
+- **DNS rebinding.** A public hostname is re-pointed at `127.0.0.1`, which
+  makes the page same-origin with the gateway. It could then read
+  `/api/runs`, which holds logged prompts and responses.
+
+Controls (Task 93, `src/gateway/request-guard.ts`), applied at the socket
+before any body is read:
+
+- On a loopback bind the `Host` header must name `127.0.0.1`, `localhost`,
+  `::1`, the configured `server.host` or an entry of `server.allowedHosts`.
+  A rebinding request carries the attacker's hostname and gets 403.
+- A request with an `Origin` header is refused with 403 unless the origin is
+  the gateway's own or listed in `server.allowedOrigins`. Browsers attach
+  `Origin` to every cross-site POST; command-line clients and SDKs send none.
+- POST requests must send `content-type: application/json`
+  (`server.requireJsonContentType`), a type a cross-site form or no-cors fetch
+  cannot send. Others get 415.
+- The dashboard page escapes every value it displays and is served with a
+  Content-Security-Policy that allows only its inline script and style and
+  connections to the gateway itself, and forbids framing.
+
+`/health` and `/healthz` are exempt; they return nothing private.
+
+Residual risk: any local process can still use a loopback gateway without
+identifying itself. Per-tool local keys (Task 122) close that.
+
 ### 4. SSRF via outbound URLs (providers, Tokemetry, alert webhook)
 
 Threat: a configured URL points the gateway (and its credentials) at an

@@ -233,6 +233,7 @@ import {
 } from '../routing/overflow.js';
 import type { Complexity } from '../routing/complexity.js';
 import type { ProviderLimitTracker } from '../ops/limits/provider-limits.js';
+import { guardRequest } from './request-guard.js';
 import {
   applyTransformHeader,
   nativeBody,
@@ -619,6 +620,15 @@ function inferenceUnauthorized(path: string): GatewayResponse {
   return errorResponse(anthropicError('authentication_error', message));
 }
 
+/**
+ * Content-Security-Policy for the dashboard page (Task 93). The page carries
+ * its script and style inline and talks only to this gateway.
+ */
+const DASHBOARD_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+  "connect-src 'self'; base-uri 'none'; form-action 'none'; " +
+  "frame-ancestors 'none'";
+
 /** Query-string value from a URL, or undefined. */
 function queryParam(url: string, name: string): string | undefined {
   const q = url.split('?')[1];
@@ -628,7 +638,12 @@ function queryParam(url: string, name: string): string | undefined {
   for (const pair of q.split('&')) {
     const [k, v] = pair.split('=');
     if (k === name) {
-      return v ? decodeURIComponent(v) : '';
+      try {
+        return v ? decodeURIComponent(v) : '';
+      } catch {
+        // Malformed percent-encoding: treat as absent, never a 500.
+        return undefined;
+      }
     }
   }
   return undefined;
@@ -2196,7 +2211,14 @@ export class Gateway {
       }
       return {
         status: 200,
-        headers: { 'content-type': 'text/html; charset=utf-8' },
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          // The page is self-contained: inline script and style only, and it
+          // may fetch nothing but this gateway's own API (Task 93).
+          'content-security-policy': DASHBOARD_CSP,
+          'x-content-type-options': 'nosniff',
+          'x-frame-options': 'DENY',
+        },
         body: dashboardHtml(),
       };
     }
@@ -2237,7 +2259,12 @@ export class Gateway {
       return json(200, await listRuns(historyPath, contentOn));
     }
     if (path.startsWith('/api/runs/')) {
-      const id = decodeURIComponent(path.slice('/api/runs/'.length));
+      let id: string;
+      try {
+        id = decodeURIComponent(path.slice('/api/runs/'.length));
+      } catch {
+        return json(400, { error: 'run id is not valid percent-encoding' });
+      }
       const run = await getRun(historyPath, id, contentOn);
       return run ? json(200, run) : json(404, { error: 'run not found' });
     }
@@ -5180,6 +5207,27 @@ export class Gateway {
           controller.abort();
         }
       });
+      // Task 93: refuse browser-borne requests (cross-site POST, DNS
+      // rebinding) before any body is read or any credential is spent.
+      const refusal = guardRequest(
+        {
+          method: req.method ?? 'GET',
+          path: (req.url ?? '/').split('?')[0],
+          host: req.headers.host,
+          origin: req.headers.origin,
+          contentType: req.headers['content-type'],
+          rawRelay: isCodexPath(req.url ?? ''),
+        },
+        this.deps.config,
+      );
+      if (refusal) {
+        req.resume();
+        res.writeHead(refusal.status, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify(anthropicError('permission_error', refusal.message)),
+        );
+        return;
+      }
       const maxBytes = this.deps.limits?.maxBytes ?? MAX_REQUEST_BYTES;
       // Task 47: a ChatGPT-login Codex's own traffic is forwarded as raw
       // bytes (its bodies are compressed), so it skips the text intake.
