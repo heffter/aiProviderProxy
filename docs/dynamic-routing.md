@@ -231,7 +231,16 @@ How a moved session runs:
 
 `routing.dynamic.overflowMonthlyUsd` (60 by default, the owner's cap) limits
 what overflow may spend in a UTC calendar month. Only overflow attempts
-count, kept in `overflow-spend.json`. At the cap:
+count, kept in `overflow-spend.json`.
+
+An overflow hop reserves its estimated worst-case cost against the cap
+before it is sent, and the reservation is replaced by the real cost when
+the attempt ends (Task 102). The cap is compared with booked spend plus the
+open reservations, so requests in flight at once cannot pass it together.
+Like the budget ceilings it is a soft limit: the hop that crosses the cap
+is still sent, the next one is not. Reservations are held in memory, belong
+to the running process and are dropped after 30 minutes if an attempt never
+reports back. At the cap:
 
 - a new session stays on the subscription (`cap`);
 - a session already moved is refused with `429 rate_limit_error`:

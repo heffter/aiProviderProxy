@@ -199,6 +199,7 @@ import {
   chatToAnthropicStream,
   chatToResponsesStream,
   observeVerbatimStream,
+  withoutChatUsageFrames,
   type StreamCompletion,
 } from './stream-pipeline.js';
 import type { UsageProvenance } from '../lifecycle/usage-event.js';
@@ -1480,25 +1481,78 @@ export class Gateway {
   private async admitHop(
     attempt: { attemptId: string },
     logicalRequestId: string,
-    hop: { provider: string; model: string; body: unknown },
+    hop: {
+      provider: string;
+      model: string;
+      body: unknown;
+      fallbackTrigger?: FallbackTrigger;
+    },
     credentialClass: CredentialClass,
     signal: AbortSignal | undefined,
   ): Promise<HopRefusal | undefined> {
+    if (credentialClass === 'subscription') {
+      return undefined;
+    }
+    // Task 102: an overflow hop reserves against the monthly overflow cap
+    // before it is sent, so requests in flight at once cannot pass it
+    // together. Released again when the hop is not sent after all.
+    const overflow =
+      hop.fallbackTrigger === 'overflow' ? this.deps.overflowSpend : undefined;
+    if (overflow) {
+      const cap = this.deps.config.routing.dynamic.overflowMonthlyUsd;
+      if (!overflow.tryReserve(attempt.attemptId, hop, cap)) {
+        return {
+          kind: 'blocked',
+          outcome: 'budget_exceeded',
+          message:
+            `Overflow budget reached: $${overflow.spent().toFixed(2)} of the ` +
+            `$${cap.toFixed(2)} monthly overflow cap ` +
+            '(routing.dynamic.overflowMonthlyUsd), counting requests in flight.',
+        };
+      }
+    }
+    const refusal = await this.admitToBudget(
+      attempt,
+      logicalRequestId,
+      hop,
+      signal,
+    );
+    if (refusal) {
+      overflow?.release(attempt.attemptId);
+    }
+    return refusal;
+  }
+
+  /** The spend ledger's part of {@link admitHop}; nothing without a budget. */
+  private async admitToBudget(
+    attempt: { attemptId: string },
+    logicalRequestId: string,
+    hop: { provider: string; model: string; body: unknown },
+    signal: AbortSignal | undefined,
+  ): Promise<HopRefusal | undefined> {
     const budget = this.deps.budget;
-    if (!budget || credentialClass === 'subscription') {
+    if (!budget) {
       return undefined;
     }
     try {
+      const assessed = budget.assessHop(hop.provider, hop.model, hop.body);
+      if (budget.refusesUnpriced(hop.provider, hop.model)) {
+        // Task 102: with budget.unpriced.action "refuse", a model the price
+        // snapshot does not know is not sent to at all.
+        return {
+          kind: 'blocked',
+          outcome: 'budget_exceeded',
+          message:
+            `No price is known for ${hop.provider}/${hop.model}, and ` +
+            'budget.unpriced.action is "refuse"; request blocked.',
+        };
+      }
       const result = await budget.admit({
         attemptId: attempt.attemptId,
         logicalRequestId,
         provider: hop.provider,
         model: hop.model,
-        liabilityUsd: budget.estimateLiability(
-          hop.provider,
-          hop.model,
-          hop.body,
-        ),
+        liabilityUsd: assessed.usd,
         // Sent right after: the intent commits with the admission (one fsync).
         dispatchNow: true,
       });
@@ -3356,20 +3410,23 @@ export class Gateway {
       transforms = [...outbound.transforms, ...declared];
 
       // Task 36: soft admission, then the dispatch intent, right before send.
-      // Without a budget nothing is awaited, so dispatch timing is unchanged.
-      const refusal = this.deps.budget
-        ? await this.admitHop(
-            attempt,
-            ctx.logicalRequestId,
-            {
-              provider: hop.provider,
-              model: hop.model,
-              body: providerRequest.body,
-            },
-            hopAuth.credentialClass,
-            request.signal,
-          )
-        : undefined;
+      // Without a budget (or the overflow cap, Task 102) nothing is awaited,
+      // so dispatch timing is unchanged.
+      const refusal =
+        this.deps.budget || this.deps.overflowSpend
+          ? await this.admitHop(
+              attempt,
+              ctx.logicalRequestId,
+              {
+                provider: hop.provider,
+                model: hop.model,
+                body: providerRequest.body,
+                fallbackTrigger: hop.fallbackTrigger,
+              },
+              hopAuth.credentialClass,
+              request.signal,
+            )
+          : undefined;
       if (refusal) {
         const terminal =
           refusal.kind === 'cancelled' ? 'client_cancelled' : 'policy_rejected';
@@ -4259,20 +4316,23 @@ export class Gateway {
       outbound.transforms.push(...declared);
 
       // Task 36: soft admission, then the dispatch intent, right before send.
-      // Without a budget nothing is awaited, so dispatch timing is unchanged.
-      const refusal = this.deps.budget
-        ? await this.admitHop(
-            attempt,
-            ctx.logicalRequestId,
-            {
-              provider: resolved.provider,
-              model: resolved.model,
-              body: providerRequest.body,
-            },
-            hopAuth.credentialClass,
-            request.signal,
-          )
-        : undefined;
+      // Without a budget (or the overflow cap, Task 102) nothing is awaited,
+      // so dispatch timing is unchanged.
+      const refusal =
+        this.deps.budget || this.deps.overflowSpend
+          ? await this.admitHop(
+              attempt,
+              ctx.logicalRequestId,
+              {
+                provider: resolved.provider,
+                model: resolved.model,
+                body: providerRequest.body,
+                fallbackTrigger: resolved.fallbackTrigger,
+              },
+              hopAuth.credentialClass,
+              request.signal,
+            )
+          : undefined;
       if (refusal) {
         const terminal =
           refusal.kind === 'cancelled' ? 'client_cancelled' : 'policy_rejected';
@@ -4818,6 +4878,21 @@ export class Gateway {
       // Ollama have no incremental translator yet and stay non-streaming: their
       // transcript is reconstructed from the completed chat.completion.
       const streamAnthropic = chatMode === 'anthropic' && parsed.request.stream;
+      // Task 102: a relayed chat stream reports its token usage only when
+      // asked. A client that did not ask left the gateway with no usage at
+      // all: nothing booked, and the hop's reservation open as uncertain.
+      // The gateway asks on the client's behalf and takes the extra chunk
+      // out of the stream again.
+      const clientStreamOptions = (
+        parsed.request.raw as {
+          stream_options?: Record<string, unknown> | null;
+        }
+      ).stream_options;
+      const usageInjected =
+        chatMode === 'verbatim' &&
+        parsed.request.stream &&
+        this.deps.config.protocols.chatStreamUsage &&
+        clientStreamOptions?.include_usage !== true;
       const chatTranslation =
         chatMode === 'anthropic'
           ? translateChatRequest(parsed.request, resolved.model, {
@@ -4833,7 +4908,18 @@ export class Gateway {
           ? {
               model: resolved.model,
               stream: parsed.request.stream,
-              body: { ...parsed.request.raw, model: resolved.model },
+              body: {
+                ...parsed.request.raw,
+                model: resolved.model,
+                ...(usageInjected
+                  ? {
+                      stream_options: {
+                        ...(clientStreamOptions ?? {}),
+                        include_usage: true,
+                      },
+                    }
+                  : {}),
+              },
               headers: hopAuth.headers,
               upstreamProtocol: 'openai_chat',
             }
@@ -4874,6 +4960,7 @@ export class Gateway {
           ? nativeBody(request.body, serialized.body ?? '', {
               model: resolved.fallbackTrigger ?? 'alias',
               ...(toolsDeniedHeader ? { tools: 'policy' } : {}),
+              ...(usageInjected ? { stream_options: 'usage' } : {}),
             })
           : {
               body: serialized.body ?? '',
@@ -4889,20 +4976,23 @@ export class Gateway {
             };
 
       // Task 36: soft admission, then the dispatch intent, right before send.
-      // Without a budget nothing is awaited, so dispatch timing is unchanged.
-      const refusal = this.deps.budget
-        ? await this.admitHop(
-            attempt,
-            ctx.logicalRequestId,
-            {
-              provider: resolved.provider,
-              model: resolved.model,
-              body: providerRequest.body,
-            },
-            hopAuth.credentialClass,
-            request.signal,
-          )
-        : undefined;
+      // Without a budget (or the overflow cap, Task 102) nothing is awaited,
+      // so dispatch timing is unchanged.
+      const refusal =
+        this.deps.budget || this.deps.overflowSpend
+          ? await this.admitHop(
+              attempt,
+              ctx.logicalRequestId,
+              {
+                provider: resolved.provider,
+                model: resolved.model,
+                body: providerRequest.body,
+                fallbackTrigger: resolved.fallbackTrigger,
+              },
+              hopAuth.credentialClass,
+              request.signal,
+            )
+          : undefined;
       if (refusal) {
         const terminal =
           refusal.kind === 'cancelled' ? 'client_cancelled' : 'policy_rejected';
@@ -5103,6 +5193,7 @@ export class Gateway {
             stream: observeVerbatimStream(transportResponse.stream, {
               adapter,
               protocol: 'openai_chat',
+              dropUsageChunk: usageInjected,
               onComplete: this.emitOnStreamEnd(
                 emitSuccess,
                 captureResponse,
@@ -5118,7 +5209,10 @@ export class Gateway {
         return {
           status: 200,
           headers: outHeaders,
-          body: transportResponse.body,
+          // A buffered transcript loses the injected usage chunk as well.
+          body: usageInjected
+            ? withoutChatUsageFrames(transportResponse.body)
+            : transportResponse.body,
         };
       }
 

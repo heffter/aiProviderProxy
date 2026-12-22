@@ -9,7 +9,9 @@
  * one breach action (block, the default, or warn/downgrade/alert).
  *
  * Cost is derived from token counts against the local Tokemetry price snapshot
- * (Task 25); an unpriced event is counted, never booked as $0. Admission is
+ * (Task 25). A model without a price is reserved and booked at a fallback
+ * price (unpriced.ts, Task 102); only when there is nothing to fall back on
+ * is an event counted as unpriced, and never booked as $0. Admission is
  * best-effort: liability is an estimate, so this is not a spend guarantee.
  */
 
@@ -18,13 +20,25 @@ import type Database from 'better-sqlite3';
 import { applySqlitePragmas, openDb } from '../sqlite.js';
 import { dataFile } from '../trackers/paths.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
-import { priceUsage, type PriceSnapshot } from '../pricing/snapshot.js';
+import {
+  priceUsage,
+  ratesFor,
+  type PriceSnapshot,
+} from '../pricing/snapshot.js';
 import type { PricingStats, PriceSource } from '../pricing/store.js';
 import {
+  assessLiability,
   DEFAULT_LIABILITY_SETTINGS,
-  estimateLiability,
   type LiabilitySettings,
 } from './liability.js';
+import {
+  combineBasis,
+  DEFAULT_UNPRICED_SETTINGS,
+  priceWithFallback,
+  type PriceBasis,
+  type PricedUsage,
+  type UnpricedSettings,
+} from './unpriced.js';
 import {
   ceilingReached,
   decideBreach,
@@ -34,33 +48,38 @@ import {
   type WindowTotals,
 } from './ledger.js';
 
+/** The fields of a usage event its cost is derived from. */
+type PricedEvent = Pick<
+  CanonicalUsageEvent,
+  | 'provider'
+  | 'nativeModel'
+  | 'inputTokens'
+  | 'outputTokens'
+  | 'cacheReadTokens'
+  | 'cacheWriteShortTokens'
+  | 'cacheWriteLongTokens'
+  | 'costEstimateUsd'
+  | 'subInferences'
+>;
+
 /**
- * Estimated cost of a usage event with known token counts, from the local
- * Tokemetry price snapshot (Task 25; D-013): the executor's tokens at the
- * event model's price plus each advisor sub-inference at its own model's price
- * (Task 32.4; errata E-02). A provider-reported cost wins. Returns undefined
- * when anything billed is unpriced: an unpriced model is never $0.
+ * The cost of a usage event and where the price came from (Task 102): the
+ * executor's tokens at the event model's price plus each advisor
+ * sub-inference at its own model's price (Task 32.4; errata E-02). A
+ * provider-reported cost wins. With `unpriced` settings a missing price is
+ * replaced by the fallback price; without them a missing price leaves the
+ * event unpriced, as before Task 102.
  */
-export function estimateEventCost(
-  event: Pick<
-    CanonicalUsageEvent,
-    | 'provider'
-    | 'nativeModel'
-    | 'inputTokens'
-    | 'outputTokens'
-    | 'cacheReadTokens'
-    | 'cacheWriteShortTokens'
-    | 'cacheWriteLongTokens'
-    | 'costEstimateUsd'
-    | 'subInferences'
-  >,
+export function priceEvent(
+  event: PricedEvent,
   snapshot: PriceSnapshot | undefined,
-): number | undefined {
+  unpriced?: UnpricedSettings,
+): PricedUsage {
   if (event.costEstimateUsd !== undefined) {
-    return event.costEstimateUsd;
+    return { usd: event.costEstimateUsd, basis: 'snapshot' };
   }
   if (event.inputTokens === null || event.outputTokens === null) {
-    return undefined;
+    return { usd: undefined, basis: 'unpriced' };
   }
   // Zero tokens cost nothing at any price (a complete upstream error is an
   // estimated zero, Q12), so a missing price must not make it unpriced.
@@ -72,9 +91,16 @@ export function estimateEventCost(
     !event.cacheWriteLongTokens &&
     !event.subInferences?.length
   ) {
-    return 0;
+    return { usd: 0, basis: 'snapshot' };
   }
-  let cost = priceUsage(snapshot, {
+  const price = (usage: Parameters<typeof priceUsage>[1]): PricedUsage => {
+    if (unpriced) {
+      return priceWithFallback(snapshot, usage, unpriced);
+    }
+    const usd = priceUsage(snapshot, usage);
+    return { usd, basis: usd === undefined ? 'unpriced' : 'snapshot' };
+  };
+  let total = price({
     provider: event.provider,
     model: event.nativeModel,
     inputTokens: event.inputTokens,
@@ -84,11 +110,11 @@ export function estimateEventCost(
     cacheWriteLongTokens: event.cacheWriteLongTokens ?? 0,
   });
   for (const sub of event.subInferences ?? []) {
-    if (cost === undefined) {
-      return undefined;
+    if (total.usd === undefined) {
+      break;
     }
     // Advisor iterations run on the same provider as the executor.
-    const subCost = priceUsage(snapshot, {
+    const part = price({
       provider: event.provider,
       model: sub.model,
       inputTokens: sub.inputTokens,
@@ -96,9 +122,26 @@ export function estimateEventCost(
       cacheReadTokens: sub.cacheReadTokens,
       cacheWriteShortTokens: sub.cacheWriteTokens,
     });
-    cost = subCost === undefined ? undefined : cost + subCost;
+    const basis: PriceBasis = combineBasis(total.basis, part.basis);
+    total =
+      part.usd === undefined
+        ? { usd: undefined, basis: 'unpriced' }
+        : { usd: total.usd + part.usd, basis };
   }
-  return cost;
+  return total;
+}
+
+/**
+ * {@link priceEvent} as a number: the estimated cost of a usage event, or
+ * undefined when anything billed has no price (and, with `unpriced`
+ * settings, no fallback either). An unpriced model is never $0.
+ */
+export function estimateEventCost(
+  event: PricedEvent,
+  snapshot: PriceSnapshot | undefined,
+  unpriced?: UnpricedSettings,
+): number | undefined {
+  return priceEvent(event, snapshot, unpriced).usd;
 }
 
 /** The UTC day window key (YYYY-MM-DD) for a timestamp. */
@@ -129,6 +172,8 @@ export interface BudgetConfig {
   alertThresholds: number[];
   /** How admission estimates a hop's worst-case cost (Task 36). */
   admission?: LiabilitySettings;
+  /** What a model without a price costs (Task 102); see unpriced.ts. */
+  unpriced?: UnpricedSettings;
   /**
    * Ledger rows older than this many days are compacted (Task 57). Default
    * {@link DEFAULT_RETENTION_DAYS}.
@@ -216,8 +261,17 @@ export interface BudgetStatus {
    * (unpriced parts excluded). Never part of the spend above.
    */
   subscriptionEquivalentUsd: number;
-  /** Events whose model has no price in the snapshot; their spend is unknown. */
+  /**
+   * Events this UTC month that could not be priced at all, fallback
+   * included; their spend is unknown and not booked. Read from the ledger,
+   * so it survives a restart and counts every process (Task 102).
+   */
   unpricedEvents: number;
+  /**
+   * Events this UTC month booked at a fallback price because the snapshot
+   * had none (Task 102). Their booked spend is an upper estimate.
+   */
+  fallbackPricedEvents: number;
   /** Price snapshot health (Task 25); absent when no price source is wired. */
   pricing?: PricingStats;
   /** Reservations left open by a previous run, settled at startup (Task 36). */
@@ -285,8 +339,9 @@ export interface BudgetAlertTarget {
   fireBreach(breachType: string, currentSpend: number, limit: number): unknown;
 }
 
-/** `model` value of the offsetting rows written by {@link BudgetManager.reset}. */
-export const RESET_ADJUSTMENT_MODEL = 'adjustment:reset';
+/** Ledger counter names (per day; see SqliteLedgerStore.bumpCounter). */
+const UNPRICED_COUNTER = 'unpriced_events';
+const FALLBACK_COUNTER = 'fallback_priced_events';
 
 /** A hop asking for admission (Task 36). */
 export interface HopAdmission {
@@ -295,7 +350,10 @@ export interface HopAdmission {
   logicalRequestId: string;
   provider: string;
   model: string;
-  /** Estimated worst-case cost, or undefined when the model is unpriced. */
+  /**
+   * Estimated worst-case cost, or undefined when the model has no price and
+   * no fallback (then nothing is reserved).
+   */
   liabilityUsd: number | undefined;
   /** Commit the dispatch intent with the admission (sent right after). */
   dispatchNow?: boolean;
@@ -338,7 +396,10 @@ export class BudgetManager {
   private readonly busyRetryDelayMs: number;
   private readonly sleep: (ms: number) => Promise<void>;
   private subscriptionEquivalentUsd = 0;
-  private unpricedEvents = 0;
+  /** Set by {@link close}; the ledger is not read after it. */
+  private closed = false;
+  /** The ledger's data version when the totals were last read (Task 102). */
+  private seenDataVersion = -1;
   private recovered = { released: 0, uncertain: 0 };
   private readonly bootStaleMs: number;
   private readonly compactIntervalMs: number;
@@ -448,10 +509,19 @@ export class BudgetManager {
     const nowMs = this.now();
     this.dailyKey = dailyWindow(nowMs);
     this.hourlyKey = hourlyWindow(nowMs);
+    // Read before the totals: a commit between the two reads is then seen
+    // as a change next time, never missed.
+    this.seenDataVersion = this.ledgerStore.dataVersion();
     this.totalsCache = this.ledgerStore.totals(this.dailyKey, this.hourlyKey);
   }
 
-  /** Roll the windows forward when the wall clock crosses a boundary. */
+  /**
+   * Bring the cached totals up to date: roll the windows forward when the
+   * wall clock crosses a boundary, and re-read them when another process
+   * has written to the ledger since (Task 102). Before, a second process's
+   * spend was seen only at the next hour, so `check()`, the downgrade and
+   * the status could report a ceiling as not reached when it was.
+   */
   private ensureWindows(): void {
     const nowMs = this.now();
     if (dailyWindow(nowMs) !== this.dailyKey) {
@@ -462,7 +532,26 @@ export class BudgetManager {
       hourlyWindow(nowMs) !== this.hourlyKey
     ) {
       this.refreshWindows();
+      return;
     }
+    if (this.closed) {
+      return; // a late read during shutdown keeps the last totals
+    }
+    try {
+      if (this.ledgerStore.dataVersion() !== this.seenDataVersion) {
+        this.refreshWindows();
+      }
+    } catch (err) {
+      // A busy ledger keeps the cache; admission reads the ledger itself.
+      if (!(err instanceof LedgerBusyError)) {
+        throw err;
+      }
+    }
+  }
+
+  /** The settings for models without a price. */
+  private get unpriced(): UnpricedSettings {
+    return this.config.unpriced ?? DEFAULT_UNPRICED_SETTINGS;
   }
 
   /** Booked spend plus open liability in the daily window. */
@@ -609,20 +698,47 @@ export class BudgetManager {
   }
 
   /**
-   * A hop's worst-case cost from the price snapshot and its body, or
-   * undefined when the model is unpriced (admitted with no liability).
+   * A hop's worst-case cost from the price snapshot and its body, and where
+   * the price came from (Task 102). `usd` is undefined only when the model
+   * has no price and nothing to fall back on.
    */
+  assessHop(provider: string, model: string, body: unknown): PricedUsage {
+    this.pricing?.refreshIfExpired();
+    return assessLiability(
+      this.pricing?.current(),
+      { provider, model, body },
+      this.config.admission ?? DEFAULT_LIABILITY_SETTINGS,
+      this.unpriced,
+    );
+  }
+
+  /** {@link assessHop} as a number. */
   estimateLiability(
     provider: string,
     model: string,
     body: unknown,
   ): number | undefined {
+    return this.assessHop(provider, model, body).usd;
+  }
+
+  /**
+   * Whether a hop to `provider/model` must not be sent: budgets are on,
+   * `budget.unpriced.action` is `refuse`, the provider is not a free one,
+   * and the snapshot has no input and output price for the model itself. A
+   * priced model that only lacks a cache price is sent.
+   */
+  refusesUnpriced(provider: string, model: string): boolean {
+    if (
+      !this.config.enabled ||
+      this.unpriced.action !== 'refuse' ||
+      this.unpriced.freeProviders.includes(provider)
+    ) {
+      return false;
+    }
     this.pricing?.refreshIfExpired();
-    return estimateLiability(
-      this.pricing?.current(),
-      { provider, model, body },
-      this.config.admission ?? DEFAULT_LIABILITY_SETTINGS,
-    );
+    const snapshot = this.pricing?.current();
+    const own = snapshot ? ratesFor(snapshot, provider, model) : undefined;
+    return own?.input === undefined || own.output === undefined;
   }
 
   /** Commit the dispatch intent before sending (Task 36). */
@@ -763,16 +879,21 @@ export class BudgetManager {
       event.costEstimateUsd === undefined &&
       (event.inputTokens === null || event.outputTokens === null)
     );
-    const cost = usageKnown
-      ? estimateEventCost(event, this.pricing?.current())
+    const priced = usageKnown
+      ? priceEvent(event, this.pricing?.current(), this.unpriced)
       : undefined;
+    const cost = priced?.usd;
     if (!usageKnown) {
       // Unknown usage (Task 32) is never priced as $0 or guessed; an admitted
       // hop keeps its reserved liability (Task 36).
       this.uncertainEvents += 1;
-    } else if (cost === undefined) {
-      // Unpriced (Task 25): visible as a count, never booked as $0.
-      this.unpricedEvents += 1;
+    } else if (priced?.basis === 'unpriced' || priced?.basis === 'fallback') {
+      // Unpriced (Task 25): visible as a count, never booked as $0. Booked
+      // at a fallback price (Task 102): counted too, the spend is an upper
+      // estimate. Both counts live in the ledger.
+      this.count(
+        priced.basis === 'unpriced' ? UNPRICED_COUNTER : FALLBACK_COUNTER,
+      );
     }
     if (this.config.enabled && event.attemptId) {
       const attemptId = event.attemptId;
@@ -796,6 +917,26 @@ export class BudgetManager {
     }
     if (cost !== undefined && cost > 0) {
       await this.recordSpend(cost, event.nativeModel);
+    }
+  }
+
+  /**
+   * Add one to a ledger counter for today. Written at once, so that a status
+   * read right after the event sees it. A busy ledger is retried in the
+   * background; a counter never fails the settlement that follows it.
+   */
+  private count(name: string): void {
+    this.ensureWindows();
+    const dailyKey = this.dailyKey;
+    try {
+      this.ledgerStore.bumpCounter(name, dailyKey);
+    } catch (err) {
+      if (!(err instanceof LedgerBusyError)) {
+        throw err;
+      }
+      void this.retryBusy(async () =>
+        this.ledgerStore.bumpCounter(name, dailyKey),
+      ).catch(() => undefined);
     }
   }
 
@@ -861,52 +1002,21 @@ export class BudgetManager {
       uncertainEvents: this.uncertainEvents,
       subscriptionEvents: this.subscriptionEvents,
       subscriptionEquivalentUsd: this.subscriptionEquivalentUsd,
-      unpricedEvents: this.unpricedEvents,
+      unpricedEvents: this.ledgerStore.counterForMonth(
+        UNPRICED_COUNTER,
+        this.dailyKey,
+      ),
+      fallbackPricedEvents: this.ledgerStore.counterForMonth(
+        FALLBACK_COUNTER,
+        this.dailyKey,
+      ),
       recoveredAtStart: { ...this.recovered },
       ...(this.pricing ? { pricing: this.pricing.stats() } : {}),
     };
   }
 
-  /**
-   * Clear today's booked spend (control-endpoint reset). Spend history is
-   * not deleted (PRD v2.3 s9.4: administrative adjustments are separate
-   * ledger events; past the retention window it is kept as hourly totals,
-   * Task 57): for each hourly window of today an offsetting row
-   * (`model = RESET_ADJUSTMENT_MODEL`, negative amount) brings that hour, and
-   * therefore the day, back to zero. Open liability is untouched: those
-   * requests are still in flight or uncertain.
-   */
-  reset(): void {
-    this.ensureWindows();
-    const totals = this.db
-      .prepare(
-        `SELECT hourly_window, SUM(amount) AS total FROM spend_log
-         WHERE daily_window = ? GROUP BY hourly_window`,
-      )
-      .all(this.dailyKey) as Array<{ hourly_window: string; total: number }>;
-    const insert = this.db.prepare(
-      `INSERT INTO spend_log (amount, model, daily_window, hourly_window, timestamp)
-       VALUES (?, ?, ?, ?, ?)`,
-    );
-    const now = this.now();
-    this.db.transaction(() => {
-      for (const row of totals) {
-        if (row.total !== 0) {
-          insert.run(
-            -row.total,
-            RESET_ADJUSTMENT_MODEL,
-            this.dailyKey,
-            row.hourly_window,
-            now,
-          );
-        }
-      }
-    })();
-    this.firedThresholds.clear();
-    this.refreshWindows();
-  }
-
   close(): void {
+    this.closed = true;
     if (this.timer) {
       clearInterval(this.timer);
     }

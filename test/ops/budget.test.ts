@@ -2,10 +2,14 @@
  * Unified budget manager unit tests (epic AIPP-11, subtask 11.2).
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import {
   BudgetManager,
+  DEFAULT_UNPRICED_SETTINGS,
   estimateEventCost,
   dailyWindow,
   hourlyWindow,
@@ -285,11 +289,65 @@ describe('unification: spend counted once', () => {
     expect(m.getStatus().subscriptionEquivalentUsd).toBeCloseTo(3, 9);
   });
 
-  it('counts an unpriced event instead of booking $0 (Task 25)', () => {
+  // Task 102. Before, a model without a price booked nothing: this very
+  // event left dailySpend at 0 and only raised an in-memory counter.
+  it('books a model without a price at the dearest rate of its provider', () => {
     const m = manager(config({ onBreach: 'warn' }));
     m.recordEvent(usage({ nativeModel: 'claude-opus-9' }));
+    // 1M input tokens at Sonnet's $3, the only Anthropic price known here.
+    expect(m.getStatus().dailySpend).toBeCloseTo(3, 9);
+    expect(m.getStatus().fallbackPricedEvents).toBe(1);
+    expect(m.getStatus().unpricedEvents).toBe(0);
+  });
+
+  it('counts an event with nothing to fall back on, and books no $0', () => {
+    const m = manager(config({ onBreach: 'warn' }));
+    // The snapshot knows no model of this provider at all.
+    m.recordEvent(usage({ provider: 'acme', nativeModel: 'acme-1' }));
     expect(m.getStatus().dailySpend).toBe(0);
     expect(m.getStatus().unpricedEvents).toBe(1);
+    expect(m.getStatus().fallbackPricedEvents).toBe(0);
+  });
+
+  it('uses the configured fallback rate before the provider rate', () => {
+    const m = manager(
+      config({
+        onBreach: 'warn',
+        unpriced: {
+          ...DEFAULT_UNPRICED_SETTINGS,
+          inputUsdPerMTok: 10,
+          outputUsdPerMTok: 30,
+        },
+      }),
+    );
+    m.recordEvent(usage({ provider: 'acme', nativeModel: 'acme-1' }));
+    expect(m.getStatus().dailySpend).toBeCloseTo(10, 9);
+    expect(m.getStatus().fallbackPricedEvents).toBe(1);
+  });
+
+  it('books nothing, and counts nothing, for a free provider', () => {
+    const m = manager(config({ onBreach: 'warn' }));
+    m.recordEvent(usage({ provider: 'ollama', nativeModel: 'llama3.1' }));
+    expect(m.getStatus()).toMatchObject({
+      dailySpend: 0,
+      unpricedEvents: 0,
+      fallbackPricedEvents: 0,
+    });
+  });
+
+  it('prices a missing cache category from the input price', () => {
+    const m = manager(config({ onBreach: 'warn' }));
+    // Sonnet has input and output prices here, none for cache writes.
+    m.recordEvent(usage({ inputTokens: 0, cacheWriteLongTokens: 1_000_000 }));
+    // 1M tokens at 2 x $3.
+    expect(m.getStatus().dailySpend).toBeCloseTo(6, 9);
+    expect(m.getStatus().fallbackPricedEvents).toBe(1);
+  });
+
+  it('does not count a snapshot-priced event as a fallback', () => {
+    const m = manager(config({ onBreach: 'warn' }));
+    m.recordEvent(usage());
+    expect(m.getStatus().fallbackPricedEvents).toBe(0);
   });
 
   it('reports the price snapshot health in its status (Task 25)', () => {
@@ -333,13 +391,156 @@ describe('threshold dedup and config', () => {
   });
 });
 
-describe('status and reset', () => {
-  it('reports percent and clears on reset', () => {
+describe('status', () => {
+  it('reports percent', () => {
     const m = manager(config({ onBreach: 'warn' }));
     m.recordSpend(5, 'x');
     expect(m.getStatus().dailyPercent).toBe(50);
     expect(m.dailyPercent()).toBe(50);
-    m.reset();
-    expect(m.getStatus().dailySpend).toBe(0);
+  });
+});
+
+describe('models without a price at admission (Task 102)', () => {
+  const body = { max_tokens: 1_000_000, messages: [] };
+
+  it('assesses an unknown model at the fallback price, and says so', () => {
+    const m = manager(config());
+    expect(m.assessHop('anthropic', 'claude-opus-9', body)).toEqual({
+      // 1M output tokens at Sonnet's $15.
+      usd: 15,
+      basis: 'fallback',
+    });
+    expect(m.estimateLiability('anthropic', 'claude-opus-9', body)).toBe(15);
+    expect(m.assessHop('anthropic', 'claude-sonnet-4-6', body).basis).toBe(
+      'snapshot',
+    );
+    expect(m.assessHop('ollama', 'llama3.1', body)).toEqual({
+      usd: 0,
+      basis: 'free',
+    });
+    expect(m.assessHop('acme', 'acme-1', body)).toEqual({
+      usd: undefined,
+      basis: 'unpriced',
+    });
+  });
+
+  it('sends such a hop by default', () => {
+    const m = manager(config());
+    expect(m.refusesUnpriced('anthropic', 'claude-opus-9')).toBe(false);
+    expect(m.refusesUnpriced('acme', 'acme-1')).toBe(false);
+  });
+
+  it('refuses it when budget.unpriced.action is refuse', () => {
+    const refuse = { ...DEFAULT_UNPRICED_SETTINGS, action: 'refuse' as const };
+    const m = manager(config({ unpriced: refuse }));
+    expect(m.refusesUnpriced('anthropic', 'claude-opus-9')).toBe(true);
+    expect(m.refusesUnpriced('acme', 'acme-1')).toBe(true);
+    expect(m.refusesUnpriced('anthropic', 'claude-sonnet-4-6')).toBe(false);
+    expect(m.refusesUnpriced('ollama', 'llama3.1')).toBe(false);
+    // Nothing is refused while budgets are off.
+    const off = manager(config({ enabled: false, unpriced: refuse }));
+    expect(off.refusesUnpriced('acme', 'acme-1')).toBe(false);
+    // Without any snapshot every paid model is unpriced.
+    const blind = manager(
+      config({ unpriced: refuse }),
+      { t: T0 },
+      fixedPricing(undefined),
+    );
+    expect(blind.refusesUnpriced('anthropic', 'claude-sonnet-4-6')).toBe(true);
+  });
+
+  it('estimates a request with cache_control as a cache write', () => {
+    const m = manager(config());
+    const text = 'x'.repeat(3_000_000); // 1M tokens at 3 chars per token
+    const plain = {
+      max_tokens: 1,
+      messages: [{ role: 'user', content: text }],
+    };
+    const cached = (ttl?: string) => ({
+      max_tokens: 1,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text,
+              cache_control: { type: 'ephemeral', ...(ttl ? { ttl } : {}) },
+            },
+          ],
+        },
+      ],
+    });
+    const cost = (b: unknown) =>
+      m.estimateLiability('anthropic', 'claude-sonnet-4-6', b) ?? 0;
+    // Fresh input: about $3. A 5-minute write: 1.25x. A 1-hour write: 2x.
+    expect(cost(plain)).toBeCloseTo(3, 1);
+    expect(cost(cached()) / cost(plain)).toBeCloseTo(1.25, 2);
+    expect(cost(cached('1h')) / cost(plain)).toBeCloseTo(2, 2);
+  });
+});
+
+describe('one ledger, two processes (Task 102)', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  const pair = (cfg: BudgetConfig) => {
+    const dir = mkdtempSync(join(tmpdir(), 'aipp-budget-'));
+    dirs.push(dir);
+    const open = () =>
+      new BudgetManager(cfg, {
+        dir,
+        now: () => T0,
+        pricing: fixedPricing(PRICES),
+        heartbeatMs: 0,
+      });
+    return { a: open(), b: open(), open };
+  };
+
+  it('check() sees spend the other process booked', async () => {
+    const { a, b } = pair(config({ dailyUsd: 4, hourlyUsd: 100 }));
+    expect(a.check().breached).toBe(false);
+    await b.recordSpend(4, 'x');
+    // Before Task 102, a kept its own cached totals until the next hour.
+    expect(a.check()).toMatchObject({ breached: true, breachType: 'daily' });
+    expect(a.getStatus().dailySpend).toBe(4);
+    a.close();
+    b.close();
+  });
+
+  it('the downgrade follows the other process too', async () => {
+    const { a, b } = pair(
+      config({ dailyUsd: 4, hourlyUsd: 100, onBreach: 'downgrade' }),
+    );
+    expect(a.breachDowngrade()).toBeUndefined();
+    await b.recordSpend(4, 'x');
+    expect(a.breachDowngrade()).toEqual({
+      model: 'claude-sonnet-4-6',
+      breachType: 'daily',
+    });
+    a.close();
+    b.close();
+  });
+
+  it('the unpriced counters add up across processes and survive a restart', () => {
+    const { a, b, open } = pair(config({ onBreach: 'warn' }));
+    a.recordEvent(usage({ provider: 'acme', nativeModel: 'acme-1' }));
+    b.recordEvent(usage({ provider: 'acme', nativeModel: 'acme-1' }));
+    b.recordEvent(usage({ nativeModel: 'claude-opus-9' }));
+    expect(a.getStatus()).toMatchObject({
+      unpricedEvents: 2,
+      fallbackPricedEvents: 1,
+    });
+    a.close();
+    b.close();
+    const again = open();
+    expect(again.getStatus()).toMatchObject({
+      unpricedEvents: 2,
+      fallbackPricedEvents: 1,
+    });
+    again.close();
   });
 });

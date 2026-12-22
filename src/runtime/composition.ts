@@ -77,6 +77,7 @@ import {
   BudgetManager,
   BudgetSink,
   estimateEventCost,
+  estimateLiability,
   ResponseCache,
   MeshStore,
   MeshSink,
@@ -447,7 +448,9 @@ export function createGatewayRuntime(
       limits: limitedProviders,
       file: dataFile(PROVIDER_LIMITS_FILE, home),
       now,
-      price: (event) => estimateEventCost(event, pricing?.current()),
+      // With the fallback price (Task 102), as the budget books it.
+      price: (event) =>
+        estimateEventCost(event, pricing?.current(), config.budget.unpriced),
       onThreshold: (a) => {
         warn(
           `limits: ${a.provider} at ${a.threshold}% of its ${a.period} budget ` +
@@ -478,7 +481,17 @@ export function createGatewayRuntime(
     overflowSpend = new OverflowSpend({
       file: dataFile(OVERFLOW_SPEND_FILE, home),
       now,
-      price: (event) => estimateEventCost(event, pricing?.current()),
+      // With the fallback price (Task 102): an overflow model the snapshot
+      // does not know still counts against the overflow cap.
+      price: (event) =>
+        estimateEventCost(event, pricing?.current(), config.budget.unpriced),
+      estimate: (hop) =>
+        estimateLiability(
+          pricing?.current(),
+          hop,
+          config.budget.admission,
+          config.budget.unpriced,
+        ),
     });
     sinks.register(overflowSpend);
   }

@@ -245,3 +245,97 @@ describe('OverflowSpend', () => {
     expect(spend.spent()).toBe(0);
   });
 });
+
+describe('OverflowSpend reservations (Task 102)', () => {
+  const HOP = { provider: 'openai', model: 'gpt-5-mini', body: {} };
+  const make = (estimate: number | undefined, clock = { t: T0 }) =>
+    new OverflowSpend({
+      price: (e) => e.costEstimateUsd,
+      estimate: () => estimate,
+      now: () => clock.t,
+    });
+  const overflow = (usd: number, attemptId: string) =>
+    ({
+      ...event(usd, { fallbackTrigger: 'overflow' }),
+      attemptId,
+    }) as CanonicalUsageEvent;
+
+  it('counts open reservations as spent', () => {
+    const spend = make(2);
+    expect(spend.tryReserve('a1', HOP, 60)).toBe(true);
+    expect(spend.reserved()).toBe(2);
+    expect(spend.booked()).toBe(0);
+    expect(spend.spent()).toBe(2);
+  });
+
+  it('refuses the hop after the one that crossed the cap', () => {
+    // Before Task 102 the cap saw booked spend only: all three passed.
+    const spend = make(40);
+    expect(spend.tryReserve('a1', HOP, 60)).toBe(true);
+    expect(spend.tryReserve('a2', HOP, 60)).toBe(true); // crosses: 80
+    expect(spend.tryReserve('a3', HOP, 60)).toBe(false);
+    expect(spend.reserved()).toBe(80);
+  });
+
+  it('replaces the reservation by the booked cost when the attempt ends', () => {
+    const spend = make(40);
+    spend.tryReserve('a1', HOP, 60);
+    spend.record(overflow(1.5, 'a1'));
+    expect(spend.reserved()).toBe(0);
+    expect(spend.spent()).toBe(1.5);
+  });
+
+  it('frees the room of a hop that was not sent', () => {
+    const spend = make(70);
+    spend.tryReserve('a1', HOP, 60);
+    expect(spend.tryReserve('a2', HOP, 60)).toBe(false);
+    spend.release('a1');
+    expect(spend.spent()).toBe(0);
+    expect(spend.tryReserve('a2', HOP, 60)).toBe(true);
+  });
+
+  it('closes a reservation on any final event of its attempt', () => {
+    const spend = make(5);
+    spend.tryReserve('a1', HOP, 60);
+    // An attempt that failed without cost still reports back.
+    spend.record({
+      ...event(0, { fallbackTrigger: 'overflow' }),
+      attemptId: 'a1',
+      costEstimateUsd: undefined,
+    } as CanonicalUsageEvent);
+    expect(spend.reserved()).toBe(0);
+  });
+
+  it('drops a reservation nobody closed after the time limit', () => {
+    const clock = { t: T0 };
+    const spend = new OverflowSpend({
+      price: (e) => e.costEstimateUsd,
+      estimate: () => 70,
+      reservationTtlMs: 1000,
+      now: () => clock.t,
+    });
+    spend.tryReserve('a1', HOP, 60);
+    clock.t += 999;
+    expect(spend.tryReserve('a2', HOP, 60)).toBe(false);
+    clock.t += 2;
+    expect(spend.reserved()).toBe(0);
+    expect(spend.tryReserve('a2', HOP, 60)).toBe(true);
+  });
+
+  it('reserves nothing, but still admits, for a hop it cannot price', () => {
+    const none = make(undefined);
+    expect(none.tryReserve('a1', HOP, 60)).toBe(true);
+    expect(none.reserved()).toBe(0);
+    const throwing = new OverflowSpend({
+      price: () => undefined,
+      estimate: () => {
+        throw new Error('no snapshot');
+      },
+      now: () => T0,
+    });
+    expect(throwing.tryReserve('a1', HOP, 60)).toBe(true);
+    const absent = new OverflowSpend({ price: () => undefined, now: () => T0 });
+    expect(absent.tryReserve('a1', HOP, 60)).toBe(true);
+    expect(absent.spent()).toBe(0);
+  });
+});

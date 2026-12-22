@@ -10,9 +10,11 @@
  * in=14 out=1 non-streaming, and in=0 out=0 for the identical streaming
  * request.
  *
- * The opt-in belongs only where the gateway builds the upstream body itself.
- * The verbatim chat path forwards the client's own body, and adding a usage
- * chunk the client never requested would change a stream the client owns.
+ * Task 23 left the verbatim chat path alone, because a usage chunk the
+ * client never requested would change a stream the client owns. That left
+ * such a stream with no usage at all: nothing booked, and the hop's budget
+ * reservation open as uncertain. Since Task 102 the gateway asks there too
+ * and takes the extra chunk out of the stream again.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -23,7 +25,8 @@ import {
   type GatewayResponse,
 } from '../../src/gateway/server.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
-import { defaultConfig } from '../../src/config/index.js';
+import { defaultConfig, type Config } from '../../src/config/index.js';
+import { TRANSFORM_HEADER } from '../../src/gateway/native-fidelity.js';
 import { allowChinaHosted } from '../helpers/data-region.js';
 import { attestNoTraining } from '../helpers/content-use.js';
 import { EventSinkRegistry } from '../../src/lifecycle/index.js';
@@ -48,7 +51,7 @@ const CHAT_STREAM = [
 ];
 
 /** Capture the upstream body the gateway sent, and stream a chat response. */
-function harness() {
+function harness(configure: (config: Config) => void = () => undefined) {
   const sent: Array<Record<string, unknown>> = [];
   const events: CanonicalUsageEvent[] = [];
   const sinks = new EventSinkRegistry();
@@ -89,8 +92,10 @@ function harness() {
       })(),
     };
   };
+  const config = attestNoTraining(allowChinaHosted(defaultConfig()));
+  configure(config);
   const gateway = createGateway({
-    config: attestNoTraining(allowChinaHosted(defaultConfig())),
+    config,
     registry: buildProviderRegistry({ env }),
     transport,
     sinks,
@@ -116,11 +121,13 @@ function post(
 }
 
 /** Drain a streamed response so the pipeline completes and usage is emitted. */
-async function drain(res: GatewayResponse): Promise<void> {
-  if (!res.stream) return;
+async function drain(res: GatewayResponse): Promise<string> {
+  if (!res.stream) return res.body;
+  let out = '';
   for await (const chunk of res.stream) {
-    void chunk;
+    out += chunk;
   }
+  return out;
 }
 
 const messagesPost = (model: string, extra: Record<string, unknown> = {}) =>
@@ -183,36 +190,84 @@ describe('translated Responses -> chat upstream', () => {
   });
 });
 
-describe('verbatim chat pass-through', () => {
-  it('leaves the client body alone', async () => {
-    // Deliberate: the client owns this stream. Injecting the opt-in would add
-    // a usage chunk it never asked for.
-    const { gateway, sent } = harness();
-    const res = await gateway.handle(
-      post(
-        '/v1/chat/completions',
-        { messages: [{ role: 'user', content: 'hi' }], stream: true },
-        'gpt-4o',
-      ),
+describe('verbatim chat pass-through (Task 102)', () => {
+  const chat = (extra: Record<string, unknown> = {}) =>
+    post(
+      '/v1/chat/completions',
+      { messages: [{ role: 'user', content: 'hi' }], stream: true, ...extra },
+      'gpt-4o',
     );
-    await drain(res);
-    expect(sent[0].stream_options).toBeUndefined();
-  });
+  const USAGE_CHUNK = CHAT_STREAM[3];
 
-  it('forwards the opt-in when the client asked for it', async () => {
+  it('asks for usage when the client did not, and declares the change', async () => {
     const { gateway, sent } = harness();
-    const res = await gateway.handle(
-      post(
-        '/v1/chat/completions',
-        {
-          messages: [{ role: 'user', content: 'hi' }],
-          stream: true,
-          stream_options: { include_usage: true },
-        },
-        'gpt-4o',
-      ),
-    );
+    const res = await gateway.handle(chat());
     await drain(res);
     expect(sent[0].stream_options).toEqual({ include_usage: true });
+    expect(res.headers[TRANSFORM_HEADER]).toBe('stream_options(usage)');
+  });
+
+  it('keeps the other stream options the client set', async () => {
+    const { gateway, sent } = harness();
+    await drain(
+      await gateway.handle(
+        chat({ stream_options: { include_obfuscation: false } }),
+      ),
+    );
+    expect(sent[0].stream_options).toEqual({
+      include_obfuscation: false,
+      include_usage: true,
+    });
+  });
+
+  it('takes the usage chunk out of the stream the client did not ask it for', async () => {
+    const { gateway } = harness();
+    const body = await drain(await gateway.handle(chat()));
+    expect(body).toBe(
+      CHAT_STREAM.filter((chunk) => chunk !== USAGE_CHUNK).join(''),
+    );
+    expect(body).not.toContain('"usage"');
+    expect(body.endsWith('data: [DONE]\n\n')).toBe(true);
+  });
+
+  it('books the usage it read', async () => {
+    // Before Task 102 this event had no token counts at all.
+    const { gateway, events, sinks } = harness();
+    await drain(await gateway.handle(chat()));
+    await sinks.drain();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ inputTokens: 31, outputTokens: 47 });
+  });
+
+  it('relays the stream untouched when the client asked for usage itself', async () => {
+    const { gateway, sent } = harness();
+    const res = await gateway.handle(
+      chat({ stream_options: { include_usage: true } }),
+    );
+    const body = await drain(res);
+    expect(sent[0].stream_options).toEqual({ include_usage: true });
+    expect(body).toBe(CHAT_STREAM.join(''));
+    expect(res.headers[TRANSFORM_HEADER]).toBeUndefined();
+  });
+
+  it('does nothing to a request that does not stream', async () => {
+    const { gateway, sent } = harness();
+    const res = await gateway.handle(chat({ stream: false }));
+    expect(sent[0].stream_options).toBeUndefined();
+    expect(res.headers[TRANSFORM_HEADER]).toBeUndefined();
+  });
+
+  it('can be switched off, and then leaves the client body alone', async () => {
+    const { gateway, sent, events, sinks } = harness((config) => {
+      config.protocols.chatStreamUsage = false;
+    });
+    const res = await gateway.handle(chat());
+    const body = await drain(res);
+    await sinks.drain();
+    expect(sent[0].stream_options).toBeUndefined();
+    expect(res.headers[TRANSFORM_HEADER]).toBeUndefined();
+    // The fake upstream reports usage regardless; it is relayed as it came.
+    expect(body).toBe(CHAT_STREAM.join(''));
+    expect(events).toHaveLength(1);
   });
 });

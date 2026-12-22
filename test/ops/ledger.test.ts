@@ -430,3 +430,46 @@ describe('boot lease and retention (Task 57)', () => {
     m.close();
   });
 });
+
+describe('event counters and the data version (Task 102)', () => {
+  it('adds up a counter per day and reports the month', () => {
+    const ledger = new SqliteLedgerStore(new Database(':memory:'));
+    ledger.bumpCounter('unpriced_events', '2026-07-01');
+    ledger.bumpCounter('unpriced_events', '2026-07-26');
+    ledger.bumpCounter('unpriced_events', '2026-07-26', 3);
+    ledger.bumpCounter('unpriced_events', '2026-06-30');
+    ledger.bumpCounter('other', '2026-07-26');
+    expect(ledger.counterForMonth('unpriced_events', '2026-07-26')).toBe(5);
+    expect(ledger.counterForMonth('unpriced_events', '2026-06-02')).toBe(1);
+    expect(ledger.counterForMonth('unpriced_events', '2026-08-01')).toBe(0);
+    expect(ledger.counterForMonth('never', '2026-07-26')).toBe(0);
+  });
+
+  it('compaction drops counters older than the cutoff only', () => {
+    const ledger = new SqliteLedgerStore(new Database(':memory:'));
+    ledger.bumpCounter('unpriced_events', '2026-07-01');
+    ledger.bumpCounter('unpriced_events', '2026-07-26');
+    const now = Date.parse('2026-07-27T00:00:00.000Z');
+    ledger.compact(Date.parse('2026-07-10T00:00:00.000Z'), now);
+    expect(ledger.counterForMonth('unpriced_events', '2026-07-26')).toBe(1);
+  });
+
+  it('the data version moves on another connection commit, not on its own', () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'aipp-ledger-dv-'));
+    const path = join(scratch, 'budget.db');
+    const dbs = [new Database(path), new Database(path)];
+    const mine = new SqliteLedgerStore(dbs[0]);
+    const theirs = new SqliteLedgerStore(dbs[1]);
+    try {
+      const before = mine.dataVersion();
+      mine.bumpCounter('c', '2026-07-26');
+      expect(mine.dataVersion()).toBe(before);
+      theirs.bumpCounter('c', '2026-07-26');
+      expect(mine.dataVersion()).not.toBe(before);
+      expect(mine.counterForMonth('c', '2026-07-26')).toBe(2);
+    } finally {
+      for (const db of dbs) db.close();
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+});

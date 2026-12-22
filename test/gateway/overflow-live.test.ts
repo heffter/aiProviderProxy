@@ -21,6 +21,7 @@ import {
   OverflowSpend,
 } from '../../src/routing/overflow.js';
 import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
+import { EventSinkRegistry } from '../../src/lifecycle/index.js';
 
 const OAT = 'sk-ant-oat01-subscription-token';
 const per = (i: number, o: number) => ({ input: i / 1e6, output: o / 1e6 });
@@ -82,6 +83,12 @@ function setup(
   tweak: (c: ReturnType<typeof defaultConfig>) => void = () => undefined,
   spentUsd = 0,
   env: Record<string, string> = { OPENAI_API_KEY: 'sk-openai' },
+  more: {
+    /** Worst-case cost of every overflow hop, for its reservation. */
+    estimateUsd?: number;
+    /** Upstream answers wait for this. */
+    gate?: Promise<void>;
+  } = {},
 ) {
   const config = attestNoTraining(defaultConfig());
   config.routing.dynamic.mode = 'live';
@@ -90,6 +97,7 @@ function setup(
   const sent: TransportRequest[] = [];
   const transport: Transport = async (req) => {
     sent.push(req);
+    await more.gate;
     const openai = req.url.includes('openai.com');
     // Only the plan's responses carry the exhausted window reading.
     const onPlan = carriesToken(req);
@@ -105,7 +113,12 @@ function setup(
   const decisions = new OverflowDecisionStore({
     file: join(dir, 'dynamic-live.jsonl'),
   });
-  const spend = new OverflowSpend({ price: (e) => e.costEstimateUsd });
+  const spend = new OverflowSpend({
+    price: (e) => e.costEstimateUsd,
+    ...(more.estimateUsd !== undefined
+      ? { estimate: () => more.estimateUsd }
+      : {}),
+  });
   if (spentUsd > 0) {
     spend.record({
       provider: 'openai',
@@ -117,8 +130,12 @@ function setup(
       },
     } as unknown as CanonicalUsageEvent);
   }
+  // As composed in production: the tracker hears every final event.
+  const sinks = new EventSinkRegistry();
+  sinks.register(spend);
   const gateway = createGateway({
     config,
+    sinks,
     // OpenAI has a key, Google does not: only OpenAI models are candidates.
     registry: buildProviderRegistry({
       env: env as NodeJS.ProcessEnv,
@@ -158,7 +175,7 @@ function setup(
     });
   /** Prime the window reading, as a first response on the plan would. */
   const warm = () => send('warm', { maxTokens: 1 });
-  return { send, sent, decisions, warm };
+  return { send, sent, decisions, warm, spend, sinks };
 }
 
 /** Whether any header value of a sent request carries the subscription token. */
@@ -316,6 +333,47 @@ describe('live overflow (Task 73)', () => {
     );
     expect(body.error.message).toContain('routing.dynamic.overflowMonthlyUsd');
     expect(sent).toHaveLength(0);
+  });
+
+  it('does not let requests in flight pass the cap together (Task 102)', async () => {
+    // $59 booked of $60; every overflow hop may cost up to $2. Before Task
+    // 102 the cap was compared with booked spend only, so both of these
+    // requests saw $1 of room and both were sent.
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const { send, sent, decisions, spend, sinks } = setup(
+      undefined,
+      59,
+      undefined,
+      {
+        estimateUsd: 2,
+        gate,
+      },
+    );
+    for (const sessionId of ['s1', 's2']) {
+      decisions.set({
+        ts: new Date().toISOString(),
+        sessionId,
+        requested: 'anthropic/claude-opus-5-5',
+        outcome: 'moved',
+        choice: 'openai/gpt-5-mini',
+      });
+    }
+    const both = [send('s1'), send('s2')];
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(sent).toHaveLength(1);
+    expect(spend.reserved()).toBe(2);
+    open();
+    const statuses = (await Promise.all(both)).map((r) => r.status).sort();
+    expect(statuses).toEqual([200, 429]);
+    expect(sent).toHaveLength(1);
+    await sinks.drain();
+    // The finished request gave its reservation back.
+    expect(spend.reserved()).toBe(0);
+    const refused = (await Promise.all(both)).find((r) => r.status === 429);
+    expect(String(refused?.body)).toContain('monthly overflow cap');
   });
 
   it('keeps a resumed session whose history only Anthropic can carry', async () => {

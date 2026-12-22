@@ -100,6 +100,15 @@ export const protocolsSchema = z
      * `max_tokens(default)` in x-aipp-transform when it was applied (Task 99).
      */
     chatDefaultMaxTokens: z.number().int().positive().default(4096),
+    /**
+     * Ask a Chat Completions provider for token usage on a streamed request
+     * the client relays as it is, by adding `stream_options.include_usage`
+     * (Task 102). Without it such a stream reports no usage, so its cost is
+     * unknown and its budget reservation stays open. The extra usage chunk
+     * is removed from the stream when the client did not ask for it. Turn
+     * off for a provider that rejects `stream_options`.
+     */
+    chatStreamUsage: z.boolean().default(true),
     openaiResponses: openaiResponsesProtocolSchema.prefault({}),
   })
   .passthrough();
@@ -549,6 +558,28 @@ export const budgetSchema = z
         charsPerToken: z.number().positive().default(3),
         defaultMaxOutputTokens: z.number().int().positive().default(4096),
         imageTokens: z.number().int().nonnegative().default(1600),
+      })
+      .strict()
+      .prefault({}),
+    /**
+     * What a model without a price costs (Task 102). `fallback` (the
+     * default) sends the hop and reserves and books it at a fallback price:
+     * `inputUsdPerMTok` and `outputUsdPerMTok` when both are set, otherwise
+     * the highest input and output price known for the same provider.
+     * `refuse` does not send a hop whose model has no price of its own.
+     * `freeProviders` cost nothing (local runtimes). The multipliers price a
+     * cache read or write as a multiple of the input price when the snapshot
+     * has no price for that category. See docs/budget.md.
+     */
+    unpriced: z
+      .object({
+        action: z.enum(['fallback', 'refuse']).default('fallback'),
+        inputUsdPerMTok: z.number().nonnegative().optional(),
+        outputUsdPerMTok: z.number().nonnegative().optional(),
+        freeProviders: z.array(z.string()).default(['ollama']),
+        cacheReadMultiplier: z.number().nonnegative().default(1),
+        cacheWriteShortMultiplier: z.number().nonnegative().default(1.25),
+        cacheWriteLongMultiplier: z.number().nonnegative().default(2),
       })
       .strict()
       .prefault({}),

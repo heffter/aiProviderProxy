@@ -687,6 +687,47 @@ function accumulatorFor(protocol: UpstreamProtocol): StreamObserver {
 }
 
 /**
+ * Whether an SSE frame is the trailing usage chunk of a Chat Completions
+ * stream: a chunk with no choices and a usage object, which OpenAI sends
+ * only when `stream_options.include_usage` was set. A chunk that carries
+ * usage together with a choice (some providers do that on the last delta)
+ * is content and is not one.
+ */
+export function isChatUsageOnlyFrame(frame: string): boolean {
+  const data = frame
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice('data:'.length).trim())
+    .join('\n');
+  if (!data.startsWith('{')) {
+    return false;
+  }
+  try {
+    const chunk = JSON.parse(data) as { choices?: unknown; usage?: unknown };
+    return (
+      Array.isArray(chunk.choices) &&
+      chunk.choices.length === 0 &&
+      typeof chunk.usage === 'object' &&
+      chunk.usage !== null
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** A complete chat SSE transcript without its usage-only chunks. */
+export function withoutChatUsageFrames(transcript: string): string {
+  if (!transcript.includes('"usage"')) {
+    return transcript;
+  }
+  const splitter = new SseFrameSplitter();
+  return [...splitter.push(transcript), ...splitter.flush()]
+    .filter((frame) => !isChatUsageOnlyFrame(frame))
+    .map((frame) => `${frame}\n\n`)
+    .join('');
+}
+
+/**
  * Forward a verbatim stream unchanged while reading the usage it reports
  * (subtask 17.6).
  *
@@ -695,9 +736,14 @@ function accumulatorFor(protocol: UpstreamProtocol): StreamObserver {
  * and yields the ORIGINAL chunks, so the bytes the client receives stay
  * byte-identical to the upstream's -- the reframing is for reading only.
  *
+ * With `dropUsageChunk` (Task 102) the one frame the gateway asked for and
+ * the client did not, the trailing chat usage chunk, is read and then left
+ * out. The stream is then relayed frame by frame instead of chunk by chunk,
+ * each frame followed by a blank line.
+ *
  * @param chunks The raw upstream body, chunk by chunk.
  * @param options Adapter, upstream protocol, and completion callback.
- * @returns The same chunks, unaltered.
+ * @returns The same chunks, unaltered (see `dropUsageChunk` above).
  */
 export async function* observeVerbatimStream(
   chunks: AsyncIterable<string>,
@@ -705,26 +751,39 @@ export async function* observeVerbatimStream(
     adapter: ProviderAdapter;
     protocol: UpstreamProtocol;
     onComplete?: (result: StreamCompletion) => void;
+    dropUsageChunk?: boolean;
   },
 ): AsyncIterable<string> {
   const accumulator = accumulatorFor(options.protocol);
   const splitter = new SseFrameSplitter();
-  const read = (frames: string[]): void => {
+  const read = (frames: string[]): string => {
+    let kept = '';
     for (const frame of frames) {
       for (const event of options.adapter.parseStreamEvent(frame)) {
         accumulator.observe(event);
       }
+      if (!isChatUsageOnlyFrame(frame)) {
+        kept += `${frame}\n\n`;
+      }
     }
+    return kept;
   };
   // How the stream ended, for the usage event (Task 32.3): a consumer that
   // stops early (client disconnect) leaves it 'cancelled'.
   let end: StreamEnd = 'cancelled';
   try {
     for await (const chunk of chunks) {
-      read(splitter.push(chunk));
-      yield chunk;
+      const kept = read(splitter.push(chunk));
+      if (!options.dropUsageChunk) {
+        yield chunk;
+      } else if (kept.length > 0) {
+        yield kept;
+      }
     }
-    read(splitter.flush());
+    const rest = read(splitter.flush());
+    if (options.dropUsageChunk && rest.length > 0) {
+      yield rest;
+    }
     end = 'complete';
   } catch (err) {
     end = 'error';

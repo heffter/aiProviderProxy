@@ -30,6 +30,8 @@ Ground rules kept overnight:
 | 98   | Done. Gemini function responses paired and grouped, thinking tokens counted, refused and malformed answers visible; Ollama streams keep tool calls and usage; shared error classification. Not checked against the live APIs. | `f1e7237`            |
 | 99   | Done. Chat to Anthropic: token cap, images, stop and tool-choice controls, usage totals; declared drops on all three surfaces; lenient Responses parsing for native routes; error envelopes per surface.                      | `b60e81b`            |
 | 100  | Done. Responses requests no longer route to Claude (they were sent in chat form and answered empty); unsigned thinking is removed on every hop and declared.                                                                  | `bbeb36f`            |
+| 101  | Done. Conformance suite over nine translated routes and a generated coverage matrix; it found and fixed silent losses on the Gemini, Ollama and Messages translators.                                                         | `faf7ebd`            |
+| 102  | Done. Unpriced models are priced at a fallback, streamed chat reports usage, cache writes are estimated, the overflow cap reserves, the unused reset is gone, and totals follow other processes.                              | this commit          |
 
 ## Decisions taken
 
@@ -315,6 +317,58 @@ Ground rules kept overnight:
   done here because clients differ in what they accept.
 - **A generated doc is exempt from prettier** (`.prettierignore`), like the
   JSON Schema, because the test compares it byte for byte.
+
+### Task 102: budget correctness
+
+- **An unpriced model is booked at a fallback price by default, not
+  refused.** The task allowed either. Refusing by default would stop every
+  request to a new model the moment the price snapshot is missing or stale,
+  which is an outage caused by the budget; booking high keeps the budget
+  honest without that. `budget.unpriced.action: "refuse"` is there for
+  the stricter choice.
+- **The fallback is the highest input and the highest output price of the
+  same provider**, taken separately, from models with a complete price.
+  A configured rate (both numbers) wins. A provider with no priced model
+  and no configured rate stays unpriced and is counted, never booked as $0.
+- **Ollama is free by default** (`budget.unpriced.freeProviders`). Without
+  this every local request would have been counted as unpriced, or booked
+  at a made-up price.
+- **A missing cache price is derived from the input price**: reads at 1x
+  (no discount assumed), 5-minute writes at 1.25x, 1-hour writes at 2x
+  (Anthropic's published ratios). Before, an event with cache tokens and no
+  cache price was wholly unpriced, input and output included.
+- **Visible change for the owner:** spend on models without a rate card now
+  counts against the ceilings. The budget status reports
+  `fallbackPricedEvents` for the month. If it rises, the model needs a rate
+  card in Tokemetry.
+- **Streamed chat: usage is asked for, and the extra chunk is removed.**
+  The alternative in the task, estimating from the text, would book a guess
+  where the provider gives the real number. The stream is no longer
+  byte-identical in one respect I could not remove cheaply: once usage is
+  requested, OpenAI puts `"usage": null` on every other chunk, the same
+  chunks a client that asks for usage itself receives. I did not test
+  clients against it. Declared as
+  `stream_options(usage)`; `protocols.chatStreamUsage: false` turns it off.
+  The translated routes have sent this option to every chat provider since
+  Task 23, so no provider sees it for the first time.
+- **Cache writes: the whole input is estimated at the write price** when any
+  `cache_control` marker is present. The estimate cannot know where the
+  cache boundary falls or what is already cached, and admission is meant to
+  be a worst case.
+- **The overflow cap reserves in memory, not in the ledger.** Overflow
+  spend lives in its own JSON file and is tracked by one process. A
+  reservation is released by the attempt's final event, by a refused
+  admission, or after 30 minutes. Two gateways on one home would each hold
+  their own reservations; the booked amounts are still shared through the
+  file only at start. That is the single-owner scope decided on 2026-12-22.
+- **`BudgetManager.reset()` is retired, not fixed.** It had no caller in the
+  product; the docs said "control endpoint", but no endpoint called it (the
+  dashboard's reset clears its own counters). Fixing it would have meant
+  designing what a reset should do to the month, for a feature nobody can
+  reach. Two tests of it went with it.
+- **Seeing another process's spend uses SQLite's `data_version`**, one cheap
+  pragma per status or check call, instead of re-reading totals every time
+  or on a timer.
 
 ## Waiting for the owner
 

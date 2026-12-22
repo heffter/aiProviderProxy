@@ -91,6 +91,7 @@ Which client surfaces the gateway accepts.
 | `protocols.anthropicMessages`                  | `true`  | Anthropic Messages surface.                                                                                                                                                                                                                                                                                                                                             |
 | `protocols.openaiChat`                         | `true`  | OpenAI Chat Completions surface.                                                                                                                                                                                                                                                                                                                                        |
 | `protocols.chatDefaultMaxTokens`               | `4096`  | The output cap sent to Anthropic for a Chat Completions request that names neither `max_completion_tokens` nor `max_tokens` (Anthropic requires a cap). When it is applied, the response carries `max_tokens(default)` in `x-aipp-transform`. Raise it if long answers end with `finish_reason: length`; a larger cap also enlarges the budget reservation per request. |
+| `protocols.chatStreamUsage`                    | `true`  | On a streamed Chat Completions request relayed to a chat provider as it is, add `stream_options.include_usage` so the provider reports token usage, and take the extra usage chunk out of the stream when the client did not ask for it. Declared as `stream_options(usage)` in `x-aipp-transform`. Turn off for a provider that rejects `stream_options`.              |
 | `protocols.openaiResponses.enabled`            | `true`  | OpenAI Responses surface.                                                                                                                                                                                                                                                                                                                                               |
 | `protocols.openaiResponses.allowedHostedTools` | `[]`    | Hosted-tool types (`web_search`, `file_search`, ...) allowed to pass through to a direct OpenAI upstream that executes them. Empty means every hosted tool is rejected with a capability error; the gateway never emulates them.                                                                                                                                        |
 
@@ -290,7 +291,15 @@ with a breach action.
 | `budget.admission.defaultMaxOutputTokens` | `4096`                | Soft admission: output tokens assumed when the request sets no maximum.                                                                                                                                                                                        |
 | `budget.admission.imageTokens`            | `1600`                | Soft admission: tokens counted per image.                                                                                                                                                                                                                      |
 
-`budget.admission` rejects unknown keys.
+| `budget.unpriced.action` | `"fallback"` | What happens to a hop whose model has no price in the snapshot: `fallback` sends it and books it at a fallback price, `refuse` does not send it while budgets are enabled. |
+| `budget.unpriced.inputUsdPerMTok` | unset | Fallback input price, USD per 1M tokens. Used only together with `outputUsdPerMTok`; without both, the highest prices known for the same provider are used. |
+| `budget.unpriced.outputUsdPerMTok` | unset | Fallback output price, USD per 1M tokens. |
+| `budget.unpriced.freeProviders` | `["ollama"]` | Providers whose usage costs nothing (local runtimes). |
+| `budget.unpriced.cacheReadMultiplier` | `1` | Price of a cache read as a multiple of the input price, when the snapshot has no cache-read price. |
+| `budget.unpriced.cacheWriteShortMultiplier` | `1.25` | The same for a 5-minute cache write. |
+| `budget.unpriced.cacheWriteLongMultiplier` | `2` | The same for a 1-hour cache write. |
+
+`budget.admission` and `budget.unpriced` reject unknown keys.
 
 See [budget.md](budget.md).
 

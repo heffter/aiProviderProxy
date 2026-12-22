@@ -24,6 +24,7 @@ describe('defaultConfig', () => {
       anthropicMessages: true,
       openaiChat: true,
       chatDefaultMaxTokens: 4096,
+      chatStreamUsage: true,
       openaiResponses: { enabled: true, allowedHostedTools: [] },
     });
     expect(cfg.contentLog).toEqual({

@@ -283,6 +283,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Removed
 
+- `BudgetManager.reset()` and `RESET_ADJUSTMENT_MODEL` (Task 102). Nothing
+  called the method, and it lowered the month's total by a day of real
+  spend.
+
 - Retired and unavailable models are gone from the built-in tables
   (Task 60.4). OpenAI: `gpt-4.1-nano`, `o3-mini`, `o4-mini`, `o3-pro`,
   `gpt-5.3` (`gpt-5.3-chat`), `o1` and `gpt-4-turbo`, none of which the
@@ -295,6 +299,33 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Budget correctness (Task 102).
+  - A model without a price reserved $0 and booked nothing, so its traffic
+    passed every ceiling. It is now reserved and booked at a fallback price:
+    a configured rate, else the highest prices known for its provider.
+    `budget.unpriced.action: "refuse"` blocks such hops instead. Local
+    providers (`budget.unpriced.freeProviders`, default Ollama) cost
+    nothing. A cache category without a price is priced from the input
+    price. **Visible change:** spend on such models now counts, so a
+    ceiling can be reached that was not reached before; the budget status
+    reports `fallbackPricedEvents`.
+  - `unpricedEvents` was an in-memory count, lost at restart. Both counts
+    are now kept in `budget.db` and reported for the UTC month.
+  - A streamed Chat Completions request relayed to a chat provider never
+    asked for usage, so it booked nothing and left its reservation open.
+    The gateway now adds `stream_options.include_usage`, declares
+    `stream_options(usage)`, and removes the usage chunk from the stream
+    when the client did not ask for it (`protocols.chatStreamUsage`).
+  - The admission estimate prices a request with `cache_control` as a cache
+    write (1.25x input, 2x for a 1-hour cache).
+  - The overflow cap counted booked spend only, so concurrent requests
+    could pass it together. An overflow hop now reserves its estimated cost
+    before it is sent.
+  - The budget status, `check()` and the breach downgrade saw another
+    process's spend only when the hour changed. They now re-read the totals
+    whenever another process has written to the ledger.
+  - The per-provider limits and the overflow cap use the same fallback
+    price as the budget.
 - Streamed requests to Gemini now ask for SSE (`?alt=sse`) (Task 75.6).
   Without it Gemini streamed a JSON array the gateway could not read, so
   every streamed Gemini answer reached Claude Code empty.

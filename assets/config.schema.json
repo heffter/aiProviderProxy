@@ -161,6 +161,10 @@
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
+        "chatStreamUsage": {
+          "default": true,
+          "type": "boolean"
+        },
         "openaiResponses": {
           "default": {},
           "type": "object",
@@ -1993,6 +1997,53 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 9007199254740991
+            }
+          },
+          "additionalProperties": false
+        },
+        "unpriced": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "action": {
+              "default": "fallback",
+              "type": "string",
+              "enum": [
+                "fallback",
+                "refuse"
+              ]
+            },
+            "inputUsdPerMTok": {
+              "type": "number",
+              "minimum": 0
+            },
+            "outputUsdPerMTok": {
+              "type": "number",
+              "minimum": 0
+            },
+            "freeProviders": {
+              "default": [
+                "ollama"
+              ],
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "cacheReadMultiplier": {
+              "default": 1,
+              "type": "number",
+              "minimum": 0
+            },
+            "cacheWriteShortMultiplier": {
+              "default": 1.25,
+              "type": "number",
+              "minimum": 0
+            },
+            "cacheWriteLongMultiplier": {
+              "default": 2,
+              "type": "number",
+              "minimum": 0
             }
           },
           "additionalProperties": false

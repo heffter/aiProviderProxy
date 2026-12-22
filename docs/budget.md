@@ -62,10 +62,46 @@ egress guard.
 
 ## Unpriced is not free
 
-There is no built-in price table. A model that is not in the snapshot is
-unpriced, as is a cost category that has tokens but no price. Such an event is
-counted as `unpricedEvents` in the budget status and is not added to spend. It
-is never booked as $0. Anomaly detection skips it.
+There is no built-in price table, so a model can be missing from the
+snapshot: a new model, a preview, a model of a provider Tokemetry has no
+rate cards for. Until Task 102 such a model reserved nothing at admission and
+booked nothing afterwards, so its traffic passed every ceiling unseen. Now it
+is priced at a fallback (`budget.unpriced`):
+
+1. A provider in `freeProviders` (default `["ollama"]`, a local runtime)
+   costs nothing.
+2. Otherwise `inputUsdPerMTok` and `outputUsdPerMTok`, when both are set.
+3. Otherwise the highest input price and the highest output price the
+   snapshot has for the same provider. This leans high on purpose: an
+   unknown model is more often a new flagship than a cheap one.
+4. A cache category the snapshot has no price for is priced from the input
+   price: cache reads at `cacheReadMultiplier` (default 1, the price of fresh
+   input), 5-minute cache writes at `cacheWriteShortMultiplier` (1.25) and
+   1-hour writes at `cacheWriteLongMultiplier` (2). These are Anthropic's
+   ratios for writes; the read default is deliberately not the discount.
+
+The same price is used for the admission estimate, the booked spend, the
+overflow cap and the per-provider limits.
+
+`budget.unpriced.action` decides whether such a hop is sent at all:
+
+- `fallback` (the default) sends it and books it at the fallback price.
+- `refuse` does not send a hop whose model has no price of its own while
+  budgets are enabled: HTTP 429 with code `budget_exceeded` and a message
+  naming the model and the setting. Free providers are still sent.
+
+The budget status counts, for the current UTC month:
+
+- `fallbackPricedEvents`: events booked at a fallback price. Their spend is
+  an upper estimate, not a bill.
+- `unpricedEvents`: events with nothing to fall back on (no snapshot at all,
+  or a provider the snapshot has no complete price for, and no configured
+  rate). These are not added to spend and never booked as $0. Anomaly
+  detection skips them.
+
+Both counts are kept in `budget.db` per day, so they survive a restart and
+add up across processes. A rising `fallbackPricedEvents` means a model needs
+a rate card in Tokemetry.
 
 Two other cases are kept out of spend:
 
@@ -94,8 +130,15 @@ How it works:
      (default 1600).
    - Output: the request's own maximum (`max_tokens`, `max_output_tokens` or
      `max_completion_tokens`), else `defaultMaxOutputTokens` (default 4096).
-   - The estimate is priced from the Tokemetry snapshot. An unpriced model is
-     admitted with no liability and counted as unpriced.
+   - The estimate is priced from the Tokemetry snapshot, or at the fallback
+     price for a model the snapshot does not know (see "Unpriced is not
+     free"). Only a model with nothing to fall back on is admitted with no
+     liability.
+   - A request that marks content with `cache_control` is estimated as a
+     cache write: its whole input at the 5-minute write price, or the 1-hour
+     price when any marker asks for `"ttl": "1h"` (Task 102). A cache write
+     costs 1.25 to 2 times fresh input, so the estimate before was too low
+     for exactly the large prompts that are cached.
 2. In one `BEGIN IMMEDIATE` transaction, aipp reads this hour's, today's and
    this month's booked spend plus the liability of open reservations. If nothing is
    breached, it inserts the hop's reservation with its dispatch intent.
@@ -110,8 +153,7 @@ How it works:
      first one reached is the breach reported.
    - The month is the UTC calendar month (Task 75.1). Its total is summed
      from the ledger's daily keys, so it survives compaction, which keeps
-     each day's total. A reset (control endpoint) offsets today's spend and
-     so lowers the month by the same amount.
+     each day's total.
 3. On a breach, `onBreach` decides what happens:
    - `block` (the default, OD-6): HTTP 429 with code `budget_exceeded`, and
      nothing is sent;
@@ -157,6 +199,11 @@ Further rules:
   2 minutes old (a graceful shutdown marks its boot dead at once) and rows
   from before Task 57. A second process on the same `budget.db`, or an old
   process still draining during a restart, keeps its in-flight requests.
+- Every process sees the others' spend (Task 102). Admission always read
+  the ledger itself. The cached totals behind the budget status, the
+  breach downgrade and `check()` are now re-read whenever another process
+  has written to `budget.db` (SQLite's `data_version`); before, they were
+  refreshed only when the hour changed.
 - Subscription traffic is not admitted, because it is not API spend.
 - Spend events are not dropped by the queue: the budget sink's queue has no
   limit. A ledger write that finds the database busy is retried five times,

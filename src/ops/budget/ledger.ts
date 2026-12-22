@@ -212,6 +212,12 @@ CREATE TABLE IF NOT EXISTS boots (
   started_at INTEGER NOT NULL,
   heartbeat_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS counters (
+  name TEXT NOT NULL,
+  daily_window TEXT NOT NULL,
+  value INTEGER NOT NULL,
+  PRIMARY KEY (name, daily_window)
+);
 CREATE TABLE IF NOT EXISTS ledger_adjustments (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   reservation_id TEXT,
@@ -464,6 +470,10 @@ export class SqliteLedgerStore implements LedgerStore {
                  AND updated_at < ?`,
             )
             .run(cutoff).changes;
+          // Counters are kept per day; old days go with the detail.
+          this.db
+            .prepare(`DELETE FROM counters WHERE daily_window < ?`)
+            .run(new Date(cutoff).toISOString().slice(0, 10));
           return { spendRows, reservations, writtenOff: stale.length };
         })
         .immediate(),
@@ -472,6 +482,49 @@ export class SqliteLedgerStore implements LedgerStore {
 
   totals(dailyKey: string, hourlyKey: string): WindowTotals {
     return guarded(() => this.readTotals(dailyKey, hourlyKey));
+  }
+
+  /**
+   * A number that changes whenever another connection commits to the
+   * database (SQLite `PRAGMA data_version`). The manager compares it to
+   * learn that another process booked spend (Task 102); this connection's
+   * own writes do not change it.
+   */
+  dataVersion(): number {
+    return guarded(
+      () => this.db.pragma('data_version', { simple: true }) as number,
+    );
+  }
+
+  /**
+   * Add to a per-day event counter (Task 102). Counters live in the ledger
+   * so that they survive a restart and add up across processes.
+   */
+  bumpCounter(name: string, dailyKey: string, by = 1): void {
+    guarded(() =>
+      this.db
+        .prepare(
+          `INSERT INTO counters (name, daily_window, value) VALUES (?, ?, ?)
+           ON CONFLICT (name, daily_window) DO UPDATE SET value = value + excluded.value`,
+        )
+        .run(name, dailyKey, by),
+    );
+  }
+
+  /** The sum of a counter over the UTC month of `dailyKey`. */
+  counterForMonth(name: string, dailyKey: string): number {
+    const month = dailyKey.slice(0, 7);
+    return guarded(
+      () =>
+        (
+          this.db
+            .prepare(
+              `SELECT COALESCE(SUM(value), 0) AS t FROM counters
+               WHERE name = ? AND daily_window BETWEEN ? AND ?`,
+            )
+            .get(name, `${month}-01`, `${month}-31`) as { t: number }
+        ).t,
+    );
   }
 
   private readTotals(dailyKey: string, hourlyKey: string): WindowTotals {

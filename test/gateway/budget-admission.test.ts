@@ -24,6 +24,7 @@ import type { CanonicalUsageEvent } from '../../src/lifecycle/usage-event.js';
 import type { Transport, TransportRequest } from '../../src/providers/types.js';
 import {
   BudgetManager,
+  DEFAULT_UNPRICED_SETTINGS,
   BudgetSink,
   type BudgetConfig,
 } from '../../src/ops/budget/index.js';
@@ -249,9 +250,79 @@ describe('admission on every surface', () => {
       liabilityUsd: liability,
     });
     expect(budget.getStatus().dailyLiability).toBeCloseTo(0.005 + 2e-6, 12);
+    // Task 102: a model without a price is estimated at the dearest
+    // Anthropic rate known (before, it had no estimate and reserved $0).
     expect(
       budget.estimateLiability('anthropic', 'unpriced-model', {}),
-    ).toBeUndefined();
+    ).toBeGreaterThan(0);
+    expect(budget.assessHop('anthropic', 'unpriced-model', {}).basis).toBe(
+      'fallback',
+    );
+    // A provider the snapshot does not know at all still has none.
+    expect(budget.estimateLiability('acme', 'acme-1', {})).toBeUndefined();
+  });
+});
+
+describe('models without a price (Task 102)', () => {
+  // The snapshot of these tests has no price for claude-sonnet-4-5.
+  const UNPRICED = 'claude-sonnet-4-5';
+  const unpriced = (action: 'fallback' | 'refuse') => ({
+    ...DEFAULT_UNPRICED_SETTINGS,
+    action,
+  });
+
+  it('reserves and books such a hop at the fallback price', async () => {
+    // Before Task 102 it reserved $0 and booked nothing.
+    const { gateway, budget, sent, sinks } = harness();
+    const res = await gateway.handle(messages(UNPRICED));
+    expect(res.status).toBe(200);
+    expect(sent).toHaveLength(1);
+    await sinks.drain();
+    // 1000 input and 100 output tokens at haiku's $1 / $5 per 1M, the only
+    // Anthropic price known here.
+    expect(budget.getStatus().dailySpend).toBeCloseTo(0.0015, 9);
+    expect(budget.getStatus().fallbackPricedEvents).toBe(1);
+    expect(await budget.ledger.listOpen()).toHaveLength(0);
+  });
+
+  it('blocks on the per-request ceiling at the fallback price', async () => {
+    const { gateway, sent } = harness({
+      budget: budgetConfig({ perRequestUsd: 0.001 }),
+    });
+    const res = await gateway.handle(messages(UNPRICED));
+    expect(res.status).toBe(429);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('does not send it at all when the action is refuse', async () => {
+    const { gateway, budget, sent } = harness({
+      budget: budgetConfig({ unpriced: unpriced('refuse') }),
+    });
+    const res = await gateway.handle(messages(UNPRICED));
+    expect(res.status).toBe(429);
+    expect(String(res.body)).toContain(
+      'No price is known for anthropic/claude-sonnet-4-5',
+    );
+    expect(String(res.body)).toContain('budget.unpriced.action');
+    expect(sent).toHaveLength(0);
+    expect(await budget.ledger.listOpen()).toHaveLength(0);
+  });
+
+  it('still sends a priced model when the action is refuse', async () => {
+    const { gateway, sent } = harness({
+      budget: budgetConfig({ unpriced: unpriced('refuse') }),
+    });
+    expect((await gateway.handle(messages())).status).toBe(200);
+    expect((await gateway.handle(chat())).status).toBe(200);
+    // Priced for input and output, with no cache-write price in the
+    // snapshot: the cache part is derived, the model is not "unpriced".
+    const cached = messages('claude-haiku-4-5', {
+      system: [
+        { type: 'text', text: 's', cache_control: { type: 'ephemeral' } },
+      ],
+    });
+    expect((await gateway.handle(cached)).status).toBe(200);
+    expect(sent).toHaveLength(3);
   });
 });
 

@@ -248,14 +248,41 @@ export interface OverflowSpendOptions {
   file?: string;
   /** Prices an event in USD; undefined when it cannot be priced. */
   price: (event: CanonicalUsageEvent) => number | undefined;
+  /**
+   * The worst-case cost of a hop about to be sent (Task 102), for its
+   * reservation against the cap; undefined when it cannot be priced.
+   */
+  estimate?: (hop: {
+    provider: string;
+    model: string;
+    body: unknown;
+  }) => number | undefined;
+  /**
+   * A reservation whose attempt never reported back is dropped after this
+   * long. Default {@link DEFAULT_OVERFLOW_RESERVATION_TTL_MS}.
+   */
+  reservationTtlMs?: number;
   now?: () => number;
 }
+
+/**
+ * How long an overflow reservation may stay open (Task 102). Every attempt
+ * ends in a usage event that closes its reservation; this bounds the damage
+ * of one that does not. Thirty minutes is longer than any request lives.
+ */
+export const DEFAULT_OVERFLOW_RESERVATION_TTL_MS = 30 * 60 * 1000;
 
 /**
  * Counts overflow spend (attempts marked `fallbackTrigger: 'overflow'` on a
  * key other than the subscription) per UTC month. Each attempt fires exactly
  * one of the two final events, so each upstream call counts once. An event
  * that cannot be priced is not counted (as in the provider limits).
+ *
+ * A hop about to be sent reserves its estimated cost (Task 102), and
+ * {@link spent} includes the open reservations. Before, the cap was compared
+ * with booked spend only, so any number of requests in flight at once could
+ * each see room under the cap and together pass it. Reservations live in
+ * memory: they belong to requests of this process and end with it.
  */
 export class OverflowSpend implements UsageEventSink {
   readonly name = 'overflow-spend';
@@ -263,10 +290,64 @@ export class OverflowSpend implements UsageEventSink {
   readonly lossless = true;
   private readonly now: () => number;
   private readonly months: Record<string, number>;
+  /** Open reservations by attempt id. */
+  private readonly open = new Map<string, { usd: number; at: number }>();
+  private readonly reservationTtlMs: number;
 
   constructor(private readonly options: OverflowSpendOptions) {
     this.now = options.now ?? Date.now;
+    this.reservationTtlMs =
+      options.reservationTtlMs ?? DEFAULT_OVERFLOW_RESERVATION_TTL_MS;
     this.months = this.read();
+  }
+
+  /**
+   * Reserve an overflow hop's estimated cost against `capUsd`, or refuse it
+   * when booked spend plus open reservations has reached the cap. A soft
+   * limit, like the budget's: the hop that crosses the cap is still
+   * admitted, the next one is not. Checking and reserving are one
+   * synchronous step, so two requests cannot both take the last room.
+   *
+   * @returns False when the hop must not be sent.
+   */
+  tryReserve(
+    attemptId: string,
+    hop: { provider: string; model: string; body: unknown },
+    capUsd: number,
+  ): boolean {
+    if (this.spent() >= capUsd) {
+      return false;
+    }
+    let usd: number | undefined;
+    try {
+      usd = this.options.estimate?.(hop);
+    } catch {
+      usd = undefined;
+    }
+    this.open.set(attemptId, {
+      usd: usd !== undefined && usd > 0 ? usd : 0,
+      at: this.now(),
+    });
+    return true;
+  }
+
+  /** Drop the reservation of a hop that was not sent after all. */
+  release(attemptId: string): void {
+    this.open.delete(attemptId);
+  }
+
+  /** USD held by open reservations; stale ones are dropped first. */
+  reserved(): number {
+    const cutoff = this.now() - this.reservationTtlMs;
+    let total = 0;
+    for (const [id, r] of this.open) {
+      if (r.at < cutoff) {
+        this.open.delete(id);
+      } else {
+        total += r.usd;
+      }
+    }
+    return total;
   }
 
   onAttemptFinal(event: CanonicalUsageEvent): void {
@@ -280,6 +361,10 @@ export class OverflowSpend implements UsageEventSink {
   /** Book one finished attempt if it was overflow. Never throws. */
   record(event: CanonicalUsageEvent): void {
     try {
+      // The attempt is over: its real cost, if any, is booked below.
+      if (event.attemptId) {
+        this.open.delete(event.attemptId);
+      }
       if (
         event.routing.fallbackTrigger !== 'overflow' ||
         event.routing.credentialClass === 'subscription'
@@ -298,8 +383,16 @@ export class OverflowSpend implements UsageEventSink {
     }
   }
 
-  /** USD overflow spent in the current UTC month. */
+  /**
+   * USD of overflow in the current UTC month: booked spend plus what the
+   * requests in flight have reserved.
+   */
   spent(): number {
+    return this.booked() + this.reserved();
+  }
+
+  /** USD of overflow booked in the current UTC month. */
+  booked(): number {
     return this.months[monthKey(this.now())] ?? 0;
   }
 
