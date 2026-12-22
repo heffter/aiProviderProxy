@@ -71,6 +71,42 @@ const UNSUPPORTED_CONTROLS: ReadonlyArray<{
   { field: 'audio' },
 ];
 
+/**
+ * Every chat request control a translated route may have no place for, with
+ * the value that asks for nothing (Task 101). The Gemini and Ollama
+ * translators name the ones they map; the rest of what a request sets is
+ * declared as dropped, so a new translator cannot lose a control silently.
+ */
+const CHAT_CONTROLS: typeof UNSUPPORTED_CONTROLS = [
+  ...UNSUPPORTED_CONTROLS,
+  { field: 'stop' },
+  { field: 'tool_choice', neutral: (v) => v === 'auto' },
+  { field: 'parallel_tool_calls', neutral: (v) => v === true },
+];
+
+/**
+ * The `x-aipp-transform` entries for the controls `raw` sets that are not
+ * in `mapped`.
+ */
+export function droppedChatControls(
+  raw: Record<string, unknown>,
+  mapped: ReadonlySet<string>,
+): string[] {
+  const out: string[] = [];
+  for (const { field, neutral } of CHAT_CONTROLS) {
+    const value = raw[field];
+    if (
+      !mapped.has(field) &&
+      value !== undefined &&
+      value !== null &&
+      !neutral?.(value)
+    ) {
+      out.push(`${field}(dropped)`);
+    }
+  }
+  return out;
+}
+
 /** An Anthropic content block (only `type` is structurally required). */
 interface AnthropicBlock {
   type: string;

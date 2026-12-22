@@ -37,6 +37,22 @@ export interface OpenAIChatBody {
   parallel_tool_calls?: boolean;
 }
 
+/**
+ * Messages request controls Chat Completions has no place for (Tasks 99 and
+ * 101); a request that sets one has it declared as dropped. `output_config`
+ * (structured output; `output_format` is its earlier name) is among them
+ * because the OpenAI-compatible providers differ in which `response_format`
+ * they accept, and the gateway has no capability record to choose by yet.
+ */
+const MESSAGES_ONLY_CONTROLS = [
+  'top_k',
+  'output_config',
+  'output_format',
+  'context_management',
+  'mcp_servers',
+  'container',
+] as const;
+
 /** The most stop strings a Chat Completions request may carry. */
 export const CHAT_MAX_STOP = 4;
 
@@ -395,9 +411,9 @@ export function anthropicToOpenAIRequest(
       ...(notes.movedToolResultImages ? [TOOL_RESULT_IMAGES_TRANSFORM] : []),
       ...(droppedAnthropicTools.length > 0 ? [ANTHROPIC_TOOLS_TRANSFORM] : []),
       // Controls chat has no place for (Task 99).
-      ...(raw.top_k !== undefined && raw.top_k !== null
-        ? ['top_k(dropped)']
-        : []),
+      ...MESSAGES_ONLY_CONTROLS.filter(
+        (field) => raw[field] !== undefined && raw[field] !== null,
+      ).map((field) => `${field}(dropped)`),
       ...(stops.length > CHAT_MAX_STOP ? ['stop_sequences(truncated)'] : []),
       ...[...notes.droppedBlocks].sort().map((type) => `${type}(dropped)`),
     ],

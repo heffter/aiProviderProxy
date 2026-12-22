@@ -10,17 +10,45 @@
  * synthesized deterministically since Gemini does not carry them.
  */
 
+import { droppedChatControls } from '../../protocols/openai-chat/translate.js';
+
 /** A Gemini `generateContent` request body (subset produced by translation). */
 export interface GeminiRequestBody {
   contents: GeminiContent[];
   systemInstruction?: { parts: Array<{ text: string }> };
   tools?: Array<{ functionDeclarations: GeminiFunctionDeclaration[] }>;
+  toolConfig?: {
+    functionCallingConfig: {
+      mode: 'AUTO' | 'ANY' | 'NONE';
+      allowedFunctionNames?: string[];
+    };
+  };
   generationConfig?: {
     maxOutputTokens?: number;
     temperature?: number;
     topP?: number;
+    stopSequences?: string[];
+    responseMimeType?: string;
+    responseJsonSchema?: unknown;
   };
 }
+
+/** A Gemini request and what the translation could not carry (Task 101). */
+export interface GeminiTranslation {
+  body: GeminiRequestBody;
+  /** `x-aipp-transform` entries, e.g. `reasoning_effort(dropped)`. */
+  transforms: string[];
+}
+
+/** Gemini accepts at most this many stop sequences. */
+const GEMINI_MAX_STOP = 5;
+
+/** The chat controls this translator maps; the rest are declared dropped. */
+const MAPPED_CONTROLS: ReadonlySet<string> = new Set([
+  'response_format',
+  'stop',
+  'tool_choice',
+]);
 
 interface GeminiContent {
   role: 'user' | 'model';
@@ -134,9 +162,11 @@ const DATA_URL = /^data:([^;,]+);base64,(.*)$/s;
  * A chat user message's content as Gemini parts (Task 98). An image sent as
  * a data URL becomes `inlineData`. Gemini cannot be handed an arbitrary web
  * address as an image, so a remote one stays in the text as its URL instead
- * of vanishing.
+ * of vanishing. A file sent inline (a PDF as a data URL) becomes
+ * `inlineData` as well; a part with no Gemini form is named in `dropped`
+ * (Task 101).
  */
-function userParts(content: unknown): GeminiPart[] {
+function userParts(content: unknown, dropped: Set<string>): GeminiPart[] {
   if (!Array.isArray(content)) {
     return [{ text: textOf(content) }];
   }
@@ -149,10 +179,24 @@ function userParts(content: unknown): GeminiPart[] {
       type?: string;
       text?: unknown;
       image_url?: { url?: unknown } | string;
+      file?: { file_data?: unknown };
     };
     if (p.type === 'text' && typeof p.text === 'string') {
       parts.push({ text: p.text });
-    } else if (p.type === 'image_url') {
+    } else if (p.type === 'file') {
+      const data =
+        typeof p.file?.file_data === 'string'
+          ? DATA_URL.exec(p.file.file_data)
+          : null;
+      if (data) {
+        parts.push({ inlineData: { mimeType: data[1], data: data[2] } });
+      } else {
+        // A file id belongs to another provider's file store.
+        dropped.add('file');
+      }
+    } else if (p.type !== 'image_url') {
+      dropped.add(typeof p.type === 'string' ? p.type : 'content_part');
+    } else {
       const url =
         typeof p.image_url === 'string' ? p.image_url : p.image_url?.url;
       if (typeof url !== 'string') {
@@ -211,22 +255,55 @@ function toolsToGemini(
   return [{ functionDeclarations: decls }];
 }
 
-/**
- * Translate an OpenAI chat body into a Gemini generateContent body. Every
- * functionCall carries a thought signature: the one `signatureOf` holds for
- * its tool call id, else UNSIGNED_CALL_SIGNATURE (Task 89).
- */
+/** {@link translateChatToGemini} without the declared losses. */
 export function chatToGeminiRequest(
   body: unknown,
   signatureOf: SignatureLookup = () => undefined,
 ): GeminiRequestBody {
+  return translateChatToGemini(body, signatureOf).body;
+}
+
+/** A chat `tool_choice` as Gemini's function calling mode. */
+function toolConfigOf(
+  choice: unknown,
+): GeminiRequestBody['toolConfig'] | undefined {
+  if (choice === 'none') {
+    return { functionCallingConfig: { mode: 'NONE' } };
+  }
+  if (choice === 'required') {
+    return { functionCallingConfig: { mode: 'ANY' } };
+  }
+  const name = (choice as { function?: { name?: unknown } } | null)?.function
+    ?.name;
+  return typeof name === 'string' && name.length > 0
+    ? { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: [name] } }
+    : undefined;
+}
+
+/**
+ * Translate an OpenAI chat body into a Gemini generateContent body. Every
+ * functionCall carries a thought signature: the one `signatureOf` holds for
+ * its tool call id, else UNSIGNED_CALL_SIGNATURE (Task 89). What Gemini has
+ * no place for is returned as transforms to declare (Task 101).
+ */
+export function translateChatToGemini(
+  body: unknown,
+  signatureOf: SignatureLookup = () => undefined,
+): GeminiTranslation {
   const b = (body ?? {}) as {
     messages?: ChatMessageLike[];
     tools?: unknown[];
     max_tokens?: number;
     temperature?: number;
     top_p?: number;
+    stop?: unknown;
+    response_format?: {
+      type?: unknown;
+      json_schema?: { schema?: unknown };
+    } | null;
+    tool_choice?: unknown;
   };
+  const droppedParts = new Set<string>();
   const systemParts: string[] = [];
   const contents: GeminiContent[] = [];
   // Task 98. Gemini pairs a functionResponse with its functionCall by
@@ -298,7 +375,10 @@ export function chatToGeminiRequest(
       continue;
     }
     // user (and any other) -> user text and images.
-    contents.push({ role: 'user', parts: userParts(message.content) });
+    contents.push({
+      role: 'user',
+      parts: userParts(message.content, droppedParts),
+    });
   }
 
   const request: GeminiRequestBody = { contents };
@@ -319,10 +399,36 @@ export function chatToGeminiRequest(
   if (typeof b.top_p === 'number') {
     generationConfig.topP = b.top_p;
   }
+  const transforms: string[] = [];
+  const stops = (Array.isArray(b.stop) ? b.stop : [b.stop]).filter(
+    (s): s is string => typeof s === 'string' && s.length > 0,
+  );
+  if (stops.length > 0) {
+    generationConfig.stopSequences = stops.slice(0, GEMINI_MAX_STOP);
+    if (stops.length > GEMINI_MAX_STOP) {
+      transforms.push('stop(truncated)');
+    }
+  }
+  const format = b.response_format;
+  if (format?.type === 'json_object' || format?.type === 'json_schema') {
+    generationConfig.responseMimeType = 'application/json';
+    if (format.type === 'json_schema' && format.json_schema?.schema) {
+      generationConfig.responseJsonSchema = format.json_schema.schema;
+    }
+  }
   if (Object.keys(generationConfig).length > 0) {
     request.generationConfig = generationConfig;
   }
-  return request;
+  // A choice among no tools means nothing to Gemini and is refused.
+  const toolConfig = tools ? toolConfigOf(b.tool_choice) : undefined;
+  if (toolConfig) {
+    request.toolConfig = toolConfig;
+  }
+  transforms.push(
+    ...droppedChatControls(b as Record<string, unknown>, MAPPED_CONTROLS),
+    ...[...droppedParts].sort().map((kind) => `${kind}(dropped)`),
+  );
+  return { body: request, transforms };
 }
 
 /** Gemini finish and block reasons that mean the content was refused. */

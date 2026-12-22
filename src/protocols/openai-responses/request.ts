@@ -86,7 +86,14 @@ export type ResponsesInputItem =
       content: ResponsesContentPart[];
     }
   | { type: 'function_call'; call_id: string; name: string; arguments: string }
-  | { type: 'function_call_output'; call_id: string; output: string }
+  | {
+      type: 'function_call_output';
+      call_id: string;
+      /** The result as text; the text parts of a list-valued output, joined. */
+      output: string;
+      /** Image URLs of a list-valued output (Task 101); absent when none. */
+      images?: string[];
+    }
   /** Reasoning items echoed back from a prior turn; carried through opaquely. */
   | { type: 'reasoning'; raw: Record<string, unknown> }
   /** An item type this gateway does not translate; native routes only. */
@@ -199,6 +206,48 @@ function normalizeContent(
   return { parts };
 }
 
+/**
+ * A function call's output as text plus image URLs (Task 101). The output is
+ * a string or a list of content parts (`input_text`, `input_image`); Codex
+ * sends the list form for a tool that returns an image. Before, a list was
+ * turned into one JSON string, so a translated route sent the model base64
+ * as text. A part of another kind is kept as JSON, so nothing disappears.
+ */
+function functionOutput(output: unknown): { text: string; images: string[] } {
+  if (typeof output === 'string') {
+    return { text: output, images: [] };
+  }
+  if (!Array.isArray(output)) {
+    return { text: JSON.stringify(output), images: [] };
+  }
+  const texts: string[] = [];
+  const images: string[] = [];
+  for (const part of output as unknown[]) {
+    if (!isObject(part)) {
+      continue;
+    }
+    if (
+      (part.type === 'input_text' || part.type === 'output_text') &&
+      typeof part.text === 'string'
+    ) {
+      texts.push(part.text);
+    } else if (part.type === 'input_image') {
+      const url =
+        typeof part.image_url === 'string'
+          ? part.image_url
+          : (part.image_url as { url?: unknown } | undefined)?.url;
+      if (typeof url === 'string' && url.length > 0) {
+        images.push(url);
+      } else {
+        texts.push(JSON.stringify(part));
+      }
+    } else {
+      texts.push(JSON.stringify(part));
+    }
+  }
+  return { text: texts.join('\n'), images };
+}
+
 /** Validate and normalize one structured input item. */
 function normalizeInputItem(
   item: unknown,
@@ -266,15 +315,13 @@ function normalizeInputItem(
       if (item.output === undefined) {
         return { error: `${path}.output: Field required` };
       }
-      const output =
-        typeof item.output === 'string'
-          ? item.output
-          : JSON.stringify(item.output);
+      const result = functionOutput(item.output);
       return {
         item: {
           type: 'function_call_output',
           call_id: item.call_id,
-          output,
+          output: result.text,
+          ...(result.images.length > 0 ? { images: result.images } : {}),
         },
       };
     }

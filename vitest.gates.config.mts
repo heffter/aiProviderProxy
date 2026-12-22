@@ -29,6 +29,7 @@ export default defineConfig({
       'test/models/**/*.test.ts',
       'test/routing/**/*.test.ts',
       'test/security/**/*.test.ts',
+      'test/conformance/**/*.test.ts',
       'test/tools/**/*.test.ts',
       'test/net/**/*.test.ts',
       'test/runtime/**/*.test.ts',

@@ -380,6 +380,53 @@ describe('Responses requests newer than this gateway (Task 99)', () => {
   });
 });
 
+describe('a thinking request on a translated Messages route (Task 101)', () => {
+  const ask = (thinking: unknown, model = 'glm-5.2') =>
+    post(
+      '/v1/messages',
+      JSON.stringify({
+        model,
+        max_tokens: 4096,
+        ...(thinking === undefined ? {} : { thinking }),
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    );
+
+  it('is mapped for GLM when it carries a budget, and not declared', async () => {
+    const { gateway, sent } = harness();
+    const res = await gateway.handle(
+      ask({ type: 'enabled', budget_tokens: 2000 }),
+    );
+    expect(JSON.parse(sent[0].body ?? '{}')).toMatchObject({
+      thinking: { type: 'enabled' },
+      reasoning_effort: 'low',
+    });
+    expect(res.headers[TRANSFORM_HEADER]).toBe(
+      'protocol(anthropic->openai_chat)',
+    );
+  });
+
+  it('is declared when no control of the provider stands for it', async () => {
+    const { gateway, sent } = harness();
+    // Adaptive thinking has no GLM mapping.
+    const res = await gateway.handle(ask({ type: 'adaptive' }));
+    expect(sent[0].body).not.toContain('thinking');
+    expect(res.headers[TRANSFORM_HEADER]).toBe(
+      'protocol(anthropic->openai_chat), thinking_control(dropped)',
+    );
+  });
+
+  it('declares nothing when thinking is off or absent', async () => {
+    for (const thinking of [undefined, { type: 'disabled' }]) {
+      const { gateway } = harness();
+      const res = await gateway.handle(ask(thinking));
+      expect(res.headers[TRANSFORM_HEADER]).toBe(
+        'protocol(anthropic->openai_chat)',
+      );
+    }
+  });
+});
+
 describe('a Responses request for a Claude model (Task 100)', () => {
   const body = JSON.stringify({ model: 'claude-haiku-4-5', input: 'hi' });
 

@@ -18,6 +18,10 @@
  *     usage (FR-RESP-008/013).
  */
 
+import {
+  TOOL_IMAGE_NOTE,
+  TOOL_RESULT_IMAGES_TRANSFORM,
+} from '../anthropic/translate.js';
 import type {
   ParsedResponsesRequest,
   ResponsesContentPart,
@@ -146,7 +150,18 @@ function inputItemToChat(item: ResponsesInputItem): OpenAIChatMessage[] {
       ];
     case 'function_call_output':
       return [
-        { role: 'tool', tool_call_id: item.call_id, content: item.output },
+        {
+          role: 'tool',
+          tool_call_id: item.call_id,
+          // A tool message holds text only; the images follow in a user
+          // message (see responsesToChatBody).
+          content:
+            item.images && item.images.length > 0
+              ? [item.output, TOOL_IMAGE_NOTE]
+                  .filter((s) => s.length > 0)
+                  .join('\n')
+              : item.output,
+        },
       ];
     case 'reasoning':
       // Prior-turn reasoning items are never replayed to a chat upstream.
@@ -205,6 +220,14 @@ export function responsesToChatDrops(
       }
     }
   }
+  if (
+    request.input.some(
+      (item) =>
+        item.type === 'function_call_output' && (item.images?.length ?? 0) > 0,
+    )
+  ) {
+    drops.push(TOOL_RESULT_IMAGES_TRANSFORM);
+  }
   return [...drops, ...[...parts].sort().map((type) => `${type}(dropped)`)];
 }
 
@@ -218,7 +241,44 @@ export function responsesToChatBody(
   if (request.instructions) {
     messages.push({ role: 'system', content: request.instructions });
   }
+  // Images taken out of function call outputs (Task 101). A chat `tool`
+  // message cannot hold them, and nothing may stand between the tool
+  // messages of one round, so they wait until the round's outputs are over
+  // and then lead the next user message, or form one of their own.
+  let heldImages: ChatContentPart[] = [];
+  const releaseImages = (into?: OpenAIChatMessage): void => {
+    if (heldImages.length === 0) {
+      return;
+    }
+    if (into) {
+      const own: ChatContentPart[] =
+        typeof into.content === 'string'
+          ? [{ type: 'text', text: into.content }]
+          : (into.content ?? []);
+      into.content = [...heldImages, ...own];
+    } else {
+      messages.push({ role: 'user', content: heldImages });
+    }
+    heldImages = [];
+  };
   for (const item of request.input) {
+    if (item.type === 'function_call_output') {
+      messages.push(...inputItemToChat(item));
+      for (const url of item.images ?? []) {
+        heldImages.push({ type: 'image_url', image_url: { url } });
+      }
+      continue;
+    }
+    if (item.type === 'reasoning' || item.type === 'other') {
+      continue;
+    }
+    if (item.type === 'message' && item.role === 'user') {
+      const [user] = inputItemToChat(item);
+      releaseImages(user);
+      messages.push(user);
+      continue;
+    }
+    releaseImages();
     // Chat has one assistant message per turn, holding its text and every
     // tool call. Responses has one item per call, and Codex sends parallel
     // calls as consecutive items; a chat upstream answers 400 to
@@ -235,6 +295,7 @@ export function responsesToChatBody(
     }
     messages.push(...inputItemToChat(item));
   }
+  releaseImages();
 
   const body: ChatCompletionsBody = {
     model,

@@ -6,6 +6,27 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Translation conformance suite (Task 101). `test/conformance` sends one
+  request per feature down every translated route and checks the provider
+  request against that provider's rules, the answer against what the client
+  SDK reads, and that every feature is either carried or declared.
+  `docs/translation-matrix.md` is generated from the results and the suite
+  fails when the file is out of date. The suite found, and this change
+  fixes: a Responses function call output sent as a list was passed to the
+  model as one JSON string (text and images are now separated, the images
+  moved to a user message); chat requests routed to Gemini or Ollama lost
+  `response_format`, `stop`, `reasoning_effort`, `tool_choice` and file
+  parts without a declaration, and Ollama lost user images. Gemini and
+  Ollama now receive `response_format`, `stop` and inline images or files in
+  their own form, Gemini also `tool_choice`; what has no equivalent is
+  declared in `x-aipp-transform`. Messages requests routed to a chat
+  upstream declare `output_config`, `context_management`, `mcp_servers` and
+  `container` as dropped, and a `thinking` request the provider has no
+  control for as `thinking_control(dropped)`; a Responses `reasoning.effort`
+  with no control on the routed model is declared as
+  `reasoning.effort(dropped)`. **Visible change:** Claude Code requests
+  that overflow to GLM with adaptive thinking or an effort setting now carry
+  these entries in `x-aipp-transform`; what is sent upstream is unchanged.
 - Two translation failures confirmed by test and fixed (Task 100).
   **Behaviour change:** `/v1/responses` no longer routes to a Claude model.
   The request used to go to Anthropic in Chat Completions form and return an

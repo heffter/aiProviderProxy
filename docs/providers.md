@@ -217,7 +217,27 @@ format and is covered by unit tests only.
   answer, starting with `[aipp:`, so the client does not get an empty answer
   that looks finished.
 
+Request controls (Task 101): `response_format` becomes
+`generationConfig.responseMimeType` (`application/json`) and, for a JSON
+schema, `responseJsonSchema`; `stop` becomes `stopSequences` (Gemini takes
+five; more are cut and declared as `stop(truncated)`); `tool_choice` becomes
+`toolConfig.functionCallingConfig` (`none` to `NONE`, `required` to `ANY`, a
+named function to `ANY` with `allowedFunctionNames`). A file sent as a data
+URL becomes `inlineData`, like an image. `reasoning_effort` is declared as
+dropped: the thinking controls differ between Gemini generations
+(`thinkingLevel` and `thinkingBudget`) and the gateway has no record of which
+model takes which. These mappings are tested against the documented request
+format, not against the live API.
+
 ### Ollama
+
+Images sent as data URLs go in the message's `images` list, as Ollama takes
+them; a remote image stays in the text as its address, because Ollama does
+not fetch one (Task 101; before, images were left out without a word).
+`response_format` becomes `format` (`json`, or the JSON schema itself) and
+`stop` goes into `options.stop`. Ollama has no `tool_choice`, reasoning
+effort or file input in this API; a request that sets one has it declared in
+`x-aipp-transform`.
 
 A streamed answer now keeps its tool calls and its token counts (Task 98).
 Before, a tool call in a streamed Ollama answer never reached the client and

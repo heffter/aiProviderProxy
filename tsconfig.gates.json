@@ -48,6 +48,7 @@
     "test/perf/**/*",
     "test/helpers/**/*",
     "test/security/**/*",
+    "test/conformance/**/*",
     "test/skeleton.test.ts"
   ]
 }

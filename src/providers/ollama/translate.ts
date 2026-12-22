@@ -11,19 +11,44 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { droppedChatControls } from '../../protocols/openai-chat/translate.js';
 
 /** An Ollama /api/chat request body (subset produced by translation). */
 export interface OllamaRequestBody {
   model: string;
   messages: OllamaMessage[];
   stream: boolean;
-  options?: { num_predict?: number; temperature?: number; top_p?: number };
+  options?: {
+    num_predict?: number;
+    temperature?: number;
+    top_p?: number;
+    stop?: string[];
+  };
   tools?: unknown[];
+  /** `json`, or a JSON schema the answer must follow. */
+  format?: unknown;
 }
+
+/** An Ollama request and what the translation could not carry (Task 101). */
+export interface OllamaTranslation {
+  body: OllamaRequestBody;
+  /** `x-aipp-transform` entries, e.g. `tool_choice(dropped)`. */
+  transforms: string[];
+}
+
+/** The chat controls this translator maps; the rest are declared dropped. */
+const MAPPED_CONTROLS: ReadonlySet<string> = new Set([
+  'response_format',
+  'stop',
+]);
+
+const DATA_URL = /^data:[^;,]+;base64,(.*)$/s;
 
 interface OllamaMessage {
   role: string;
   content: string;
+  /** Base64 images of the message, without a data URL prefix. */
+  images?: string[];
   tool_calls?: Array<{ function: { name: string; arguments: unknown } }>;
   tool_call_id?: string;
 }
@@ -53,8 +78,59 @@ function textOf(content: unknown): string {
   return '';
 }
 
-/** Translate an OpenAI chat body into an Ollama /api/chat body. */
+/** {@link translateChatToOllama} without the declared losses. */
 export function chatToOllamaRequest(body: unknown): OllamaRequestBody {
+  return translateChatToOllama(body).body;
+}
+
+/**
+ * The images of a chat message's content parts in Ollama's form, and the
+ * text to add for what Ollama cannot be handed (Task 101). Ollama takes
+ * images as base64 next to the text; before, they were left out without a
+ * word. It does not fetch a web address, so a remote image stays in the text
+ * as its URL. Any other part that is not text is named in `dropped`.
+ */
+function partsOf(
+  content: unknown,
+  dropped: Set<string>,
+): { images: string[]; notes: string[] } {
+  const images: string[] = [];
+  const notes: string[] = [];
+  for (const raw of Array.isArray(content) ? (content as unknown[]) : []) {
+    if (raw === null || typeof raw !== 'object') {
+      continue;
+    }
+    const p = raw as {
+      type?: unknown;
+      image_url?: { url?: unknown } | string;
+    };
+    if (p.type === 'text') {
+      continue;
+    }
+    if (p.type !== 'image_url') {
+      dropped.add(typeof p.type === 'string' ? p.type : 'content_part');
+      continue;
+    }
+    const url =
+      typeof p.image_url === 'string' ? p.image_url : p.image_url?.url;
+    if (typeof url !== 'string') {
+      continue;
+    }
+    const data = DATA_URL.exec(url);
+    if (data) {
+      images.push(data[1]);
+    } else {
+      notes.push(`[image: ${url}]`);
+    }
+  }
+  return { images, notes };
+}
+
+/**
+ * Translate an OpenAI chat body into an Ollama /api/chat body. What Ollama
+ * has no place for is returned as transforms to declare (Task 101).
+ */
+export function translateChatToOllama(body: unknown): OllamaTranslation {
   const b = (body ?? {}) as {
     model?: string;
     messages?: ChatMessageLike[];
@@ -63,12 +139,24 @@ export function chatToOllamaRequest(body: unknown): OllamaRequestBody {
     temperature?: number;
     top_p?: number;
     stream?: boolean;
+    stop?: unknown;
+    response_format?: {
+      type?: unknown;
+      json_schema?: { schema?: unknown };
+    } | null;
   };
+  const droppedParts = new Set<string>();
   const messages: OllamaMessage[] = (b.messages ?? []).map((message) => {
+    const { images, notes } = partsOf(message.content, droppedParts);
     const out: OllamaMessage = {
       role: message.role,
-      content: textOf(message.content),
+      content: [textOf(message.content), ...notes]
+        .filter((s) => s.length > 0)
+        .join('\n'),
     };
+    if (images.length > 0) {
+      out.images = images;
+    }
     if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
       out.tool_calls = message.tool_calls.map((call) => {
         let args: unknown = {};
@@ -100,9 +188,25 @@ export function chatToOllamaRequest(body: unknown): OllamaRequestBody {
   if (typeof b.max_tokens === 'number') options.num_predict = b.max_tokens;
   if (typeof b.temperature === 'number') options.temperature = b.temperature;
   if (typeof b.top_p === 'number') options.top_p = b.top_p;
+  const stops = (Array.isArray(b.stop) ? b.stop : [b.stop]).filter(
+    (s): s is string => typeof s === 'string' && s.length > 0,
+  );
+  if (stops.length > 0) options.stop = stops;
   if (Object.keys(options).length > 0) request.options = options;
   if (Array.isArray(b.tools) && b.tools.length > 0) request.tools = b.tools;
-  return request;
+  const format = b.response_format;
+  if (format?.type === 'json_schema' && format.json_schema?.schema) {
+    request.format = format.json_schema.schema;
+  } else if (format?.type === 'json_object' || format?.type === 'json_schema') {
+    request.format = 'json';
+  }
+  return {
+    body: request,
+    transforms: [
+      ...droppedChatControls(b as Record<string, unknown>, MAPPED_CONTROLS),
+      ...[...droppedParts].sort().map((kind) => `${kind}(dropped)`),
+    ],
+  };
 }
 
 /** Map an Ollama done_reason to a chat finish_reason. */

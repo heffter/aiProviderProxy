@@ -141,6 +141,8 @@ import {
   glmReasoningToAnthropicBlock,
 } from '../providers/zai/index.js';
 import { anthropicThinkingToErgo } from '../providers/bedrock/index.js';
+import { translateChatToGemini } from '../providers/google/translate.js';
+import { translateChatToOllama } from '../providers/ollama/translate.js';
 import { ToolAuthorizer, decideToolEnforcement } from '../tools/index.js';
 import type { BudgetManager } from '../ops/budget/index.js';
 import { LedgerBusyError } from '../ops/budget/ledger.js';
@@ -981,6 +983,35 @@ function categoryToTerminalState(category: ErrorCategory): TerminalState {
     default:
       return 'upstream_error';
   }
+}
+
+/** Declares a Messages `thinking` request the routed provider has no control for. */
+const THINKING_CONTROL_TRANSFORM = 'thinking_control(dropped)';
+
+/** Whether a Messages `thinking` field asks the model to reason. */
+function thinkingRequested(thinking: unknown): boolean {
+  const type = (thinking as { type?: unknown } | null | undefined)?.type;
+  return type === 'enabled' || type === 'adaptive';
+}
+
+/**
+ * What the adapter of a provider that is handed a Chat Completions body and
+ * translates it itself (Gemini, Ollama) leaves out of `chatBody`, as
+ * `x-aipp-transform` entries (Task 101). The gateway asks the adapter's own
+ * translator, so the declaration cannot drift from the translation. Empty
+ * for every other adapter.
+ */
+function adapterDropsOf(
+  adapter: { upstreamProtocols: readonly string[] },
+  chatBody: unknown,
+): string[] {
+  if (adapter.upstreamProtocols.includes('gemini')) {
+    return translateChatToGemini(chatBody).transforms;
+  }
+  if (adapter.upstreamProtocols.includes('ollama')) {
+    return translateChatToOllama(chatBody).transforms;
+  }
+  return [];
 }
 
 export class Gateway {
@@ -3283,25 +3314,25 @@ export class Gateway {
           };
 
       // GLM (Z.ai) reasoning: map the Anthropic thinking budget onto GLM's
-      // thinking / reasoning_effort controls (subtask 9.3).
-      if (!verbatim && hop.provider === 'zai') {
-        Object.assign(
-          providerRequest.body,
-          anthropicThinkingToGlm(
-            (parsed.request.raw as { thinking?: unknown }).thinking,
-          ),
-        );
-      }
-      // Ergo on Bedrock (Task 53): the thinking budget becomes
-      // reasoning_effort; never "none", which Ergo rejects.
-      if (!verbatim && hop.provider === 'bedrock') {
-        Object.assign(
-          providerRequest.body,
-          anthropicThinkingToErgo(
-            (parsed.request.raw as { thinking?: unknown }).thinking,
-          ),
-        );
-      }
+      // thinking / reasoning_effort controls (subtask 9.3). Ergo on Bedrock
+      // (Task 53): the thinking budget becomes reasoning_effort; never
+      // "none", which Ergo rejects.
+      const askedThinking = (parsed.request.raw as { thinking?: unknown })
+        .thinking;
+      const reasoningControls: Record<string, unknown> = verbatim
+        ? {}
+        : hop.provider === 'zai'
+          ? { ...anthropicThinkingToGlm(askedThinking) }
+          : hop.provider === 'bedrock'
+            ? { ...anthropicThinkingToErgo(askedThinking) }
+            : {};
+      Object.assign(providerRequest.body, reasoningControls);
+      // Task 101: a thinking request that no control of this provider
+      // stands for is declared, not left out in silence.
+      const thinkingDropped =
+        !verbatim &&
+        thinkingRequested(askedThinking) &&
+        Object.keys(reasoningControls).length === 0;
 
       // Task 35: a native hop forwards the client's bytes when nothing in the
       // body changed; otherwise the changed fields are declared.
@@ -3318,6 +3349,8 @@ export class Gateway {
             transforms: [
               protocolTransform('anthropic', upstreamProtocol),
               ...(translated?.transforms ?? []),
+              ...(thinkingDropped ? [THINKING_CONTROL_TRANSFORM] : []),
+              ...adapterDropsOf(adapter, providerRequest.body),
             ],
           };
       transforms = [...outbound.transforms, ...declared];
@@ -4214,6 +4247,12 @@ export class Gateway {
             transforms: [
               protocolTransform('openai_responses', 'openai_chat'),
               ...responsesToChatDrops(parsed.request),
+              // A reasoning effort the routed model has no control for.
+              ...(parsed.request.reasoningEffort !== undefined &&
+              !('reasoning_effort' in providerRequest.body)
+                ? ['reasoning.effort(dropped)']
+                : []),
+              ...adapterDropsOf(adapter, providerRequest.body),
             ],
           };
 
@@ -4785,6 +4824,10 @@ export class Gateway {
               defaultMaxTokens: this.deps.config.protocols.chatDefaultMaxTokens,
             })
           : { body: undefined, transforms: [] as string[] };
+      // Task 101: what the Gemini and Ollama translators cannot carry. The
+      // adapters translate the body themselves; the gateway asks the same
+      // translator what it leaves out, so that the response declares it.
+      const adapterDrops = adapterDropsOf(adapter, parsed.request.raw);
       const providerRequest: CanonicalProviderRequest =
         chatMode === 'verbatim'
           ? {
@@ -4841,6 +4884,7 @@ export class Gateway {
                   chatMode === 'anthropic' ? 'anthropic' : adapter.id,
                 ),
                 ...chatTranslation.transforms,
+                ...adapterDrops,
               ],
             };
 

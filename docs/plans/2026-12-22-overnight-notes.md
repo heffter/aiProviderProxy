@@ -29,6 +29,7 @@ Ground rules kept overnight:
 | 97   | Done. Tool results before user text; flattened tool results, images moved and declared; parallel Responses calls merged; Anthropic-defined tools kept off translated routes.                                                  | `c406b3b`            |
 | 98   | Done. Gemini function responses paired and grouped, thinking tokens counted, refused and malformed answers visible; Ollama streams keep tool calls and usage; shared error classification. Not checked against the live APIs. | `f1e7237`            |
 | 99   | Done. Chat to Anthropic: token cap, images, stop and tool-choice controls, usage totals; declared drops on all three surfaces; lenient Responses parsing for native routes; error envelopes per surface.                      | `b60e81b`            |
+| 100  | Done. Responses requests no longer route to Claude (they were sent in chat form and answered empty); unsigned thinking is removed on every hop and declared.                                                                  | `bbeb36f`            |
 
 ## Decisions taken
 
@@ -262,12 +263,73 @@ Ground rules kept overnight:
   **Not verified live:** that Anthropic rejects an unsigned thinking block is
   from its documentation, not from a call tonight.
 
+### Task 101: conformance suite
+
+- **Fake providers, hand-written requests.** The task asked for recorded
+  Claude Code and Codex turns. The corpus holds 30-odd single-turn cases and
+  no multi-turn tool session; recording more needs the tap, which needs a
+  gateway restart and live traffic, both off limits tonight. The scenarios
+  are written by hand in the three clients' request shapes; every corpus
+  request is replayed as well. Recording real sessions is listed under
+  "Waiting for the owner".
+- **The rules are written from the providers' formats, not from the
+  translators**, and each rule has a test that breaks a good body to show it
+  fires (143 cases). Otherwise the suite would only prove the translators
+  agree with themselves.
+- **"ok" means carried.** The first run passed 118 of 118 and the matrix
+  still showed losses as "ok": a request can be valid and incomplete. A third
+  check was added: each feature must be found in the provider request or be
+  declared. That check is what found the Gemini and Ollama losses.
+- **Defects found and fixed in this task:** the Responses list-valued tool
+  output (open concern from Task 99); chat to Gemini and chat to Ollama
+  dropping `response_format`, `stop`, `tool_choice`, `reasoning_effort` and
+  file parts in silence; chat to Ollama dropping user images; Messages to
+  chat dropping `output_config` in silence.
+- **Map or declare, per control:**
+  - Gemini: `response_format`, `stop`, `tool_choice` and inline files are
+    mapped; these are long-standing documented fields.
+    `reasoning_effort` is declared as dropped, because Gemini 3 takes
+    `thinkingLevel` and Gemini 2.5 takes `thinkingBudget` and a wrong one is a
+    400; the model catalogue (Task 109) is the place to decide by model.
+  - Ollama: images, `response_format` (as `format`) and `stop` are mapped;
+    `tool_choice` and reasoning are declared.
+  - Messages `output_config` to a chat upstream is declared as dropped, not
+    mapped to `response_format`: GLM and DeepSeek accept `json_object` only,
+    OpenAI accepts a schema, and a schema sent to the wrong one is a 400. Also
+    a Task 109 decision.
+  - **Not verified live:** `responseJsonSchema`, `toolConfig` and Ollama
+    `format` are from the providers' documentation.
+- **Three chained routes added to the matrix** beyond the task's list
+  (Messages to Gemini, Messages to Ollama, Responses to Gemini), because a
+  cascade can send a Claude Code or Codex session there. They found one more
+  silent loss: a `thinking` request or `reasoning.effort` with no control on
+  the routed provider. Now declared (`thinking_control(dropped)`,
+  `reasoning.effort(dropped)`). This includes Claude Code's adaptive
+  thinking on a GLM route, which was never mapped: only `type: enabled` with
+  a budget is. I did not add a mapping (GLM's own default decides), only the
+  declaration; say if adaptive should switch GLM thinking on explicitly.
+- **Reasoning text** from a provider reaches a Messages client only. The
+  chat and Responses surfaces do not pass it on. That was already so; the
+  suite now pins it and the matrix page says it. Passing it on (as
+  `reasoning_content` or a reasoning item) is a possible improvement, not
+  done here because clients differ in what they accept.
+- **A generated doc is exempt from prettier** (`.prettierignore`), like the
+  JSON Schema, because the test compares it byte for byte.
+
 ## Waiting for the owner
 
 - **Live check of Gemini tool calls (Task 98).** One Claude Code or Codex
   turn with two parallel tool calls routed to a Gemini model, and one with
   thinking on, to confirm the request is accepted and the thinking tokens
   show up in `aipp usage`. Costs a few cents.
+
+- **Record real sessions for the conformance suite (Task 101).** Start the
+  gateway once with `AIPP_RECORD_FIXTURES=test/fixtures` and run one Claude
+  Code turn and one Codex turn that each use two tools at once, one of them
+  returning an image. The suite replays every recorded request by itself.
+  Also worth one live call each: a chat request with a JSON schema to a
+  Gemini model and to an Ollama model (Task 101 mappings are from the
+  documentation).
 
 - **Files to retire from the repository (Task 96).** Leftovers of the upstream
   fork, still tracked. I removed nothing. Say which may go:
@@ -289,10 +351,8 @@ Ground rules kept overnight:
 ## Open concerns
 
 - **Found during Task 97, not fixed there.** (1) Fixed in Task 99: history
-  blocks chat cannot carry are now declared as `<type>(dropped)`. (2) On `/v1/responses`, a `function_call_output` whose
-  `output` is a list (text and image parts) is still turned into a JSON
-  string by the parser, the same defect Task 97 fixed for Messages. Both go
-  into the conformance suite (Task 101) as failing cases to fix there.
+  blocks chat cannot carry are now declared as `<type>(dropped)`. (2) Fixed in Task 101: on `/v1/responses`, a `function_call_output` whose
+  `output` is a list is now split into text and images.
 
 - **My mistake in commit `4b38806` (Task 95).** I ran Prettier over all of
   `docs/` and staged with `git add -u`, so table re-alignment in four

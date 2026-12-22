@@ -48,6 +48,10 @@ test/fixtures/
   but there is a Responses surface. Real cases record the upstream that served
   them in `meta`, not in the path.
 
+The translation conformance suite (`test/conformance`, Task 101) replays the
+request of every case here down the translated routes and checks the provider
+request it produces. A new recorded case is picked up without further work.
+
 ## Tooling
 
 | File                                 | Purpose                                                                                                                                                     |
