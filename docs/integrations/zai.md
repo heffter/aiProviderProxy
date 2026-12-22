@@ -14,11 +14,11 @@ surface the gateway exposes:
 
 ## Models
 
-| Alias / id | Native id | Reasoning | Context |
-| ---------- | --------- | --------- | ------- |
-| `glm`, `glm-5.2`, `zai/glm-5.2` | `glm-5.2` | yes | 200K |
-| `glm-5-turbo` | `glm-5-turbo` | no (latency tier) | 128K |
-| `glm-4.7` | `glm-4.7` | yes | 128K |
+| Alias / id                      | Native id     | Reasoning         | Context |
+| ------------------------------- | ------------- | ----------------- | ------- |
+| `glm`, `glm-5.2`, `zai/glm-5.2` | `glm-5.2`     | yes               | 200K    |
+| `glm-5-turbo`                   | `glm-5-turbo` | no (latency tier) | 128K    |
+| `glm-4.7`                       | `glm-4.7`     | yes               | 128K    |
 
 Any `glm-*` id or a `zai/<model>` prefix resolves to the Z.ai provider.
 
@@ -83,13 +83,13 @@ Run once before closing the epic; record the outcome below.
 
 ### Run log
 
-| Date | Gateway version | Chat | Messages | Notes |
-| ---- | --------------- | ---- | -------- | ----- |
-| _(pending)_ | | | | Awaiting a run with a live ZAI_API_KEY |
+| Date        | Gateway version | Chat | Messages | Notes                                  |
+| ----------- | --------------- | ---- | -------- | -------------------------------------- |
+| _(pending)_ |                 |      |          | Awaiting a run with a live ZAI_API_KEY |
 
 ## Coding Plan compliance (decision record)
 
-**Decision:** aiproviderproxy does **not** proxy Z.ai *Coding Plan* subscription
+**Decision:** aiproviderproxy does **not** proxy Z.ai _Coding Plan_ subscription
 traffic. Only the standard Z.ai API (a `ZAI_API_KEY`, billed per token) is
 supported. The two are never conflated.
 

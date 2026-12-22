@@ -65,6 +65,27 @@ export function isLoopbackHost(host: string): boolean {
   return LOOPBACK_HOSTS.has(host);
 }
 
+/**
+ * Where a JSON parse failed, as " (line L, column C)", or "" when the engine
+ * gave no position. The parser's own message is never passed on: newer
+ * engines quote the text around the error, and a config may hold a token.
+ */
+function jsonErrorPlace(text: string, err: unknown): string {
+  const message = err instanceof Error ? err.message : '';
+  const lineColumn = /line (\d+) column (\d+)/.exec(message);
+  if (lineColumn) {
+    return ` (line ${lineColumn[1]}, column ${lineColumn[2]})`;
+  }
+  const position = /position (\d+)/.exec(message);
+  if (!position) {
+    return '';
+  }
+  const before = text.slice(0, Number(position[1]));
+  const line = before.split('\n').length;
+  const column = before.length - before.lastIndexOf('\n');
+  return ` (line ${line}, column ${column})`;
+}
+
 function formatIssues(error: import('zod').ZodError): string {
   return error.issues
     .map((i) => `  - ${i.path.join('.') || '(root)'}: ${i.message}`)
@@ -122,9 +143,11 @@ function applyEnvOverrides(config: Config, warnings: string[]): void {
 /**
  * Load and validate configuration.
  *
- * @throws {ConfigError} on schema-invalid config or an unsafe host/token
- *   combination. A corrupt (unparseable) file is NOT fatal: it falls back to
- *   defaults with a warning.
+ * @throws {ConfigError} on a file that is not valid JSON, on schema-invalid
+ *   config, or on an unsafe host/token combination. An unparseable file used
+ *   to fall back to defaults with a warning (Task 95): the gateway then ran
+ *   with budgets off and no providers, and the next command that saved the
+ *   config wrote those defaults over the owner's file.
  */
 export function loadConfig(path: string = configPath()): LoadResult {
   const warnings: string[] = [];
@@ -134,11 +157,12 @@ export function loadConfig(path: string = configPath()): LoadResult {
     const text = readFileSync(path, 'utf8');
     try {
       raw = JSON.parse(text);
-    } catch {
-      warnings.push(
-        `Config at ${path} is not valid JSON; falling back to defaults.`,
+    } catch (err) {
+      throw new ConfigError(
+        `Config at ${path} is not valid JSON${jsonErrorPlace(text, err)}. ` +
+          'Fix the file (a trailing comma and a missing quote are the usual ' +
+          `causes), or restore ${path}.bak. Nothing was changed.`,
       );
-      raw = {};
     }
   }
 

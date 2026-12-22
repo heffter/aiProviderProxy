@@ -13,18 +13,15 @@
  * an ACL with inheritance removed and full control for the current user only.
  */
 
-import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-} from 'node:fs';
-import { userInfo } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { restrictToUser } from '../config/security.js';
 import { createAuthority, type IssuedCert } from './certs.js';
+
+// The helper lives with the other permission code; re-exported for callers
+// that import it from here.
+export { restrictToUser };
 
 /** The only host the proxy opens; every other host is tunnelled unread. */
 export const INTERCEPT_HOSTS: readonly string[] = ['api.anthropic.com'];
@@ -53,37 +50,6 @@ export interface ProxyState {
   authority: IssuedCert;
   token: string;
   files: ProxyFiles;
-}
-
-/**
- * Restrict a file to the current user.
- *
- * @returns false when the restriction could not be confirmed.
- */
-export function restrictToUser(
-  file: string,
-  platform: NodeJS.Platform = process.platform,
-): boolean {
-  if (platform !== 'win32') {
-    try {
-      chmodSync(file, 0o600);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  // icacls with an argument list, no shell: drop inherited entries, then
-  // grant only this user. USERDOMAIN qualifies the account the way Windows
-  // resolves it.
-  const user = process.env.USERDOMAIN
-    ? `${process.env.USERDOMAIN}\\${userInfo().username}`
-    : userInfo().username;
-  const r = spawnSync(
-    'icacls',
-    [file, '/inheritance:r', '/grant:r', `${user}:F`],
-    { encoding: 'utf8', windowsHide: true },
-  );
-  return r.status === 0;
 }
 
 /** Load the proxy state, or undefined when `aipp proxy init` has not run. */

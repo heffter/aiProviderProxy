@@ -202,7 +202,9 @@ Controls:
 
 - The history log is pruned to a retention window and entry cap on startup; the
   response cache enforces a size budget with eviction; the outbox and alert store
-  prune old rows. All local state files are restricted to owner-only.
+  prune old rows. The state directory and all private files in it are
+  restricted to the current user, on Windows through the access-control list
+  (Task 95; `chmod` alone does nothing there).
 
 ## Supply chain
 

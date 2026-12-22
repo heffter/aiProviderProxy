@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   chmodSync,
+  mkdirSync,
   mkdtempSync,
   rmSync,
   statSync,
@@ -14,8 +15,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   timingSafeEqualStr,
+  existingStateFiles,
+  isRestrictedToUser,
   secureFile,
   secureStateFiles,
+  unrestrictedStateFiles,
 } from '../../src/config/security.js';
 
 describe('timingSafeEqualStr', () => {
@@ -50,6 +54,80 @@ describe('secureFile / secureStateFiles', () => {
     expect(secured.some((p) => p.endsWith('config.json'))).toBe(true);
     expect(secured.some((p) => p.endsWith('history.jsonl'))).toBe(true);
     expect(secured.every((p) => !p.endsWith('budget.db'))).toBe(true);
+  });
+
+  it('restricts a state file so that only this user is on its access list', () => {
+    const path = join(dir, 'history.jsonl');
+    writeFileSync(path, 'private', 'utf8');
+    if (process.platform !== 'win32') {
+      chmodSync(path, 0o644);
+    }
+    // A fresh temp file inherits entries for other principals on Windows and
+    // is world-readable on POSIX after the chmod above.
+    expect(isRestrictedToUser(path)).toBe(false);
+    expect(secureFile(path)).toBe(true);
+    expect(isRestrictedToUser(path)).toBe(true);
+  });
+
+  it('restricts the state directory, so files created later are covered', () => {
+    const home = join(dir, 'home');
+    mkdirSync(home);
+    writeFileSync(join(home, 'config.json'), '{}', 'utf8');
+    const secured = secureStateFiles(home);
+    expect(secured).toContain(home);
+    // Created after the call: a SQLite sidecar, a token, a log.
+    const late = join(home, 'budget.db-wal');
+    writeFileSync(late, 'x', 'utf8');
+    if (process.platform === 'win32') {
+      expect(isRestrictedToUser(late)).toBe(true);
+    } else {
+      expect(statSync(home).mode & 0o777).toBe(0o700);
+    }
+  });
+
+  it('finds sidecars, tokens and reports besides the fixed list', () => {
+    for (const name of [
+      'budget.db',
+      'budget.db-wal',
+      'budget.db-shm',
+      'secrets.env',
+      'tokemetry-gateway.token',
+      'replay-eval-2026-12-13T21-25-11.339Z.json',
+      'config.json.bak-20261211-shadow',
+      'window-burn.jsonl',
+      'gateway.log',
+    ]) {
+      writeFileSync(join(dir, name), 'x', 'utf8');
+    }
+    const names = existingStateFiles(dir).map((p) => p.slice(dir.length + 1));
+    expect(names.sort()).toEqual(
+      [
+        'budget.db',
+        'budget.db-shm',
+        'budget.db-wal',
+        'config.json.bak-20261211-shadow',
+        'replay-eval-2026-12-13T21-25-11.339Z.json',
+        'secrets.env',
+        'tokemetry-gateway.token',
+        'window-burn.jsonl',
+      ].sort(),
+    );
+  });
+
+  it('reports the files other users can read, for doctor', () => {
+    const open = join(dir, 'history.jsonl');
+    const closed = join(dir, 'config.json');
+    writeFileSync(open, 'x', 'utf8');
+    writeFileSync(closed, '{}', 'utf8');
+    if (process.platform !== 'win32') {
+      chmodSync(open, 0o644);
+    }
+    secureFile(closed);
+    expect(unrestrictedStateFiles(dir)).toEqual({ open: [open], unknown: 0 });
+  });
+
+  it('cannot tell for a missing file', () => {
+    expect(isRestrictedToUser(join(dir, 'nope'))).toBeUndefined();
   });
 
   it.runIf(process.platform !== 'win32')(

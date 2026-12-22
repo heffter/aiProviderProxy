@@ -6,10 +6,13 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -50,6 +53,39 @@ function write(file: string, text: string): void {
   mkdirSync(join(file, '..'), { recursive: true });
   writeFileSync(file, text);
 }
+
+describe('settings files are replaced in one step (Task 95)', () => {
+  it('leaves no temp file behind, for Claude Code and for Codex', () => {
+    const claude = claudeSettingsFile(paths);
+    write(claude, JSON.stringify({ model: 'opus' }));
+    connectClaude(paths, URL);
+    const codex = codexConfigFile(paths);
+    write(codex, 'model = "gpt"\n');
+    connectCodex(paths, URL);
+    for (const file of [claude, codex]) {
+      const siblings = readdirSync(join(file, '..'));
+      expect(siblings.filter((n) => n.includes('aipp-tmp'))).toEqual([]);
+    }
+    expect(JSON.parse(readFileSync(claude, 'utf8')).model).toBe('opus');
+  });
+
+  it('writes through a symbolic link instead of replacing it', (context) => {
+    const real = join(root, 'dotfiles', 'settings.json');
+    write(real, JSON.stringify({ model: 'opus' }));
+    const link = claudeSettingsFile(paths);
+    mkdirSync(join(link, '..'), { recursive: true });
+    try {
+      symlinkSync(real, link);
+    } catch {
+      // Windows without the symlink privilege: nothing to test here.
+      context.skip();
+    }
+    connectClaude(paths, URL);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(claudeBaseUrl(link)).toBe(URL);
+    expect(JSON.parse(readFileSync(real, 'utf8')).model).toBe('opus');
+  });
+});
 
 describe('connect claude', () => {
   it('adds the base URL and keeps every other setting', () => {

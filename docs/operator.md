@@ -11,14 +11,15 @@ default install passes: prices are needed only for budgets and cost anomaly
 detection, so a missing price snapshot is a warning only when one of those
 is on (Task 54.9). It reports:
 
-| Section      | What it reports                                                                                                       | Warns when                                                                        |
-| ------------ | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Network      | Listen address; whether an access token is set                                                                        | The host is not loopback and no `server.accessToken` is set                       |
-| Durability   | `storage.sqlite` settings                                                                                             | `synchronous=normal`: the last commits can be lost on power failure               |
-| Egress guard | The socket-level SSRF guard                                                                                           | Any `allowPrivateNetwork` opt-in, `alerts.webhookAllowPrivateNetwork` included    |
-| Providers    | Enabled or disabled; key source (variable name or credentialRef, never the value); credential mode; base URL override | A credentialRef that resolves to nothing, or a file it cannot read                |
-| Spend        | Guarantee scope; budget limits; price snapshot age                                                                    | No snapshot or an expired one, while budgets or cost anomaly detection use prices |
-| Routing      | Mode and session pinning; provider-bound-state policy; eligibility records; policy file                               | Policy enforcement is on but no valid file exists                                 |
+| Section      | What it reports                                                                                                       | Warns when                                                                         |
+| ------------ | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Network      | Listen address; whether an access token is set                                                                        | The host is not loopback and no `server.accessToken` is set                        |
+| Durability   | `storage.sqlite` settings                                                                                             | `synchronous=normal`: the last commits can be lost on power failure                |
+| State files  | Whether the private files in the home directory are readable by you only                                              | A private file other users can read, or one whose permissions could not be checked |
+| Egress guard | The socket-level SSRF guard                                                                                           | Any `allowPrivateNetwork` opt-in, `alerts.webhookAllowPrivateNetwork` included     |
+| Providers    | Enabled or disabled; key source (variable name or credentialRef, never the value); credential mode; base URL override | A credentialRef that resolves to nothing, or a file it cannot read                 |
+| Spend        | Guarantee scope; budget limits; price snapshot age                                                                    | No snapshot or an expired one, while budgets or cost anomaly detection use prices  |
+| Routing      | Mode and session pinning; provider-bound-state policy; eligibility records; policy file                               | Policy enforcement is on but no valid file exists                                  |
 
 ## `aipp quota status`
 

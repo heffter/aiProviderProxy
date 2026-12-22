@@ -73,6 +73,9 @@ Safety rules:
   `<file>.aipp-backup`. If you changed the value yourself after connecting,
   `disconnect` leaves it alone and says so.
 - A settings file that is not valid JSON is never rewritten.
+- A settings file is replaced in one step (a temporary file renamed over it),
+  so a crash cannot leave Claude Code or Codex with a half-written file. A
+  file that is a symbolic link is written through to its target.
 
 ## `aipp service install` and `uninstall`
 

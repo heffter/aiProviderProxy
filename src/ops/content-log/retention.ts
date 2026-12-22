@@ -16,7 +16,6 @@
  */
 
 import {
-  chmodSync,
   createReadStream,
   createWriteStream,
   existsSync,
@@ -25,6 +24,7 @@ import {
   statSync,
 } from 'node:fs';
 import { Readable } from 'node:stream';
+import { restrictToUser } from '../../config/security.js';
 import { pipeline } from 'node:stream/promises';
 import { createInterface } from 'node:readline';
 
@@ -191,7 +191,9 @@ export async function pruneHistory(
   try {
     await pipeline(
       Readable.from(survivors()),
-      createWriteStream(tmp, { encoding: 'utf8' }),
+      // Owner-only from the first byte: the temp file holds the same
+      // prompts and responses as the log it replaces.
+      createWriteStream(tmp, { encoding: 'utf8', mode: 0o600 }),
     );
     renameSync(tmp, path);
   } catch (err) {
@@ -213,17 +215,12 @@ export async function pruneHistory(
 }
 
 /**
- * Restrict a file to owner read/write (0o600) where the platform supports it.
- * Best-effort: on Windows POSIX modes are advisory and the call may be a no-op,
- * so failures are swallowed rather than blocking the request path.
+ * Restrict a file to the current user: mode 0600 on POSIX, a single-grant
+ * access-control list on Windows (Task 95; before, this was a `chmod`, which
+ * does nothing useful on Windows).
  *
- * @returns true if the permission change was applied without error.
+ * @returns true if the restriction was applied.
  */
 export function restrictOwnerOnly(path: string): boolean {
-  try {
-    chmodSync(path, 0o600);
-    return true;
-  } catch {
-    return false;
-  }
+  return restrictToUser(path);
 }

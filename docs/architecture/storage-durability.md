@@ -8,15 +8,15 @@ local SQLite databases guarantee after a crash, and how to change it.
 All of them are opened through `openDb()` in `src/ops/sqlite.ts`. A guard test
 fails if any other source file calls `new Database(`.
 
-| Database | Path under the data dir | Contents |
-|---|---|---|
-| Tokemetry outbox | `tokemetry-outbox.db` (configurable) | usage events awaiting export |
-| Budget | `budget.db` | spend ledger (`spend_log`) |
-| Alerts | `alerts.db` | fired alerts (pruned after 7 days) |
-| Response cache | `cache/index.db` | cached responses (off by default) |
-| Mesh | `mesh/mesh.db` | local knowledge atoms and episodes |
-| Sessions | `sessions.db` | per-session rollups |
-| Traces | `traces/index.db` | trace hashes |
+| Database         | Path under the data dir              | Contents                           |
+| ---------------- | ------------------------------------ | ---------------------------------- |
+| Tokemetry outbox | `tokemetry-outbox.db` (configurable) | usage events awaiting export       |
+| Budget           | `budget.db`                          | spend ledger (`spend_log`)         |
+| Alerts           | `alerts.db`                          | fired alerts (pruned after 7 days) |
+| Response cache   | `cache/index.db`                     | cached responses (off by default)  |
+| Mesh             | `mesh/mesh.db`                       | local knowledge atoms and episodes |
+| Sessions         | `sessions.db`                        | per-session rollups                |
+| Traces           | `traces/index.db`                    | trace hashes                       |
 
 ## Pragmas set on every open
 
@@ -31,10 +31,10 @@ fails if any other source file calls `new Database(`.
 
 ## Guarantees
 
-| Failure | `synchronous = full` (default) | `synchronous = normal` (opt-in) |
-|---|---|---|
-| Process killed or crashes | committed rows survive | committed rows survive |
-| OS crash or power loss | committed rows survive, if the filesystem and device honour fsync | the most recent commits may be lost; the database stays consistent |
+| Failure                   | `synchronous = full` (default)                                    | `synchronous = normal` (opt-in)                                    |
+| ------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Process killed or crashes | committed rows survive                                            | committed rows survive                                             |
+| OS crash or power loss    | committed rows survive, if the filesystem and device honour fsync | the most recent commits may be lost; the database stays consistent |
 
 "Committed" means the write call has returned. On the Jetson, verify that the
 NVMe device and filesystem honour fsync before relying on the power-loss row of

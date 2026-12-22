@@ -21,6 +21,7 @@ import {
   safeStringify,
   redactError,
   secureStateFiles,
+  unrestrictedStateFiles,
   migrateFromRelayplane,
   formatMigrationResult,
 } from '../config/index.js';
@@ -756,6 +757,7 @@ function cmdDoctor(io: CliIO, file: string): number {
         pricing: pricing.stats(),
         policyLoaded:
           config.routing.policy.enforce && loadPolicyFile() !== null,
+        stateFiles: unrestrictedStateFiles(configHome()),
       }),
     );
   } catch (err) {

@@ -151,11 +151,34 @@ describe('loadConfig', () => {
     expect(warnings).toEqual([]);
   });
 
-  it('falls back to defaults with a warning on corrupt JSON', () => {
-    writeFileSync(path, '{ not valid json', 'utf8');
-    const { config, warnings } = loadConfig(path);
-    expect(config.server.port).toBe(4100);
-    expect(warnings.some((w) => w.includes('not valid JSON'))).toBe(true);
+  it('refuses a file that is not valid JSON, and says where (Task 95)', () => {
+    // A trailing comma on line 3: the usual hand-edit slip.
+    writeFileSync(
+      path,
+      '{\n  "budget": { "enabled": true },\n  "server": { "port": 4200, },\n}',
+      'utf8',
+    );
+    expect(() => loadConfig(path)).toThrow(ConfigError);
+    expect(() => loadConfig(path)).toThrow(
+      /not valid JSON \(line 3, column \d+\)/,
+    );
+  });
+
+  it('never quotes the file in a JSON error: it may hold a token', () => {
+    writeFileSync(
+      path,
+      '{ "server": { "accessToken": "sk-secret-value-123" oops } }',
+      'utf8',
+    );
+    let message = '';
+    try {
+      loadConfig(path);
+    } catch (err) {
+      message = String(err);
+    }
+    expect(message).toContain('not valid JSON');
+    expect(message).not.toContain('sk-secret-value-123');
+    expect(message).not.toContain('oops');
   });
 
   it('warns about and preserves unknown top-level keys', () => {

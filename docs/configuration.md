@@ -7,6 +7,20 @@ file (the file defaults to `<home>/config.json`).
 Every field has a default, so `{}` is a valid config. Unknown keys are kept
 rather than dropped; the loader reports them as warnings.
 
+A file that is not valid JSON stops every command with an error that gives
+the line and column (it never quotes the file, which may hold a token). aipp
+does not fall back to defaults: that would run the gateway with budgets off
+and no providers, and the next command that saves the config would write those
+defaults over your file. Fix the file or restore `config.json.bak`.
+
+The home directory and the private files in it (config, keys, tokens, logs,
+databases and their `-wal`/`-shm` sidecars, evaluation reports) are
+restricted to your user at every gateway start: mode 0700/0600 on Linux and
+macOS; on Windows the access-control list is replaced with one inheritable
+grant to you, so files created later are covered too. A home directory that is
+a drive root or your user profile folder is left alone, and only the files are
+restricted. `aipp doctor` lists any private file other users can read.
+
 - `aipp config show` prints the effective config (your file merged with the
   defaults) with secrets redacted.
 - `aipp config schema` prints the JSON Schema of the file, for editor

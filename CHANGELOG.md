@@ -6,6 +6,16 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Config and state-file safety (Task 95). **Behaviour change:** a
+  `config.json` that is not valid JSON now stops every command with the line
+  and column, instead of running on defaults; before, a later
+  `aipp content-log off` saved those defaults over the file. State files are
+  now really private on Windows: the home directory gets one inheritable grant
+  to the current user (`chmod` did nothing there), and the list covers
+  SQLite sidecars, `secrets.env`, token files, the shadow and window-burn
+  logs and evaluation reports. `aipp doctor` reports private files other
+  users can read. `aipp connect` replaces Claude Code's and Codex's settings
+  files in one step and writes through symbolic links.
 - Claude Code proxy fixes (Task 94). Cancelling in Claude Code (Esc) now
   cancels the request at the gateway and at Anthropic; before, generation ran
   to the end. The proxy re-issues its 30-day server certificate 7 days before

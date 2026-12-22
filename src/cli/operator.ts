@@ -51,6 +51,11 @@ export interface DoctorContext {
   keyEnv: Readonly<Record<string, string>>;
   pricing?: PricingStats;
   policyLoaded: boolean;
+  /**
+   * Private state files other users can read, and how many could not be
+   * checked (Task 95). Absent when the caller did not look.
+   */
+  stateFiles?: { open: readonly string[]; unknown: number };
 }
 
 /**
@@ -93,6 +98,22 @@ export function doctorReport(config: Config, ctx: DoctorContext): Report {
     warn(
       'synchronous=normal: the last commits (spend reservations, telemetry) can be lost on power failure',
     );
+  }
+
+  if (ctx.stateFiles) {
+    lines.push('', 'State files');
+    const { open, unknown } = ctx.stateFiles;
+    if (open.length === 0) {
+      lines.push('  private files are readable by you only');
+    }
+    for (const path of open) {
+      warn(
+        `${path} is readable by other users; restart the gateway to restrict it, or fix its permissions`,
+      );
+    }
+    if (unknown > 0) {
+      warn(`permissions of ${unknown} state file(s) could not be checked`);
+    }
   }
 
   lines.push(

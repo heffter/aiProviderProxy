@@ -20,9 +20,10 @@ Ground rules kept overnight:
 
 ## Task log
 
-| Task | Result                                                                                                            | Commit    |
-| ---- | ----------------------------------------------------------------------------------------------------------------- | --------- |
-| 93   | Done. Host, Origin and Content-Type guard on the listener; dashboard escaping and CSP; 400 on a malformed run id. | `e2fff14` |
+| Task | Result                                                                                                                                                                      | Commit    |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| 93   | Done. Host, Origin and Content-Type guard on the listener; dashboard escaping and CSP; 400 on a malformed run id.                                                           | `e2fff14` |
+| 94   | Done. Proxy cancels upstream on hang-up; server certificate renewal; IP exclusion on new authorities; Codex path strips the gateway token; optional private-tunnel refusal. | `79dcb75` |
 
 ## Decisions taken
 
@@ -76,6 +77,31 @@ Ground rules kept overnight:
   restart, so I did not rotate it. See "Waiting for the owner".
 - `issueServerCert` now writes an IP subject name when given an IP literal.
   That exists so the test can prove the exclusion with a real handshake.
+
+### Task 95: config and state-file safety
+
+- **Invalid JSON is fatal for every command, not only `start` and the
+  saving ones.** The task allowed read-only commands to keep warning. I made
+  it uniform because a schema-invalid config is already fatal everywhere, and
+  a report built from silent defaults (for example `aipp budget status`
+  saying the budget is off) misleads. `aipp doctor` therefore also stops on
+  a broken file; its message says what to fix.
+- **The error never quotes the file.** Newer Node versions put the text
+  around the error into the parser message, and the config can hold an inline
+  token. Only line and column are reported.
+- **Windows: restrict the directory, not just files.** One inheritable grant
+  on the home directory covers files created later (`-wal`, `-shm`, new
+  logs, backups), which a per-file list can never keep up with. Side effect:
+  SYSTEM and Administrators lose their inherited access to that folder, as
+  already happens for the proxy key. Backup software running as SYSTEM will
+  skip it. An administrator can still take ownership.
+- **Guard against restricting too much.** If `AIPP_HOME` is a drive root or
+  the user profile folder, only the files are restricted.
+- **Symbolic links.** The owner's `~/.claude` files are partly links into a
+  skills repository. A rename over a link would replace the link with a plain
+  file, so `aipp connect` writes through to the link's target. The test for
+  this is skipped on this machine (creating links needs a privilege here); it
+  runs on Linux and macOS.
 
 ## Waiting for the owner
 

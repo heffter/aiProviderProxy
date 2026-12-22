@@ -61,6 +61,28 @@ describe('doctorReport', () => {
     expect(text).toContain('No problems found.');
   });
 
+  it('warns about a state file other users can read (Task 95)', () => {
+    const clean = doctorReport(
+      defaultConfig(),
+      ctx({ stateFiles: { open: [], unknown: 0 } }),
+    );
+    expect(clean.warnings).toBe(0);
+    expect(clean.lines.join('\n')).toContain('readable by you only');
+
+    const r = doctorReport(
+      defaultConfig(),
+      ctx({
+        stateFiles: { open: ['/home/me/.aipp/history.jsonl'], unknown: 2 },
+      }),
+    );
+    expect(r.warnings).toBe(2);
+    const text = r.lines.join('\n');
+    expect(text).toContain(
+      'WARN /home/me/.aipp/history.jsonl is readable by other users',
+    );
+    expect(text).toContain('2 state file(s) could not be checked');
+  });
+
   it('never prints a secret value', () => {
     const text = doctorReport(defaultConfig(), ctx()).lines.join('\n');
     expect(text).not.toContain('sk-secret-value');

@@ -9,13 +9,13 @@
 
 ## 1. Which server is the product
 
-| File | Lines | Wired to CLI | Role |
-|---|---|---|---|
-| `src/standalone-proxy.ts` | 7,698 | Yes (`src/cli.ts:40,1740` calls `startProxy()`) | The real product. All protocol, routing, and provider logic lives here. |
-| `src/server.ts` | 1,630 | No | Parallel "Agent Ops Proxy" built on six optional `@relayplane/*` packages. Never instantiated by the CLI. Broken for Anthropic (posts untranslated OpenAI bodies to `https://api.anthropic.com/v1/chat/completions`, a non-existent endpoint; `server.ts:1252-1265`). No streaming support. |
-| `src/recovery-mesh-server.ts` | 405 | No | Standalone mesh hub (port 19600). Not exported, not started anywhere. |
-| `src/launcher.ts` | 45 | Via `ProcessManager` only | Stub with `/health` only; comment admits the real logic "can be wired in later" (`launcher.ts:25`). |
-| `src/streaming.ts` | 331 | — | Dead code. Zero imports repo-wide. |
+| File                          | Lines | Wired to CLI                                    | Role                                                                                                                                                                                                                                                                                        |
+| ----------------------------- | ----- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/standalone-proxy.ts`     | 7,698 | Yes (`src/cli.ts:40,1740` calls `startProxy()`) | The real product. All protocol, routing, and provider logic lives here.                                                                                                                                                                                                                     |
+| `src/server.ts`               | 1,630 | No                                              | Parallel "Agent Ops Proxy" built on six optional `@relayplane/*` packages. Never instantiated by the CLI. Broken for Anthropic (posts untranslated OpenAI bodies to `https://api.anthropic.com/v1/chat/completions`, a non-existent endpoint; `server.ts:1252-1265`). No streaming support. |
+| `src/recovery-mesh-server.ts` | 405   | No                                              | Standalone mesh hub (port 19600). Not exported, not started anywhere.                                                                                                                                                                                                                       |
+| `src/launcher.ts`             | 45    | Via `ProcessManager` only                       | Stub with `/health` only; comment admits the real logic "can be wired in later" (`launcher.ts:25`).                                                                                                                                                                                         |
+| `src/streaming.ts`            | 331   | —                                               | Dead code. Zero imports repo-wide.                                                                                                                                                                                                                                                          |
 
 The live server is raw `node:http` (`standalone-proxy.ts:4069`). Effective default bind: `127.0.0.1:4100` (CLI default `cli.ts:1614`; the internal `4801` fallback at `standalone-proxy.ts:3621` is always overridden by the CLI).
 
@@ -60,15 +60,15 @@ Architecture: the raw client JSON body is forwarded verbatim to `https://api.ant
 
 `DEFAULT_ENDPOINTS` (`standalone-proxy.ts:221-270`); dispatch via two `switch (targetProvider)` blocks (`:7079-7152` non-streaming, `:7154-7360` streaming). No adapter classes; free-function pairs per provider. Ollama is the only separate module.
 
-| Provider | Upstream protocol | Auth | Status |
-|---|---|---|---|
-| anthropic | Native Messages | env `ANTHROPIC_API_KEY`, header passthrough, OAT (`sk-ant-oat*` -> Bearer + `anthropic-beta: oauth-2025-04-20`, unsupported beta flags stripped `:1628-1643`), token pool | Live |
-| openai | OpenAI chat | env / bearer passthrough (`:3069-3083`) | Live (the `default:` dispatch case) |
-| google | Gemini native (`?key=`) | `GEMINI_API_KEY`/`GOOGLE_API_KEY` | Live |
-| xai | OpenAI-compatible | `XAI_API_KEY` | Live |
-| openrouter, deepseek, groq | OpenAI-compatible (shared `forwardToOpenAICompatible`) | per-provider env / passthrough | Live |
-| ollama | Ollama `/api/chat` NDJSON | none | Live |
-| mistral, together, fireworks, perplexity | — | env vars declared | **Stubs with a live bug:** no dispatch case; if ever selected they fall into `default:` and are sent to `api.openai.com` with the wrong key ("misroute bug"). |
+| Provider                                 | Upstream protocol                                      | Auth                                                                                                                                                                      | Status                                                                                                                                                        |
+| ---------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| anthropic                                | Native Messages                                        | env `ANTHROPIC_API_KEY`, header passthrough, OAT (`sk-ant-oat*` -> Bearer + `anthropic-beta: oauth-2025-04-20`, unsupported beta flags stripped `:1628-1643`), token pool | Live                                                                                                                                                          |
+| openai                                   | OpenAI chat                                            | env / bearer passthrough (`:3069-3083`)                                                                                                                                   | Live (the `default:` dispatch case)                                                                                                                           |
+| google                                   | Gemini native (`?key=`)                                | `GEMINI_API_KEY`/`GOOGLE_API_KEY`                                                                                                                                         | Live                                                                                                                                                          |
+| xai                                      | OpenAI-compatible                                      | `XAI_API_KEY`                                                                                                                                                             | Live                                                                                                                                                          |
+| openrouter, deepseek, groq               | OpenAI-compatible (shared `forwardToOpenAICompatible`) | per-provider env / passthrough                                                                                                                                            | Live                                                                                                                                                          |
+| ollama                                   | Ollama `/api/chat` NDJSON                              | none                                                                                                                                                                      | Live                                                                                                                                                          |
+| mistral, together, fireworks, perplexity | —                                                      | env vars declared                                                                                                                                                         | **Stubs with a live bug:** no dispatch case; if ever selected they fall into `default:` and are sent to `api.openai.com` with the wrong key ("misroute bug"). |
 
 `.env.example` documents `AZURE_OPENAI_API_KEY` and `GITHUB_API_KEY` — pure drift, nothing implements them.
 

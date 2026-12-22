@@ -30,8 +30,8 @@ upstream exchange to store).
 
 ## Where and for how long
 
-- **File:** `<home>/history.jsonl` (owner-only permissions, `0600`, where the
-  platform supports it).
+- **File:** `<home>/history.jsonl` (readable by your user only: mode `0600` on
+  Linux and macOS, a single-grant access-control list on Windows).
 - **Retention:** entries are pruned to `contentLog.retentionDays` (default 7)
   and capped at `contentLog.maxEntries` (default 10000). The gateway prunes
   when it starts serving and then every `contentLog.pruneIntervalMinutes`

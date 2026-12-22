@@ -18,6 +18,9 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -177,9 +180,28 @@ function readSettings(file: string): JsonObject {
   return parsed as JsonObject;
 }
 
-function writeSettings(file: string, settings: JsonObject): void {
+/**
+ * Replace a file in one step: write a sibling temp file, then rename it over
+ * the target. These are another tool's settings (Claude Code, Codex); a crash
+ * halfway through a plain write would leave that tool with a truncated file.
+ * A settings file that is a symbolic link (a dotfiles setup) is written
+ * through to its target, so the link itself survives.
+ */
+function writeFileAtomic(file: string, text: string): void {
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
+  const target = existsSync(file) ? realpathSync(file) : file;
+  const tmp = `${target}.aipp-tmp`;
+  try {
+    writeFileSync(tmp, text);
+    renameSync(tmp, target);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
+function writeSettings(file: string, settings: JsonObject): void {
+  writeFileAtomic(file, `${JSON.stringify(settings, null, 2)}\n`);
 }
 
 function envOf(settings: JsonObject): JsonObject | undefined {
@@ -599,8 +621,7 @@ function readLines(file: string): { lines: string[]; eol: string } {
 }
 
 function writeLines(file: string, lines: string[], eol: string): void {
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, lines.join(eol) + eol);
+  writeFileAtomic(file, lines.join(eol) + eol);
 }
 
 /** The base URL of the aipp provider in Codex's config, if selected. */

@@ -7,7 +7,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -131,6 +131,16 @@ describe('content-log', () => {
 
   it('rejects an invalid subcommand', async () => {
     expect(await run(['content-log', 'sideways'])).toBe(2);
+  });
+
+  it('does not save defaults over a config that is not valid JSON (Task 95)', async () => {
+    // budget on, then a trailing comma: before, the toggle loaded defaults
+    // and wrote them back, switching the budget off without a word.
+    const broken = '{ "budget": { "enabled": true }, }';
+    writeFileSync(configFile, broken, 'utf8');
+    expect(await run(['content-log', 'off'])).toBe(1);
+    expect(err.join('\n')).toContain('not valid JSON');
+    expect(readFileSync(configFile, 'utf8')).toBe(broken);
   });
 });
 
