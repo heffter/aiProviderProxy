@@ -115,3 +115,9 @@ Ground rules kept overnight:
   `content-type: application/json` gets 415 (Task 93).
 
 ## Open concerns
+
+- **My mistake in commit `4b38806` (Task 95).** I ran Prettier over all of
+  `docs/` and staged with `git add -u`, so table re-alignment in four
+  unrelated documents went into that commit. The next commit restores those
+  four files byte for byte. From then on files are staged by name and
+  Prettier is run on named files only.

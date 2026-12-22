@@ -137,12 +137,12 @@ A provider without a record is `unknown`, and `unknown` is refused like
 decision, 2026-12-15; Vercel AI Gateway's "disallow prompt training" uses the
 same default). Built-in records:
 
-| Provider    | `use`         | Evidence                                                           |
-| ----------- | ------------- | ------------------------------------------------------------------ |
-| `anthropic` | `no-training` | Commercial Terms: API content is not used to train models.         |
+| Provider    | `use`         | Evidence                                                          |
+| ----------- | ------------- | ----------------------------------------------------------------- |
+| `anthropic` | `no-training` | Commercial Terms: API content is not used to train models.        |
 | `openai`    | `no-training` | API data is not used for training unless the organization opts in. |
-| `bedrock`   | `no-training` | Bedrock does not use prompts or completions to train models.       |
-| `google`    | `training`    | The key's project had no Cloud Billing on 2026-12-13.              |
+| `bedrock`   | `no-training` | Bedrock does not use prompts or completions to train models.      |
+| `google`    | `training`    | The key's project had no Cloud Billing on 2026-12-13.             |
 
 Every other provider (DeepSeek, Z.ai, OpenRouter, Together, Perplexity, xAI,
 ...) is refused until a record says otherwise. To accept one, add a record
