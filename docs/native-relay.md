@@ -37,6 +37,9 @@ changed top-level fields, with the cause where aipp knows it:
 | `protocol(<from>-><to>)`                                                          | A translated route, for example `protocol(anthropic->openai_chat)`. Always set on translated routes.         |
 
 | `tool_result_images(moved)` | A translated Messages route moved the images of a tool result into the user message that follows it (see below). |
+| `<name>(dropped)` | A translated route left out a request control or content kind the upstream protocol has no place for: for example `response_format(dropped)`, `n(dropped)`, `top_k(dropped)`, `text.format(dropped)`, `document(dropped)`, `input_file(dropped)`. |
+| `max_tokens(default)` | A chat request named no output cap, and `protocols.chatDefaultMaxTokens` was sent to Anthropic. |
+| `stop_sequences(truncated)` | A Messages request had more than the four stop strings Chat Completions allows; the first four were sent. |
 
 An untransformed native route has no `x-aipp-transform` header.
 
@@ -69,6 +72,33 @@ accepts it (Task 97):
   the tool. aipp does not drop the tool silently, because the model would
   then answer as if it had searched. This matches hosted tools on
   `/v1/responses`, which are never emulated either.
+
+## Request controls on translated routes
+
+Nothing a client asks for is dropped silently (Task 99). A control is either
+mapped to the upstream's equivalent or named in `x-aipp-transform`.
+
+| Client surface   | Routed to        | Mapped                                                                                                                                                                       | Declared as dropped                                                                                                                                                                                                                                   |
+| ---------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Chat Completions | Anthropic        | `max_completion_tokens` (wins over `max_tokens`), `stop` to `stop_sequences`, `tool_choice` including `none`, `parallel_tool_calls: false`, images (data URL and remote URL) | `response_format` other than text, `n` above 1, `seed`, `logprobs`, `top_logprobs`, `logit_bias`, `frequency_penalty`, `presence_penalty`, `reasoning_effort`, `prediction`, `modalities`, `audio`, and content parts such as `input_audio` or `file` |
+| Messages         | Chat Completions | `stop_sequences` to `stop` (first four), `top_p`, `tool_choice` including `none`, `disable_parallel_tool_use`                                                                | `top_k`, and content blocks with no chat form such as `document` or `search_result`                                                                                                                                                                   |
+| Responses        | Chat Completions | `max_output_tokens`, `temperature`, `top_p`, function tools, `tool_choice`, reasoning effort where the model has it                                                          | `text.format` other than text, and content parts such as `input_file`                                                                                                                                                                                 |
+
+A Responses request can also carry things that have no Chat Completions form
+at all: a reasoning effort this gateway does not know (for example `xhigh`),
+a client tool type (`custom`, `local_shell`, `shell`, `apply_patch`), or an
+input item type other than messages, function calls, their outputs and
+reasoning. Such a request is not rejected when it is parsed. A native OpenAI
+route receives it as sent; translated hops are left out of the candidate
+list, and when no native route remains the request fails with a 400
+(`unsupported_on_translated_route`) that names what could not be translated.
+A tool type the gateway does not know at all is treated as a hosted tool, so
+it needs `protocols.openaiResponses.allowedHostedTools` like `web_search`.
+
+On a chat route to Anthropic, `usage.prompt_tokens` is the whole prompt:
+Anthropic's `input_tokens` plus cache reads plus cache writes, with
+`prompt_tokens_details.cached_tokens` as a part of it, as OpenAI reports it.
+The local ledger and Tokemetry keep Anthropic's own split.
 
 ## Upstream errors
 

@@ -480,6 +480,67 @@ describe('tools Anthropic defines itself (Task 97)', () => {
   });
 });
 
+describe('Messages controls on a chat route (Task 99)', () => {
+  const own = { name: 'f', input_schema: { type: 'object' } };
+
+  it('maps stop_sequences, top_p and disable_parallel_tool_use', () => {
+    const { body, transforms } = anthropicToOpenAIRequest(
+      parse({
+        messages: [{ role: 'user', content: 'hi' }],
+        stop_sequences: ['END', 'STOP'],
+        top_p: 0.9,
+        tools: [own],
+        tool_choice: { type: 'auto', disable_parallel_tool_use: true },
+      }),
+      'gpt-4o',
+    );
+    expect(body.stop).toEqual(['END', 'STOP']);
+    expect(body.top_p).toBe(0.9);
+    expect(body.parallel_tool_calls).toBe(false);
+    expect(transforms).toEqual([]);
+  });
+
+  it('keeps the four stop strings chat allows and says it cut the rest', () => {
+    const { body, transforms } = anthropicToOpenAIRequest(
+      parse({
+        messages: [{ role: 'user', content: 'hi' }],
+        stop_sequences: ['a', 'b', 'c', 'd', 'e'],
+      }),
+      'gpt-4o',
+    );
+    expect(body.stop).toEqual(['a', 'b', 'c', 'd']);
+    expect(transforms).toEqual(['stop_sequences(truncated)']);
+  });
+
+  it('declares top_k and content blocks chat cannot carry', () => {
+    const { body, transforms } = anthropicToOpenAIRequest(
+      parse({
+        top_k: 40,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'document',
+                source: {
+                  type: 'base64',
+                  media_type: 'application/pdf',
+                  data: 'QQ==',
+                },
+              },
+              { type: 'text', text: 'summarize' },
+            ],
+          },
+        ],
+      }),
+      'gpt-4o',
+    );
+    expect(body.messages).toEqual([{ role: 'user', content: 'summarize' }]);
+    expect('top_k' in body).toBe(false);
+    expect(transforms).toEqual(['top_k(dropped)', 'document(dropped)']);
+  });
+});
+
 describe('openAIResponseToAnthropic', () => {
   it('reports cached prompt tokens as cache reads with uncached input (Task 53)', () => {
     // Chat prompt counts include cached tokens; Anthropic input_tokens do not.

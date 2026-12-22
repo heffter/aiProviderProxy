@@ -185,12 +185,15 @@ export async function* anthropicToChatStream(
     }
     // In `finally` so a client that disconnects mid-stream still produces a
     // usage event carrying the tokens the upstream had already reported.
-    const usage = translator.chatUsage;
+    // Anthropic's own counts, not the chat shape sent to the client: there
+    // the prompt total includes cached input, which the ledger prices apart
+    // (Task 99).
+    const usage = translator.providerUsage;
     options.onComplete?.({
       usage: {
-        inputTokens: usage?.promptTokens,
-        outputTokens: usage?.completionTokens,
-        cacheReadTokens: usage?.cachedTokens,
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        cacheReadTokens: usage.cacheReadTokens,
         // The decoded Anthropic stream carries only the aggregate cache write;
         // like the buffered path, an aggregate goes to the 5m bucket.
         ...(cacheWrite !== undefined

@@ -34,7 +34,12 @@ function toChatUsage(
     return undefined;
   }
   return {
-    promptTokens: usage.inputTokens ?? 0,
+    // The whole prompt, cached input included, as on the non-streaming path
+    // (Task 99).
+    promptTokens:
+      (usage.inputTokens ?? 0) +
+      (usage.cacheReadTokens ?? 0) +
+      (usage.cacheWriteTokens ?? 0),
     completionTokens: usage.outputTokens ?? 0,
     ...(usage.cacheReadTokens !== undefined
       ? { cachedTokens: usage.cacheReadTokens }
@@ -74,6 +79,15 @@ export class AnthropicToChatTranslator {
   /** Usage seen so far, in chat shape. Complete once the stream has ended. */
   get chatUsage(): CanonicalChatUsage | undefined {
     return toChatUsage(this.usage);
+  }
+
+  /**
+   * Usage seen so far as Anthropic counted it: input without cached tokens.
+   * For accounting, which prices cached input apart; the chat shape's
+   * prompt total includes it (Task 99).
+   */
+  get providerUsage(): CanonicalStreamUsage {
+    return { ...this.usage };
   }
 
   /**

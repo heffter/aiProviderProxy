@@ -137,6 +137,10 @@ describe('Anthropic-translated chat path', () => {
     });
     // Fix 1: cache-read tokens surface in the chat body usage...
     expect(body.usage.prompt_tokens_details).toEqual({ cached_tokens: 9 });
+    // ...as a part of the whole prompt: 12 uncached + 9 read + 6 written
+    // (Task 99). The ledger still gets Anthropic's own split.
+    expect(body.usage.prompt_tokens).toBe(27);
+    expect(events[0]).toMatchObject({ inputTokens: 12 });
     // ...and in the canonical usage event (adapter-extracted cache split).
     expect(events[0]).toMatchObject({
       provider: 'anthropic',
@@ -228,6 +232,37 @@ describe('Gemini-translated chat path', () => {
     expect(res.headers['x-accel-buffering']).toBe('no');
     expect(res.body).toContain('"content":"Hi from Gemini."');
     expect(res.body.trimEnd().endsWith('data: [DONE]')).toBe(true);
+  });
+});
+
+describe('chat session id (Task 99)', () => {
+  it('is read from the same headers the session pin uses', async () => {
+    const transport: Transport = async () => ({
+      status: 200,
+      headers: {},
+      body: JSON.stringify({
+        id: 'chatcmpl-1',
+        object: 'chat.completion',
+        choices: [
+          {
+            index: 0,
+            finish_reason: 'stop',
+            message: { role: 'assistant', content: 'ok' },
+          },
+        ],
+        usage: { prompt_tokens: 3, completion_tokens: 1 },
+      }),
+    });
+    const { gateway, events } = harness(transport);
+    // No Claude Code header: before, the record had no session at all.
+    await gateway.handle({
+      ...post('gpt-4o'),
+      headers: {
+        'content-type': 'application/json',
+        'x-aipp-session-id': 'my-session',
+      },
+    });
+    expect(events[0].sessionId).toBe('my-session');
   });
 });
 

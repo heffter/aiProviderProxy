@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest';
 import { parseResponsesRequest } from '../../../src/protocols/openai-responses/request.js';
 import {
   responsesToChatBody,
+  responsesToChatDrops,
   mapReasoningControls,
   chatResponseToCanonical,
   chatUsageToCanonical,
@@ -131,6 +132,35 @@ describe('responsesToChatBody: parallel tool calls (Task 97)', () => {
       'tool',
     ]);
     expect(body.messages[3].tool_calls).toEqual([toolCall('call_b', 'b')]);
+  });
+});
+
+describe('responsesToChatDrops (Task 99)', () => {
+  it('reports a structured output format and parts chat cannot carry', () => {
+    expect(
+      responsesToChatDrops(
+        parse({
+          text: { format: { type: 'json_schema', name: 'x', schema: {} } },
+          input: [
+            {
+              role: 'user',
+              content: [
+                { type: 'input_text', text: 'read this' },
+                { type: 'input_file', file_id: 'file_1' },
+                { type: 'input_image', image_url: 'https://example.com/a.png' },
+              ],
+            },
+          ],
+        }),
+      ),
+    ).toEqual(['text.format(dropped)', 'input_file(dropped)']);
+  });
+
+  it('reports nothing for plain text', () => {
+    expect(
+      responsesToChatDrops(parse({ text: { format: { type: 'text' } } })),
+    ).toEqual([]);
+    expect(responsesToChatDrops(parse({}))).toEqual([]);
   });
 });
 

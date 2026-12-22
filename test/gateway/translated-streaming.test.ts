@@ -235,8 +235,9 @@ describe('Anthropic upstream -> Chat client', () => {
     // Usage arrives on a trailing choice-less chunk, merged from message_start
     // (input, cache) and message_delta (output).
     const usageChunk = chunks.find((c) => c.usage !== undefined);
+    // prompt_tokens is the whole prompt: 12 uncached + 7 cached (Task 99).
     expect(usageChunk?.usage).toMatchObject({
-      prompt_tokens: 12,
+      prompt_tokens: 19,
       completion_tokens: 25,
       prompt_tokens_details: { cached_tokens: 7 },
     });

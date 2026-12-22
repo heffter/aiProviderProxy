@@ -11,8 +11,13 @@
  *     and function-call outputs).
  *   - `tools` are classified into function tools and hosted tools; the hosted
  *     kinds are recognized so the routing layer can apply the explicit
- *     pass-through-or-reject policy (subtask 7.4). Unknown tool types are a
- *     validation error.
+ *     pass-through-or-reject policy (subtask 7.4).
+ *   - What this gateway cannot translate is not an error here (Task 99). The
+ *     parser runs before routing, and a native OpenAI route forwards the
+ *     client's body as sent, so a reasoning effort, tool type or input item
+ *     type newer than this file must not block it. Each is listed in
+ *     `translationBlockers`; the routing layer keeps such a request off
+ *     translated routes.
  *   - `previous_response_id` is rejected with a capability error: this gateway
  *     stores no response state, so it cannot resume a prior response (v1).
  *
@@ -43,6 +48,18 @@ const REASONING_EFFORTS: ReadonlySet<string> = new Set([
  * runs them, and reject them everywhere else (FR-RESP-011/012). The `_preview`
  * spellings Codex and the OpenAI SDK still emit are included.
  */
+/**
+ * Tool types the client runs itself, as it does function tools, but whose
+ * call and result items have no Chat Completions form. A native route
+ * forwards them; a translated route cannot serve them.
+ */
+export const CLIENT_TOOL_TYPES: ReadonlySet<string> = new Set([
+  'custom',
+  'local_shell',
+  'shell',
+  'apply_patch',
+]);
+
 export const HOSTED_TOOL_TYPES: ReadonlySet<string> = new Set([
   'web_search',
   'web_search_preview',
@@ -71,7 +88,9 @@ export type ResponsesInputItem =
   | { type: 'function_call'; call_id: string; name: string; arguments: string }
   | { type: 'function_call_output'; call_id: string; output: string }
   /** Reasoning items echoed back from a prior turn; carried through opaquely. */
-  | { type: 'reasoning'; raw: Record<string, unknown> };
+  | { type: 'reasoning'; raw: Record<string, unknown> }
+  /** An item type this gateway does not translate; native routes only. */
+  | { type: 'other'; itemType: string; raw: Record<string, unknown> };
 
 /** A validated function tool definition (FR-TOOLS-001). */
 export interface ResponsesFunctionTool {
@@ -97,6 +116,13 @@ export interface ParsedResponsesRequest {
   instructions?: string;
   functionTools: ResponsesFunctionTool[];
   hostedTools: ResponsesHostedTool[];
+  /**
+   * What only a native OpenAI route can carry, in words fit for an error
+   * message: an unknown reasoning effort, a client tool type or an input
+   * item type without a Chat Completions form. Empty for a request every
+   * route can serve.
+   */
+  translationBlockers: string[];
   toolChoice?: unknown;
   reasoningEffort?: ReasoningEffort;
   /** Reasoning summary mode, when the client asked for one. */
@@ -255,7 +281,7 @@ function normalizeInputItem(
     case 'reasoning':
       return { item: { type: 'reasoning', raw: item } };
     default:
-      return { error: `${path}.type: unsupported input item type "${type}"` };
+      return { item: { type: 'other', itemType: type, raw: item } };
   }
 }
 
@@ -264,12 +290,14 @@ function normalizeTools(tools: unknown):
   | {
       functionTools: ResponsesFunctionTool[];
       hostedTools: ResponsesHostedTool[];
+      clientToolTypes: string[];
     }
   | { error: string } {
   const functionTools: ResponsesFunctionTool[] = [];
   const hostedTools: ResponsesHostedTool[] = [];
+  const clientToolTypes: string[] = [];
   if (tools === undefined) {
-    return { functionTools, hostedTools };
+    return { functionTools, hostedTools, clientToolTypes };
   }
   if (!Array.isArray(tools)) {
     return { error: 'tools: must be an array' };
@@ -291,19 +319,25 @@ function normalizeTools(tools: unknown):
         parameters: tool.parameters,
         strict: typeof tool.strict === 'boolean' ? tool.strict : undefined,
       });
-    } else if (HOSTED_TOOL_TYPES.has(tool.type)) {
-      hostedTools.push({ type: tool.type, raw: tool });
+    } else if (CLIENT_TOOL_TYPES.has(tool.type)) {
+      clientToolTypes.push(tool.type);
     } else {
-      return { error: `tools.${i}.type: unsupported tool type "${tool.type}"` };
+      // A known hosted tool, or a type newer than this file. The second is
+      // treated as hosted too: it then needs the owner's opt-in
+      // (allowedHostedTools) before it reaches OpenAI, instead of slipping
+      // past the hosted-tool policy because its name is new.
+      hostedTools.push({ type: tool.type, raw: tool });
     }
   }
-  return { functionTools, hostedTools };
+  return { functionTools, hostedTools, clientToolTypes };
 }
 
 /** Parse the top-level `reasoning` object, returning its effort/summary. */
 function normalizeReasoning(
   reasoning: unknown,
-): { effort?: ReasoningEffort; summary?: unknown } | { error: string } {
+):
+  | { effort?: ReasoningEffort; unknownEffort?: string; summary?: unknown }
+  | { error: string } {
   if (reasoning === undefined) {
     return {};
   }
@@ -311,18 +345,19 @@ function normalizeReasoning(
     return { error: 'reasoning: must be an object' };
   }
   let effort: ReasoningEffort | undefined;
-  if (reasoning.effort !== undefined) {
-    if (
-      typeof reasoning.effort !== 'string' ||
-      !REASONING_EFFORTS.has(reasoning.effort)
-    ) {
-      return {
-        error: 'reasoning.effort: must be one of minimal, low, medium, high',
-      };
+  let unknownEffort: string | undefined;
+  if (reasoning.effort !== undefined && reasoning.effort !== null) {
+    if (typeof reasoning.effort !== 'string') {
+      return { error: 'reasoning.effort: must be a string' };
     }
-    effort = reasoning.effort as ReasoningEffort;
+    if (REASONING_EFFORTS.has(reasoning.effort)) {
+      effort = reasoning.effort as ReasoningEffort;
+    } else {
+      // A value OpenAI added later (for example `none` or `xhigh`).
+      unknownEffort = reasoning.effort;
+    }
   }
-  return { effort, summary: reasoning.summary };
+  return { effort, unknownEffort, summary: reasoning.summary };
 }
 
 /**
@@ -430,6 +465,17 @@ export function parseResponsesRequest(
     );
   }
 
+  const unique = (values: string[]): string[] => [...new Set(values)];
+  const translationBlockers = [
+    ...(reasoning.unknownEffort !== undefined
+      ? [`reasoning effort "${reasoning.unknownEffort}"`]
+      : []),
+    ...unique(tools.clientToolTypes).map((t) => `tool type "${t}"`),
+    ...unique(
+      input.flatMap((item) => (item.type === 'other' ? [item.itemType] : [])),
+    ).map((t) => `input item type "${t}"`),
+  ];
+
   return {
     ok: true,
     request: {
@@ -439,6 +485,7 @@ export function parseResponsesRequest(
         typeof body.instructions === 'string' ? body.instructions : undefined,
       functionTools: tools.functionTools,
       hostedTools: tools.hostedTools,
+      translationBlockers,
       toolChoice: body.tool_choice,
       reasoningEffort: reasoning.effort,
       reasoningSummary: reasoning.summary,

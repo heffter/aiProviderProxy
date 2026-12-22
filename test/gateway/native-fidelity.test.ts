@@ -11,6 +11,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   createGateway,
+  surfaceErrorBody,
   type GatewayRequest,
 } from '../../src/gateway/server.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
@@ -327,6 +328,157 @@ describe('declared transformations', () => {
     expect(res.headers[TRANSFORM_HEADER]).toBe(
       'protocol(anthropic->openai_chat)',
     );
+  });
+});
+
+describe('Responses requests newer than this gateway (Task 99)', () => {
+  const newer = (model: string) =>
+    `{"model":"${model}","reasoning":{"effort":"xhigh"},` +
+    '"tools":[{"type":"custom","name":"apply_patch"}],' +
+    '"input":[{"role":"user","content":"patch it"},' +
+    '{"type":"custom_tool_call","call_id":"c1","name":"apply_patch","input":"x"},' +
+    '{"type":"custom_tool_call_output","call_id":"c1","output":"ok"}]}';
+
+  it('reach a native OpenAI route byte for byte', async () => {
+    const { gateway, sent } = harness();
+    const body = newer('gpt-4o');
+    const res = await gateway.handle(post('/v1/responses', body));
+    expect(res.status).toBe(200);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body).toBe(body);
+  });
+
+  it('are refused on a translated route, naming what cannot be translated', async () => {
+    const { gateway, sent } = harness();
+    const res = await gateway.handle(post('/v1/responses', newer('glm-5.2')));
+    expect(res.status).toBe(400);
+    const error = (JSON.parse(res.body) as { error: Record<string, string> })
+      .error;
+    expect(error.code).toBe('unsupported_on_translated_route');
+    expect(error.message).toContain('reasoning effort "xhigh"');
+    expect(error.message).toContain('tool type "custom"');
+    expect(error.message).toContain('input item type "custom_tool_call"');
+    expect(sent).toHaveLength(0);
+  });
+
+  it('a translated Responses route declares what it left out', async () => {
+    const { gateway } = harness();
+    const res = await gateway.handle(
+      post(
+        '/v1/responses',
+        JSON.stringify({
+          model: 'glm-5.2',
+          input: 'hi',
+          text: { format: { type: 'json_object' } },
+        }),
+      ),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers[TRANSFORM_HEADER]).toBe(
+      'protocol(openai_responses->openai_chat), text.format(dropped)',
+    );
+  });
+});
+
+describe('chat requests on an Anthropic route (Task 99)', () => {
+  const chat = (extra: Record<string, unknown>) =>
+    JSON.stringify({
+      model: 'claude-haiku-4-5',
+      messages: [{ role: 'user', content: 'hi' }],
+      ...extra,
+    });
+
+  it('applies the configured default cap and declares it', async () => {
+    const config = attestNoTraining(allowChinaHosted(defaultConfig()));
+    config.protocols.chatDefaultMaxTokens = 12000;
+    const { gateway, sent } = harness(undefined, config);
+    const res = await gateway.handle(post('/v1/chat/completions', chat({})));
+    expect(res.status).toBe(200);
+    expect(
+      (JSON.parse(sent[0].body ?? '{}') as { max_tokens: number }).max_tokens,
+    ).toBe(12000);
+    expect(res.headers[TRANSFORM_HEADER]).toBe(
+      'protocol(openai_chat->anthropic), max_tokens(default)',
+    );
+  });
+
+  it('honours max_completion_tokens and declares dropped controls', async () => {
+    const { gateway, sent } = harness();
+    const res = await gateway.handle(
+      post(
+        '/v1/chat/completions',
+        chat({
+          max_completion_tokens: 9000,
+          response_format: { type: 'json_object' },
+        }),
+      ),
+    );
+    expect(
+      (JSON.parse(sent[0].body ?? '{}') as { max_tokens: number }).max_tokens,
+    ).toBe(9000);
+    expect(res.headers[TRANSFORM_HEADER]).toBe(
+      'protocol(openai_chat->anthropic), response_format(dropped)',
+    );
+  });
+});
+
+describe('errors before a surface handler runs (Task 99)', () => {
+  const get = (url: string): GatewayRequest => ({
+    method: 'GET',
+    url,
+    headers: {},
+    body: '',
+  });
+
+  it('an unknown OpenAI-style path answers in the OpenAI envelope', async () => {
+    const { gateway } = harness();
+    const res = await gateway.handle(get('/v1/chat/nope'));
+    expect(res.status).toBe(404);
+    expect(JSON.parse(res.body)).toEqual({
+      error: {
+        message: 'No route for GET /v1/chat/nope',
+        type: 'not_found_error',
+        param: null,
+        code: null,
+      },
+    });
+  });
+
+  it('any other unknown path keeps the Anthropic envelope', async () => {
+    const { gateway } = harness();
+    const res = await gateway.handle(get('/v1/nope'));
+    expect(res.status).toBe(404);
+    expect(JSON.parse(res.body)).toEqual({
+      type: 'error',
+      error: { type: 'not_found_error', message: 'No route for GET /v1/nope' },
+    });
+  });
+
+  it('picks the envelope by path for a body that is too large', () => {
+    const openai = JSON.parse(
+      surfaceErrorBody('/v1/responses', 'invalid_request_error', 'too large'),
+    ) as { type?: string; error: { type: string; code: null } };
+    expect(openai.type).toBeUndefined();
+    expect(openai.error).toMatchObject({
+      type: 'invalid_request_error',
+      code: null,
+    });
+    const anthropic = JSON.parse(
+      surfaceErrorBody('/v1/messages', 'invalid_request_error', 'too large'),
+    ) as { type: string };
+    expect(anthropic.type).toBe('error');
+    // The Codex pass-through speaks the OpenAI dialect too.
+    expect(
+      (
+        JSON.parse(
+          surfaceErrorBody(
+            '/backend-api/codex/responses',
+            'invalid_request_error',
+            'x',
+          ),
+        ) as { type?: string }
+      ).type,
+    ).toBeUndefined();
   });
 });
 

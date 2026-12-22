@@ -151,6 +151,11 @@ function inputItemToChat(item: ResponsesInputItem): OpenAIChatMessage[] {
     case 'reasoning':
       // Prior-turn reasoning items are never replayed to a chat upstream.
       return [];
+    case 'other':
+      // No chat form. The gateway keeps a request with such an item off
+      // translated routes (`translationBlockers`), so this is not reached
+      // there.
+      return [];
   }
 }
 
@@ -171,6 +176,36 @@ export function mapReasoningControls(
     return { reasoning_effort: effort, thinking: { type: 'enabled' } };
   }
   return { reasoning_effort: effort };
+}
+
+/**
+ * What {@link responsesToChatBody} leaves out, as entries for
+ * `x-aipp-transform` (Task 99): a structured output format (`text.format`
+ * other than plain text), which chat upstreams support unevenly, and content
+ * parts with no chat form such as `input_file`.
+ */
+export function responsesToChatDrops(
+  request: ParsedResponsesRequest,
+): string[] {
+  const drops: string[] = [];
+  const format = (
+    (request.raw.text as { format?: { type?: unknown } } | undefined) ?? {}
+  ).format;
+  if (format !== undefined && format !== null && format.type !== 'text') {
+    drops.push('text.format(dropped)');
+  }
+  const parts = new Set<string>();
+  for (const item of request.input) {
+    if (item.type !== 'message') {
+      continue;
+    }
+    for (const part of item.content) {
+      if (!CONTENT_TEXT_TYPES.has(part.type) && part.type !== 'input_image') {
+        parts.add(part.type);
+      }
+    }
+  }
+  return [...drops, ...[...parts].sort().map((type) => `${type}(dropped)`)];
 }
 
 /** Translate a parsed Responses request to a Chat Completions body. */

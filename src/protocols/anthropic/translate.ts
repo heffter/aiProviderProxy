@@ -30,9 +30,15 @@ export interface OpenAIChatBody {
   max_tokens: number;
   stream: boolean;
   temperature?: number;
+  top_p?: number;
+  stop?: string[];
   tools?: OpenAITool[];
   tool_choice?: unknown;
+  parallel_tool_calls?: boolean;
 }
+
+/** The most stop strings a Chat Completions request may carry. */
+export const CHAT_MAX_STOP = 4;
 
 export interface OpenAIMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
@@ -82,6 +88,8 @@ interface TranslateNotes {
   droppedThinking: boolean;
   droppedCacheControl: boolean;
   movedToolResultImages: boolean;
+  /** Types of content blocks chat cannot carry (document, search_result...). */
+  droppedBlocks: Set<string>;
 }
 
 /**
@@ -244,6 +252,9 @@ function translateMessage(
         notes.droppedThinking = true;
         break;
       default:
+        // No chat equivalent (a document, a search result, a server tool's
+        // record): left out, and reported so it is not silent (Task 99).
+        notes.droppedBlocks.add(block.type);
         break;
     }
   }
@@ -322,6 +333,7 @@ export function anthropicToOpenAIRequest(
     droppedThinking: false,
     droppedCacheControl: false,
     movedToolResultImages: false,
+    droppedBlocks: new Set<string>(),
   };
   const messages: OpenAIMessage[] = [];
 
@@ -343,6 +355,12 @@ export function anthropicToOpenAIRequest(
   }
 
   const raw = request.raw;
+  const stops = (
+    Array.isArray(raw.stop_sequences) ? (raw.stop_sequences as unknown[]) : []
+  ).filter((s): s is string => typeof s === 'string' && s.length > 0);
+  const noParallel =
+    (raw.tool_choice as { disable_parallel_tool_use?: unknown } | undefined)
+      ?.disable_parallel_tool_use === true;
   const droppedAnthropicTools = anthropicDefinedTools(request.tools);
   const tools = translateTools(request.tools);
   const body: OpenAIChatBody = {
@@ -353,6 +371,8 @@ export function anthropicToOpenAIRequest(
     ...(typeof raw.temperature === 'number'
       ? { temperature: raw.temperature }
       : {}),
+    ...(typeof raw.top_p === 'number' ? { top_p: raw.top_p } : {}),
+    ...(stops.length > 0 ? { stop: stops.slice(0, CHAT_MAX_STOP) } : {}),
     // An empty tools array is itself a 400 at some upstreams.
     ...(tools && tools.length > 0 ? { tools } : {}),
     // A choice without tools is a 400; it goes when every tool was dropped.
@@ -360,6 +380,9 @@ export function anthropicToOpenAIRequest(
     tools.length > 0 &&
     translateToolChoice(raw.tool_choice) !== undefined
       ? { tool_choice: translateToolChoice(raw.tool_choice) }
+      : {}),
+    ...(tools && tools.length > 0 && noParallel
+      ? { parallel_tool_calls: false }
       : {}),
   };
 
@@ -371,6 +394,12 @@ export function anthropicToOpenAIRequest(
     transforms: [
       ...(notes.movedToolResultImages ? [TOOL_RESULT_IMAGES_TRANSFORM] : []),
       ...(droppedAnthropicTools.length > 0 ? [ANTHROPIC_TOOLS_TRANSFORM] : []),
+      // Controls chat has no place for (Task 99).
+      ...(raw.top_k !== undefined && raw.top_k !== null
+        ? ['top_k(dropped)']
+        : []),
+      ...(stops.length > CHAT_MAX_STOP ? ['stop_sequences(truncated)'] : []),
+      ...[...notes.droppedBlocks].sort().map((type) => `${type}(dropped)`),
     ],
   };
 }

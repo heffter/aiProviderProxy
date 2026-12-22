@@ -20,13 +20,14 @@ Ground rules kept overnight:
 
 ## Task log
 
-| Task | Result                                                                                                                                                                                   | Commit               |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
-| 93   | Done. Host, Origin and Content-Type guard on the listener; dashboard escaping and CSP; 400 on a malformed run id.                                                                        | `e2fff14`            |
-| 94   | Done. Proxy cancels upstream on hang-up; server certificate renewal; IP exclusion on new authorities; Codex path strips the gateway token; optional private-tunnel refusal.              | `79dcb75`            |
-| 95   | Done. Invalid JSON config is fatal; state directory and files private on Windows; doctor check; atomic, link-safe writes of other tools' settings.                                       | `4b38806`, `c4f2375` |
-| 96   | Done. CI actions pinned, build + audit + Windows job added, lint and typecheck cover all of src, fork leftovers out of configs, semver advisory fixed. File removals wait for the owner. | `7710655`            |
-| 97   | Done. Tool results before user text; flattened tool results, images moved and declared; parallel Responses calls merged; Anthropic-defined tools kept off translated routes.             | `c406b3b`            |
+| Task | Result                                                                                                                                                                                                                        | Commit               |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| 93   | Done. Host, Origin and Content-Type guard on the listener; dashboard escaping and CSP; 400 on a malformed run id.                                                                                                             | `e2fff14`            |
+| 94   | Done. Proxy cancels upstream on hang-up; server certificate renewal; IP exclusion on new authorities; Codex path strips the gateway token; optional private-tunnel refusal.                                                   | `79dcb75`            |
+| 95   | Done. Invalid JSON config is fatal; state directory and files private on Windows; doctor check; atomic, link-safe writes of other tools' settings.                                                                            | `4b38806`, `c4f2375` |
+| 96   | Done. CI actions pinned, build + audit + Windows job added, lint and typecheck cover all of src, fork leftovers out of configs, semver advisory fixed. File removals wait for the owner.                                      | `7710655`            |
+| 97   | Done. Tool results before user text; flattened tool results, images moved and declared; parallel Responses calls merged; Anthropic-defined tools kept off translated routes.                                                  | `c406b3b`            |
+| 98   | Done. Gemini function responses paired and grouped, thinking tokens counted, refused and malformed answers visible; Ollama streams keep tool calls and usage; shared error classification. Not checked against the live APIs. | `f1e7237`            |
 
 ## Decisions taken
 
@@ -199,6 +200,39 @@ Ground rules kept overnight:
   `refusal` on the non-streaming Messages path, as the streaming path
   already did.
 
+### Task 99: chat and Responses surfaces
+
+- **Default output cap stays 4096, but is now a setting
+  (`protocols.chatDefaultMaxTokens`) and is declared when applied.** I did
+  not raise it. The real cause of the truncation was that
+  `max_completion_tokens` was ignored, which is fixed. A higher default would
+  also enlarge every budget reservation, which is the owner's trade-off.
+  Recommendation: 16384 if long chat answers still end with `length`.
+- **Map where an equivalent exists, declare the rest.** `stop`,
+  `tool_choice: none`, `parallel_tool_calls: false`, `stop_sequences`,
+  `top_p` and `disable_parallel_tool_use` are mapped. `response_format` and
+  `text.format` are declared as dropped, not mapped: Anthropic's structured
+  output and the JSON modes of the non-OpenAI chat providers differ, and a
+  wrong mapping fails with a 400 where a declared drop still answers.
+- **Unknown Responses tool types count as hosted tools.** The task said to
+  pass unknown tool types through on native routes. I did that for the client
+  tool types I know (`custom`, `local_shell`, `shell`, `apply_patch`). A
+  type the gateway has never heard of could be a new tool that OpenAI runs
+  and bills, so it goes through the existing allow-list
+  (`allowedHostedTools`, empty by default) instead of around it. The error
+  says which setting allows it.
+- **Bug found by an existing test while doing this.** The streaming chat path
+  took the ledger's input tokens from the client-facing prompt total. With
+  cached input added to that total, the ledger would have counted cached
+  tokens twice. The pipeline now records Anthropic's own counts; the test
+  that caught it is unchanged and passes.
+- **Session id on Messages too.** The task named chat only; the Messages
+  record had the same gap (`x-aipp-session-id` pinned the route but was not
+  recorded), so both use the one lookup now.
+- **Consecutive tool messages become one Anthropic user turn** together with
+  a user message that follows, tool results first. Empty messages are left
+  out instead of sent as empty text blocks.
+
 ## Waiting for the owner
 
 - **Live check of Gemini tool calls (Task 98).** One Claude Code or Codex
@@ -225,10 +259,8 @@ Ground rules kept overnight:
 
 ## Open concerns
 
-- **Found during Task 97, not fixed there.** (1) On a translated Messages
-  route, history blocks of Anthropic server tools (`server_tool_use`,
-  `web_search_tool_result`) from an earlier native turn are dropped without
-  a declaration. (2) On `/v1/responses`, a `function_call_output` whose
+- **Found during Task 97, not fixed there.** (1) Fixed in Task 99: history
+  blocks chat cannot carry are now declared as `<type>(dropped)`. (2) On `/v1/responses`, a `function_call_output` whose
   `output` is a list (text and image parts) is still turned into a JSON
   string by the parser, the same defect Task 97 fixed for Messages. Both go
   into the conformance suite (Task 101) as failing cases to fix there.

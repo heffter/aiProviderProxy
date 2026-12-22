@@ -212,6 +212,89 @@ describe('parseResponsesRequest — valid', () => {
   });
 });
 
+// Task 99. The parser runs before routing, and a native OpenAI route sends
+// the client's body as it came, so what this gateway cannot translate must
+// not stop the request here.
+describe('parseResponsesRequest: what only a native route can carry', () => {
+  it('accepts an effort value newer than this gateway and lists it', () => {
+    const res = parseResponsesRequest({
+      ...valid,
+      reasoning: { effort: 'xhigh' },
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.request.reasoningEffort).toBeUndefined();
+      expect(res.request.translationBlockers).toEqual([
+        'reasoning effort "xhigh"',
+      ]);
+    }
+  });
+
+  it('accepts client tool types and unknown input items and lists each once', () => {
+    const res = parseResponsesRequest({
+      model: 'm',
+      input: [
+        { role: 'user', content: 'patch it' },
+        {
+          type: 'custom_tool_call',
+          call_id: 'c1',
+          name: 'apply_patch',
+          input: '*** Begin Patch',
+        },
+        { type: 'custom_tool_call_output', call_id: 'c1', output: 'done' },
+        {
+          type: 'custom_tool_call',
+          call_id: 'c2',
+          name: 'apply_patch',
+          input: '*** Begin Patch',
+        },
+      ],
+      tools: [
+        { type: 'custom', name: 'apply_patch' },
+        { type: 'local_shell' },
+        { type: 'function', name: 'f' },
+      ],
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.request.translationBlockers).toEqual([
+        'tool type "custom"',
+        'tool type "local_shell"',
+        'input item type "custom_tool_call"',
+        'input item type "custom_tool_call_output"',
+      ]);
+      expect(res.request.functionTools.map((t) => t.name)).toEqual(['f']);
+      expect(res.request.hostedTools).toEqual([]);
+      expect(res.request.input[1]).toMatchObject({
+        type: 'other',
+        itemType: 'custom_tool_call',
+      });
+    }
+  });
+
+  it('treats a tool type it does not know as hosted, so the allow-list applies', () => {
+    const res = parseResponsesRequest({
+      ...valid,
+      tools: [{ type: 'mystery_tool' }],
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.request.hostedTools.map((t) => t.type)).toEqual([
+        'mystery_tool',
+      ]);
+      expect(res.request.translationBlockers).toEqual([]);
+    }
+  });
+
+  it('lists nothing for an ordinary request', () => {
+    const res = parseResponsesRequest({
+      ...valid,
+      reasoning: { effort: 'high' },
+    });
+    expect(res.ok && res.request.translationBlockers).toEqual([]);
+  });
+});
+
 describe('parseResponsesRequest — capability rejections', () => {
   it('rejects previous_response_id with a coded capability error', () => {
     const res = parseResponsesRequest({
@@ -263,11 +346,6 @@ describe('parseResponsesRequest — invalid', () => {
       },
       /output: Field required/,
     ],
-    [
-      'unknown input item type',
-      { model: 'm', input: [{ type: 'mystery' }] },
-      /unsupported input item type/,
-    ],
     ['non-array tools', { ...valid, tools: {} }, /tools: must be an array/],
     [
       'function tool missing name',
@@ -275,14 +353,9 @@ describe('parseResponsesRequest — invalid', () => {
       /name: Field required for function tools/,
     ],
     [
-      'unknown tool type',
-      { ...valid, tools: [{ type: 'mystery_tool' }] },
-      /unsupported tool type/,
-    ],
-    [
-      'bad reasoning effort',
-      { ...valid, reasoning: { effort: 'turbo' } },
-      /reasoning.effort: must be one of/,
+      'non-string reasoning effort',
+      { ...valid, reasoning: { effort: 3 } },
+      /reasoning.effort: must be a string/,
     ],
     [
       'non-positive max_output_tokens',

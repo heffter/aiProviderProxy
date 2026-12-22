@@ -6,6 +6,20 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Chat and Responses surface fixes (Task 99). Chat to Anthropic:
+  `max_completion_tokens` is honoured (it was ignored, so answers were cut at
+  4096 tokens); the default cap is the new `protocols.chatDefaultMaxTokens`;
+  images are sent (they were dropped, and an image-only message became an
+  empty text block Anthropic rejects); `stop`, `tool_choice: none` and
+  `parallel_tool_calls: false` are carried; `usage.prompt_tokens` includes
+  cached input. Every request control a translated route cannot carry is
+  named in `x-aipp-transform` on all three surfaces. **Behaviour change:**
+  `/v1/responses` no longer rejects a reasoning effort, tool type or input
+  item type it does not know; a native OpenAI route gets the request as sent,
+  and only translated routes refuse it. Unknown routes and oversized bodies on
+  OpenAI-style paths answer in the OpenAI error envelope. Chat and Messages
+  records take the session id from `x-aipp-session-id` too. A refusal maps to
+  `content_filter` on the chat surface.
 - Gemini and Ollama adapter fixes (Task 98). Gemini: a tool result is named
   after its function (it was the tool call id) and the results of parallel
   calls share one turn; `thoughtsTokenCount` is counted as output and

@@ -134,15 +134,26 @@ export function parseChatRequest(rawBody: string | unknown): ChatParseResult {
   if (body.tools !== undefined && !Array.isArray(body.tools)) {
     return invalid('tools: must be an array', 'tools');
   }
-  if (body.max_tokens !== undefined) {
+  // `max_completion_tokens` replaced `max_tokens` in the Chat API, and
+  // current SDKs send only the new name. It wins when both are present
+  // (Task 99); before, it was ignored and a translated route fell back to
+  // the default cap.
+  for (const field of ['max_completion_tokens', 'max_tokens'] as const) {
+    const value = body[field];
     if (
-      typeof body.max_tokens !== 'number' ||
-      !Number.isInteger(body.max_tokens) ||
-      body.max_tokens <= 0
+      value !== undefined &&
+      value !== null &&
+      (typeof value !== 'number' || !Number.isInteger(value) || value <= 0)
     ) {
-      return invalid('max_tokens: must be a positive integer', 'max_tokens');
+      return invalid(`${field}: must be a positive integer`, field);
     }
   }
+  const maxTokens =
+    typeof body.max_completion_tokens === 'number'
+      ? body.max_completion_tokens
+      : typeof body.max_tokens === 'number'
+        ? body.max_tokens
+        : undefined;
 
   return {
     ok: true,
@@ -152,8 +163,7 @@ export function parseChatRequest(rawBody: string | unknown): ChatParseResult {
       stream: body.stream === true,
       tools: body.tools as unknown[] | undefined,
       toolChoice: body.tool_choice,
-      maxTokens:
-        typeof body.max_tokens === 'number' ? body.max_tokens : undefined,
+      maxTokens,
       temperature:
         typeof body.temperature === 'number' ? body.temperature : undefined,
       topP: typeof body.top_p === 'number' ? body.top_p : undefined,

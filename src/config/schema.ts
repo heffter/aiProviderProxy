@@ -94,6 +94,12 @@ export const protocolsSchema = z
   .object({
     anthropicMessages: z.boolean().default(true),
     openaiChat: z.boolean().default(true),
+    /**
+     * The output cap sent to Anthropic for a Chat Completions request that
+     * names none (Anthropic requires one). The response declares
+     * `max_tokens(default)` in x-aipp-transform when it was applied (Task 99).
+     */
+    chatDefaultMaxTokens: z.number().int().positive().default(4096),
     openaiResponses: openaiResponsesProtocolSchema.prefault({}),
   })
   .passthrough();

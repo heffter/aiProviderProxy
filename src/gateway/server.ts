@@ -110,6 +110,7 @@ import {
   buildResponsesObject,
   chatResponseToCanonical,
   decideHostedTools,
+  responsesToChatDrops,
   encodeResponsesStream,
   parseResponsesRequest,
   responsesError,
@@ -126,7 +127,7 @@ import {
   buildChatCompletion,
   chatCompletionToCanonical,
   chatError,
-  chatToAnthropicRequest,
+  translateChatRequest,
   encodeChatStream,
   parseChatRequest,
   streamEventsForChatResult,
@@ -653,6 +654,34 @@ function queryParam(url: string, name: string): string | undefined {
 
 function errorResponse(envelope: AnthropicErrorEnvelope): GatewayResponse {
   return json(statusForAnthropicError(envelope.error.type), envelope);
+}
+
+/** Paths whose clients expect OpenAI's error envelope. */
+const OPENAI_STYLE_PATHS: readonly string[] = [
+  '/v1/chat/',
+  '/v1/responses',
+  '/v1/completions',
+  '/v1/embeddings',
+];
+
+/**
+ * The error body for a failure that happens before a surface handler runs
+ * (no such route, body too large), in the envelope of the surface the path
+ * belongs to (Task 99). An OpenAI SDK reads `error.message` and `error.type`
+ * at the top of `error`; given Anthropic's envelope it reports only "400
+ * status code (no body)". Paths of neither family get Anthropic's envelope,
+ * as before.
+ */
+export function surfaceErrorBody(
+  path: string,
+  type: 'invalid_request_error' | 'not_found_error',
+  message: string,
+): string {
+  const openaiStyle =
+    isCodexPath(path) || OPENAI_STYLE_PATHS.some((p) => path.startsWith(p));
+  return JSON.stringify(
+    openaiStyle ? chatError(type, message) : anthropicError(type, message),
+  );
 }
 
 /** Extract the tool names from an Anthropic `tools` array (skip malformed). */
@@ -2175,12 +2204,15 @@ export class Gateway {
     if (request.method === 'POST' && request.body.length > 0) {
       const limit = checkRequestLimits(request.body, this.deps.limits);
       if (!limit.ok) {
-        return errorResponse(
-          anthropicError(
+        return {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+          body: surfaceErrorBody(
+            path,
             'invalid_request_error',
             limit.reason ?? 'request too large',
           ),
-        );
+        };
       }
     }
     if (request.method === 'POST' && path === '/v1/messages') {
@@ -2234,12 +2266,15 @@ export class Gateway {
     if (request.method === 'GET' && path.startsWith('/api/')) {
       return this.handleDashboardApi(request, path);
     }
-    return errorResponse(
-      anthropicError(
+    return {
+      status: 404,
+      headers: { 'content-type': 'application/json' },
+      body: surfaceErrorBody(
+        path,
         'not_found_error',
         `No route for ${request.method} ${path}`,
       ),
-    );
+    };
   }
 
   /**
@@ -2782,7 +2817,8 @@ export class Gateway {
       {
         clientProtocol: 'anthropic_messages',
         requestedModel: parsed.request.model,
-        sessionId: header(request.headers, 'x-claude-code-session-id'),
+        // The headers the session pin is keyed by (Task 99).
+        sessionId: Gateway.sessionIdOf(request.headers),
         streaming: parsed.request.stream,
       },
       { clock: this.deps.clock, genId: this.deps.genId },
@@ -3859,7 +3895,20 @@ export class Gateway {
         primary,
         requestedProvider: this.requestedProvider(route),
       }).credentialClass;
+    // Task 99: what only a native OpenAI route can carry (an effort value,
+    // tool type or input item type this gateway cannot translate) keeps the
+    // request off translated hops, instead of failing it at the parser.
+    const blockers = parsed.request.translationBlockers;
+    const unfit = (h: RoutingHop): string | undefined =>
+      blockers.length > 0 && !nativeFor(h.provider)
+        ? `${blockers.join(', ')} cannot be translated for ${h.provider}`
+        : undefined;
     const admissible = (h: RoutingHop): boolean => {
+      const reason = unfit(h);
+      if (reason !== undefined) {
+        exclusions.push(reason);
+        return false;
+      }
       const d = this.continuationCheck(
         guard,
         h,
@@ -3883,6 +3932,7 @@ export class Gateway {
       nativeFor,
       exclusions,
       credentialOf,
+      unfit,
     ).filter((h, i) => {
       if (i === 0) {
         return true;
@@ -3918,11 +3968,18 @@ export class Gateway {
       });
       return responsesErrorResponse(
         400,
-        responsesError(
-          'invalid_request_error',
-          continuationMessage(exclusions),
-          { code: 'continuation_state_bound' },
-        ),
+        blockers.length > 0
+          ? responsesError(
+              'invalid_request_error',
+              `No route can serve this request: ${exclusions.join('; ')}. ` +
+                'These are available only on a direct OpenAI route.',
+              { code: 'unsupported_on_translated_route' },
+            )
+          : responsesError(
+              'invalid_request_error',
+              continuationMessage(exclusions),
+              { code: 'continuation_state_bound' },
+            ),
       );
     }
 
@@ -4134,7 +4191,10 @@ export class Gateway {
         : {
             body: serialized.body ?? '',
             preserved: false,
-            transforms: [protocolTransform('openai_responses', 'openai_chat')],
+            transforms: [
+              protocolTransform('openai_responses', 'openai_chat'),
+              ...responsesToChatDrops(parsed.request),
+            ],
           };
 
       outbound.transforms.push(...declared);
@@ -4468,7 +4528,10 @@ export class Gateway {
       true,
     );
 
-    const sessionId = header(request.headers, 'x-claude-code-session-id');
+    // The same headers the session pin above is keyed by (Task 99); before,
+    // only Claude Code's header was read here, so a chat client's
+    // x-aipp-session-id pinned the route but was missing from its records.
+    const sessionId = Gateway.sessionIdOf(request.headers);
     const ctx = new RequestContext(
       {
         clientProtocol: 'openai_chat',
@@ -4696,6 +4759,12 @@ export class Gateway {
       // Ollama have no incremental translator yet and stay non-streaming: their
       // transcript is reconstructed from the completed chat.completion.
       const streamAnthropic = chatMode === 'anthropic' && parsed.request.stream;
+      const chatTranslation =
+        chatMode === 'anthropic'
+          ? translateChatRequest(parsed.request, resolved.model, {
+              defaultMaxTokens: this.deps.config.protocols.chatDefaultMaxTokens,
+            })
+          : { body: undefined, transforms: [] as string[] };
       const providerRequest: CanonicalProviderRequest =
         chatMode === 'verbatim'
           ? {
@@ -4710,10 +4779,10 @@ export class Gateway {
                 model: resolved.model,
                 stream: streamAnthropic,
                 body: {
-                  ...(chatToAnthropicRequest(
-                    parsed.request,
-                    resolved.model,
-                  ) as unknown as Record<string, unknown>),
+                  ...(chatTranslation.body as unknown as Record<
+                    string,
+                    unknown
+                  >),
                   stream: streamAnthropic,
                 },
                 headers: hopAuth.headers,
@@ -4722,7 +4791,15 @@ export class Gateway {
             : {
                 model: resolved.model,
                 stream: false,
-                body: { ...parsed.request.raw, model: resolved.model },
+                body: {
+                  ...parsed.request.raw,
+                  model: resolved.model,
+                  // The adapters read max_tokens; a client may have sent
+                  // only max_completion_tokens (Task 99).
+                  ...(parsed.request.maxTokens !== undefined
+                    ? { max_tokens: parsed.request.maxTokens }
+                    : {}),
+                },
                 headers: hopAuth.headers,
                 upstreamProtocol,
               };
@@ -4743,6 +4820,7 @@ export class Gateway {
                   'openai_chat',
                   chatMode === 'anthropic' ? 'anthropic' : adapter.id,
                 ),
+                ...chatTranslation.transforms,
               ],
             };
 
@@ -5371,7 +5449,13 @@ function rejectOversizedBody(
   // Discard the remaining upload instead of buffering it.
   req.resume();
   res.writeHead(413, { 'content-type': 'application/json' });
-  res.end(JSON.stringify(anthropicError('invalid_request_error', reason)));
+  res.end(
+    surfaceErrorBody(
+      (req.url ?? '').split('?')[0],
+      'invalid_request_error',
+      reason,
+    ),
+  );
 }
 
 /**
