@@ -58,8 +58,13 @@ export class ExporterMetrics {
 /** A point-in-time health report for the exporter. */
 export interface ExporterHealth {
   pending: number;
+  /** Exported in total, including rows retention has removed since. */
   exported: number;
   dead: number;
+  /** Dead rows retention removed: events that were never delivered. */
+  expired: number;
+  /** Age of the oldest pending event in ms; undefined when none is pending. */
+  oldestPendingAgeMs?: number;
   healthy: boolean;
   metrics?: ReturnType<ExporterMetrics['snapshot']>;
 }
@@ -70,17 +75,43 @@ export interface ExporterHealth {
  */
 export function exporterHealth(
   outbox: TokemetryOutbox,
-  options: { metrics?: ExporterMetrics; pendingWarn?: number } = {},
+  options: {
+    metrics?: ExporterMetrics;
+    pendingWarn?: number;
+    now?: number;
+  } = {},
 ): ExporterHealth {
   const counts = outbox.counts();
   const pendingWarn = options.pendingWarn ?? 10_000;
+  const oldest = outbox.oldestPendingAt();
   return {
     pending: counts.pending,
     exported: counts.exported,
     dead: counts.dead,
+    expired: counts.expired,
+    ...(oldest !== undefined
+      ? {
+          oldestPendingAgeMs: Math.max(0, (options.now ?? Date.now()) - oldest),
+        }
+      : {}),
     healthy: counts.dead === 0 && counts.pending <= pendingWarn,
     metrics: options.metrics?.snapshot(),
   };
+}
+
+/** An age as the largest fitting unit: `42 s`, `17 min`, `3.5 h`, `2.1 d`. */
+function formatAge(ms: number): string {
+  const s = ms / 1000;
+  if (s < 90) {
+    return `${Math.round(s)} s`;
+  }
+  if (s < 90 * 60) {
+    return `${Math.round(s / 60)} min`;
+  }
+  if (s < 48 * 3600) {
+    return `${(s / 3600).toFixed(1)} h`;
+  }
+  return `${(s / 86400).toFixed(1)} d`;
 }
 
 /** Render an exporter health report for CLI output. */
@@ -91,6 +122,19 @@ export function formatExporterHealth(health: ExporterHealth): string {
     `  exported: ${health.exported}`,
     `  dead:     ${health.dead}`,
   ];
+  if (health.oldestPendingAgeMs !== undefined) {
+    lines.splice(
+      2,
+      0,
+      `  oldest pending: ${formatAge(health.oldestPendingAgeMs)}`,
+    );
+  }
+  if (health.dead > 0) {
+    lines.push('  (aipp tokemetry redrive queues dead events again)');
+  }
+  if (health.expired > 0) {
+    lines.push(`  expired:  ${health.expired} (removed undelivered)`);
+  }
   if (health.metrics) {
     lines.push(
       `  flushes:  ${health.metrics.flushes}`,

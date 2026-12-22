@@ -31,7 +31,8 @@ Ground rules kept overnight:
 | 99   | Done. Chat to Anthropic: token cap, images, stop and tool-choice controls, usage totals; declared drops on all three surfaces; lenient Responses parsing for native routes; error envelopes per surface.                      | `b60e81b`            |
 | 100  | Done. Responses requests no longer route to Claude (they were sent in chat form and answered empty); unsigned thinking is removed on every hop and declared.                                                                  | `bbeb36f`            |
 | 101  | Done. Conformance suite over nine translated routes and a generated coverage matrix; it found and fixed silent losses on the Gemini, Ollama and Messages translators.                                                         | `faf7ebd`            |
-| 102  | Done. Unpriced models are priced at a fallback, streamed chat reports usage, cache writes are estimated, the overflow cap reserves, the unused reset is gone, and totals follow other processes.                              | this commit          |
+| 102  | Done. Unpriced models are priced at a fallback, streamed chat reports usage, cache writes are estimated, the overflow cap reserves, the unused reset is gone, and totals follow other processes.                              | `0d0c5d9`            |
+| 103  | Done. Tokemetry export retries by age instead of five attempts, dead events can be redriven, the outbox is purged, and claims are leased.                                                                                     | this commit          |
 
 ## Decisions taken
 
@@ -370,6 +371,45 @@ Ground rules kept overnight:
   pragma per status or check call, instead of re-reading totals every time
   or on a timer.
 
+### Task 103: Tokemetry outbox
+
+- **No UNIQUE constraint on `event_id`; a plain index instead.** The task
+  offered "a UNIQUE constraint or index". The attempt record and the request
+  record of one call are both queued with the same event id
+  (`deriveEventId` uses the provider request id, or the same hash), and a
+  snapshot shares it with its final. A unique index would have dropped the
+  second of each pair. Tokemetry upserts by event id, so a duplicate row is
+  one redundant send; a wrongly dropped row is lost data. Double sending
+  between processes is what the claim lease prevents.
+- **Give up after 7 days, back off up to 5 minutes.** Seven days covers a
+  long weekend plus a slow fix and is still short enough that a truly stuck
+  event shows up as dead. The attempt limit is gone entirely: with a capped
+  backoff, age is the only limit that means the same thing at any failure
+  rate.
+- **An auth failure (401/403) is retried by age too.** It is the owner's
+  token that needs fixing, and the events should go out once it is.
+- **No jitter on the backoff.** Jitter spreads many clients that fail
+  together; here there is one exporter per machine.
+- **Retention: exported 7 days, dead 90 days.** Exported rows are only kept
+  for diagnosis. Dead rows are undelivered data, so they get a long time and
+  their removal is logged and counted (`expired`). `0` keeps a kind forever.
+- **Purging needed one more thing the task did not name.** The backfill
+  decides "already exported" by looking for the request id in the outbox. A
+  live event and its backfilled twin have different event ids, so purging
+  exported rows would have let a later backfill double count. The request
+  ids of purged rows are therefore kept in a small table
+  (`exported_requests`). That table still grows, at a few dozen bytes per
+  request instead of a full payload.
+- **`exported` in the status is now a running total**, purged rows
+  included, so the number does not drop every hour.
+- **Redrive revives all dead rows**, poison included. A poison event is
+  rejected again and dies again at the cost of one request; selecting by
+  error would be a second feature. The dry run shows the counts per error
+  first.
+- **The lease is 2 minutes.** A flush that takes longer can be sent twice
+  (harmless, see above). A crashed process delays its claimed rows by at
+  most that long.
+
 ## Waiting for the owner
 
 - **Live check of Gemini tool calls (Task 98).** One Claude Code or Codex
@@ -403,6 +443,12 @@ Ground rules kept overnight:
   `content-type: application/json` gets 415 (Task 93).
 
 ## Open concerns
+
+- **Two Tokemetry config keys do nothing** (found in Task 103, not changed):
+  `integrations.tokemetry.batchMaxBytes` and `queueMaxBytes` are in the
+  schema and the docs, and no code reads them. With retention in place the
+  queue is bounded by time, not bytes. Tracked as Task 127: implement or
+  remove; removing a documented key is the owner's call.
 
 - **Found during Task 97, not fixed there.** (1) Fixed in Task 99: history
   blocks chat cannot carry are now declared as `<type>(dropped)`. (2) Fixed in Task 101: on `/v1/responses`, a `function_call_output` whose

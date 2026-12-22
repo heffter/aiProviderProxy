@@ -2,8 +2,12 @@
  * Tokemetry exporter batcher (epic AIPP-5, subtask 5.3; FR-TOK, NFR-REL).
  *
  * Drains the durable outbox in batches and POSTs them to the ingest API with:
- * - exponential backoff on retryable failures (429/5xx/timeout/connection),
- * - dead-lettering after maxAttempts,
+ * - exponential backoff with a cap on retryable failures
+ *   (429/5xx/timeout/connection),
+ * - dead-lettering by age, not by attempt count (Task 103): an event is
+ *   given up only after it has failed for `maxAgeMs`. Before, five attempts
+ *   from a one-second backoff dead-lettered everything after about half a
+ *   minute of outage,
  * - poison splitting: when the server rejects a whole batch as a validation
  *   error (all-or-nothing), the batch is split so the offending event is
  *   isolated to the DLQ and the healthy events still export.
@@ -12,22 +16,31 @@
  * server with no real network.
  */
 
-import {
-  classifyGenericError,
-  RETRYABLE_CATEGORIES,
-} from '../../providers/errors.js';
+import { classifyGenericError } from '../../providers/errors.js';
 import type { Transport } from '../../providers/types.js';
 import { mapToIngest, type MapperConfig } from './mapper.js';
-import type { OutboxRecord, TokemetryOutbox } from './outbox.js';
+import {
+  DEFAULT_CLAIM_LEASE_MS,
+  type OutboxRecord,
+  type TokemetryOutbox,
+} from './outbox.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
 
 export interface BatcherConfig {
   endpoint: string;
   token: string;
   batchSize?: number;
-  maxAttempts?: number;
+  /**
+   * How long an event is retried before it is dead-lettered, counted from
+   * when it was queued (or last redriven).
+   */
+  maxAgeMs?: number;
+  /** Delay before the first retry; doubles per attempt up to the cap. */
   baseBackoffMs?: number;
+  /** The longest delay between two attempts. */
   maxBackoffMs?: number;
+  /** How long claimed rows are leased to this process. */
+  claimLeaseMs?: number;
   mapperConfig?: MapperConfig;
 }
 
@@ -45,12 +58,15 @@ export interface FlushResult {
   dead: number;
 }
 
-const DEFAULTS = {
+/** Defaults; the config schema (integrations.tokemetry) carries the same. */
+export const BATCHER_DEFAULTS = {
   batchSize: 100,
-  maxAttempts: 5,
+  maxAgeMs: 7 * 24 * 60 * 60 * 1000,
   baseBackoffMs: 1000,
   maxBackoffMs: 5 * 60 * 1000,
-};
+  claimLeaseMs: DEFAULT_CLAIM_LEASE_MS,
+} as const;
+const DEFAULTS = BATCHER_DEFAULTS;
 
 export class TokemetryBatcher {
   private readonly outbox: TokemetryOutbox;
@@ -68,7 +84,8 @@ export class TokemetryBatcher {
       endpoint: config.endpoint,
       token: config.token,
       batchSize: config.batchSize ?? DEFAULTS.batchSize,
-      maxAttempts: config.maxAttempts ?? DEFAULTS.maxAttempts,
+      maxAgeMs: config.maxAgeMs ?? DEFAULTS.maxAgeMs,
+      claimLeaseMs: config.claimLeaseMs ?? DEFAULTS.claimLeaseMs,
       baseBackoffMs: config.baseBackoffMs ?? DEFAULTS.baseBackoffMs,
       maxBackoffMs: config.maxBackoffMs ?? DEFAULTS.maxBackoffMs,
       mapperConfig: config.mapperConfig,
@@ -85,7 +102,11 @@ export class TokemetryBatcher {
   /** Drain one batch from the outbox. */
   async flushOnce(): Promise<FlushResult> {
     const now = this.now();
-    const records = this.outbox.claimBatch(this.cfg.batchSize, now);
+    const records = this.outbox.claimBatch(
+      this.cfg.batchSize,
+      now,
+      this.cfg.claimLeaseMs,
+    );
     const result: FlushResult = {
       claimed: records.length,
       exported: 0,
@@ -125,16 +146,20 @@ export class TokemetryBatcher {
     }
   }
 
-  private retireByAttempts(
+  /**
+   * A failed attempt: retry later, or give the event up once it has been
+   * failing for longer than `maxAgeMs`.
+   */
+  private retryOrExpire(
     records: OutboxRecord[],
     now: number,
     error: string,
     result: FlushResult,
   ): void {
-    const toRetry: number[] = [];
     const toDead: number[] = [];
     for (const record of records) {
-      if (record.attempts + 1 >= this.cfg.maxAttempts) {
+      const since = record.retry_from ?? record.created_at;
+      if (now - since >= this.cfg.maxAgeMs) {
         toDead.push(record.id);
       } else {
         this.outbox.markFailed(
@@ -142,13 +167,17 @@ export class TokemetryBatcher {
           now + this.backoffMs(record.attempts),
           error,
         );
-        toRetry.push(record.id);
+        result.retried += 1;
       }
     }
     if (toDead.length > 0) {
-      this.outbox.markDead(toDead, `max attempts exceeded: ${error}`);
+      const days = (this.cfg.maxAgeMs / (24 * 60 * 60 * 1000)).toFixed(1);
+      this.outbox.markDead(
+        toDead,
+        `retry age exceeded (${days} d): ${error}`,
+        now,
+      );
     }
-    result.retried += toRetry.length;
     result.dead += toDead.length;
   }
 
@@ -160,7 +189,10 @@ export class TokemetryBatcher {
     const { status, cause } = await this.post(records);
 
     if (status >= 200 && status < 300) {
-      this.outbox.markExported(records.map((r) => r.id));
+      this.outbox.markExported(
+        records.map((r) => r.id),
+        now,
+      );
       result.exported += records.length;
       return;
     }
@@ -174,7 +206,7 @@ export class TokemetryBatcher {
     if (category === 'provider_validation_error') {
       // Poison: the whole batch was rejected. Isolate the offender.
       if (records.length === 1) {
-        this.outbox.markDead([records[0].id], `poison: ${error}`);
+        this.outbox.markDead([records[0].id], `poison: ${error}`, now);
         result.dead += 1;
         return;
       }
@@ -184,15 +216,9 @@ export class TokemetryBatcher {
       return;
     }
 
-    if (
-      RETRYABLE_CATEGORIES.has(category) ||
-      category === 'provider_auth_error'
-    ) {
-      this.retireByAttempts(records, now, error, result);
-      return;
-    }
-
-    // Unknown/internal: treat as retryable-with-attempts.
-    this.retireByAttempts(records, now, error, result);
+    // Everything else is retried until the event is too old: an outage, a
+    // rate limit, an expired token (fixed by the owner), or an error this
+    // code does not know.
+    this.retryOrExpire(records, now, error, result);
   }
 }

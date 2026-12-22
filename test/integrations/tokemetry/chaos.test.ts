@@ -51,14 +51,14 @@ function makeBatcher(
   outbox: TokemetryOutbox,
   transport: Transport,
   now: () => number,
-  maxAttempts = 10,
+  outboxOptions: { claimLeaseMs?: number } = {},
 ) {
   return new TokemetryBatcher(
     {
       endpoint: `http://mock${INGEST_ENDPOINT_PATH}`,
       token: TOKEN,
-      maxAttempts,
       baseBackoffMs: 1000,
+      ...outboxOptions,
       mapperConfig: { project: { mode: 'omit' } },
     },
     { outbox, transport, now },
@@ -167,5 +167,129 @@ describe('privacy: exported payloads are content-free', () => {
     expect(sent).not.toContain('MARKER_MESSAGE_secret');
     expect(sent).not.toMatch(/promptText|"messages"/);
     outbox.close();
+  });
+});
+
+describe('an ingest outage of several minutes (Task 103)', () => {
+  it('delivers every event exactly once after the ingest is back', async () => {
+    const outbox = new TokemetryOutbox({ database: new Database(':memory:') });
+    const server = new MockIngestServer({ token: TOKEN });
+    const posted = new Map<string, number>();
+    let down = true;
+    let accepted = 0;
+    const transport: Transport = async (request: TransportRequest) => {
+      if (down) {
+        // Alternate the two ways an outage looks: refused, and a 503.
+        if (accepted++ % 2 === 0) {
+          throw new Error('connect ECONNREFUSED');
+        }
+        return { status: 503, headers: {}, body: '' };
+      }
+      const body = JSON.parse(request.body ?? '{}') as {
+        events: Array<{ event_id: string }>;
+      };
+      for (const e of body.events) {
+        posted.set(e.event_id, (posted.get(e.event_id) ?? 0) + 1);
+      }
+      return server.handle(request);
+    };
+    let time = 0;
+    const batcher = makeBatcher(outbox, transport, () => time);
+    const SECOND = 1000;
+    let queued = 0;
+    const tick = async (): Promise<void> => {
+      // Traffic continues during the outage: one event per pump tick.
+      outbox.enqueue(canonical(`e${queued}`), time);
+      queued += 1;
+      await batcher.flushOnce();
+      time += 5 * SECOND;
+    };
+    // Ten minutes down. Before Task 103 everything queued in the first
+    // minute was dead-lettered here.
+    while (time < 10 * 60 * SECOND) {
+      await tick();
+    }
+    expect(outbox.counts()).toMatchObject({
+      pending: queued,
+      dead: 0,
+      exported: 0,
+    });
+    down = false;
+    // Back up: the backlog drains within the backoff cap (5 minutes).
+    const stopQueueing = queued;
+    while (outbox.counts().pending > 0 && time < 30 * 60 * SECOND) {
+      await batcher.flushOnce();
+      time += 5 * SECOND;
+    }
+    expect(outbox.counts()).toMatchObject({
+      pending: 0,
+      dead: 0,
+      exported: stopQueueing,
+    });
+    expect(server.events()).toHaveLength(stopQueueing);
+    expect([...posted.values()].every((n) => n === 1)).toBe(true);
+    expect(posted.size).toBe(stopQueueing);
+    outbox.close();
+  });
+});
+
+describe('two gateway processes on one outbox (Task 103)', () => {
+  /** A transport that counts what was posted and yields before answering. */
+  function countingTransport(server: MockIngestServer) {
+    const posted = new Map<string, number>();
+    const transport: Transport = async (request: TransportRequest) => {
+      const body = JSON.parse(request.body ?? '{}') as {
+        events: Array<{ event_id: string }>;
+      };
+      for (const e of body.events) {
+        posted.set(e.event_id, (posted.get(e.event_id) ?? 0) + 1);
+      }
+      // Let the other process run while this request is in flight.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return server.handle(request);
+    };
+    return { posted, transport };
+  }
+
+  it('sends each event once when both flush at the same time', async () => {
+    const path = join(dir, 'shared.db');
+    const a = new TokemetryOutbox({ path, owner: 'a' });
+    const b = new TokemetryOutbox({ path, owner: 'b' });
+    for (let i = 0; i < 40; i += 1) {
+      a.enqueue(canonical(`e${i}`), 0);
+    }
+    const server = new MockIngestServer({ token: TOKEN });
+    const { posted, transport } = countingTransport(server);
+    const first = makeBatcher(a, transport, () => 0);
+    const second = makeBatcher(b, transport, () => 0);
+    // Before Task 103 both claimed the same 40 rows and both sent them.
+    const [ra, rb] = await Promise.all([first.flushOnce(), second.flushOnce()]);
+    expect(ra.claimed + rb.claimed).toBe(40);
+    expect(posted.size).toBe(40);
+    expect([...posted.values()].every((n) => n === 1)).toBe(true);
+    expect(a.counts()).toMatchObject({ pending: 0, exported: 40, dead: 0 });
+    a.close();
+    b.close();
+  });
+
+  it('takes over the rows of a process that died mid-flush once its lease ends', async () => {
+    const path = join(dir, 'shared.db');
+    const a = new TokemetryOutbox({ path, owner: 'a' });
+    const b = new TokemetryOutbox({ path, owner: 'b' });
+    a.enqueue(canonical('e0'), 0);
+    // Process a claims and then dies: it never marks the row.
+    expect(a.claimBatch(10, 0, 60_000)).toHaveLength(1);
+    a.close();
+    const server = new MockIngestServer({ token: TOKEN });
+    let time = 59_999;
+    const survivor = makeBatcher(b, server.transport(), () => time);
+    expect((await survivor.flushOnce()).claimed).toBe(0);
+    time = 60_000;
+    expect(await survivor.flushOnce()).toMatchObject({
+      claimed: 1,
+      exported: 1,
+    });
+    expect(server.events()).toHaveLength(1);
+    b.close();
   });
 });

@@ -299,6 +299,17 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Tokemetry export survives an outage (Task 103). An event was
+  dead-lettered after five attempts, about half a minute; it is now retried
+  with a capped backoff until it has failed for
+  `integrations.tokemetry.retry.maxAgeDays` (7 days). `aipp tokemetry
+redrive` puts dead events back in the queue. The outbox no longer only
+  grows: exported rows are removed after `retention.exportedDays` (7) and
+  dead rows after `retention.deadDays` (90), never a pending one, and the
+  request ids of removed rows are kept for the backfill. Rows claimed for an
+  export are leased, so two gateways on one outbox do not both send them.
+  `aipp tokemetry status` shows the age of the oldest pending event and the
+  expired count. An existing outbox file is migrated in place when opened.
 - Budget correctness (Task 102).
   - A model without a price reserved $0 and booked nothing, so its traffic
     passed every ceiling. It is now reserved and booked at a fallback price:

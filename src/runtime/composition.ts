@@ -105,6 +105,11 @@ export { resolveCredential };
 /** Default cadence of the Tokemetry export pump. */
 const DEFAULT_FLUSH_INTERVAL_MS = 5_000;
 
+/** How often the export pump applies the outbox retention (Task 103). */
+const OUTBOX_RETENTION_INTERVAL_MS = 60 * 60 * 1000;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /** Path (under the base URL) of the Tokemetry v2 ingest endpoint. */
 const INGEST_PATH = '/api/v2/ingest/events';
 
@@ -543,6 +548,10 @@ export function createGatewayRuntime(
           endpoint: joinUrl(tk.baseUrl, INGEST_PATH),
           token,
           batchSize: tk.batchMaxEvents,
+          maxAgeMs: tk.retry.maxAgeDays * DAY_MS,
+          baseBackoffMs: tk.retry.baseBackoffMs,
+          maxBackoffMs: tk.retry.maxBackoffMs,
+          claimLeaseMs: tk.claimLeaseSeconds * 1000,
           mapperConfig: {
             machine: tk.machine,
             project: { mode: tk.project.mode, value: tk.project.value },
@@ -554,11 +563,43 @@ export function createGatewayRuntime(
       );
       const intervalMs = options.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS;
       let flushing = false;
+      // Retention (Task 103): at start and then hourly, from the pump. Only
+      // rows that are finished are removed; a failure here never stops the
+      // export.
+      const retentionOutbox = outbox;
+      let retentionDueAt = 0;
+      const applyRetention = (): void => {
+        const at = now();
+        if (at < retentionDueAt) {
+          return;
+        }
+        retentionDueAt = at + OUTBOX_RETENTION_INTERVAL_MS;
+        try {
+          const { expired } = retentionOutbox.applyRetention(
+            {
+              exportedMs: tk.retention.exportedDays * DAY_MS,
+              deadMs: tk.retention.deadDays * DAY_MS,
+            },
+            at,
+          );
+          if (expired > 0) {
+            warn(
+              `tokemetry: ${expired} dead-lettered event(s) older than ` +
+                `${tk.retention.deadDays} days were removed without ` +
+                'being delivered (integrations.tokemetry.retention.deadDays)',
+            );
+          }
+        } catch (err) {
+          warn(`tokemetry: outbox retention failed: ${String(err)}`);
+        }
+      };
+      applyRetention();
       pump = setInterval(() => {
         // Guard against overlapping flushes if one exceeds the interval.
         if (flushing) {
           return;
         }
+        applyRetention();
         flushing = true;
         void Promise.resolve(batcher!.flushOnce())
           .catch((err: unknown) => {

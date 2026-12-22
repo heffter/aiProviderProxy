@@ -54,6 +54,61 @@ describe('aipp tokemetry', () => {
     expect(out.join('\n')).toContain('poison-1');
   });
 
+  describe('redrive (Task 103)', () => {
+    const withDead = () => {
+      const outbox = new TokemetryOutbox({
+        database: new Database(':memory:'),
+      });
+      outbox.markDead(
+        [outbox.enqueue(event('d1'), 0), outbox.enqueue(event('d2'), 0)],
+        'retry age exceeded (7.0 d): ingest 503',
+      );
+      outbox.markDead([outbox.enqueue(event('d3'), 0)], 'poison: ingest 400');
+      return outbox;
+    };
+
+    it('only reports without --apply', async () => {
+      const outbox = withDead();
+      const { io, out } = collector();
+      const code = await runCli(['tokemetry', 'redrive'], {
+        io,
+        openTokemetryOutbox: () => outbox,
+      });
+      expect(code).toBe(0);
+      const text = out.join('\n');
+      expect(text).toContain('3 dead-lettered event(s)');
+      expect(text).toMatch(/2 {2}retry age exceeded/);
+      expect(text).toMatch(/1 {2}poison: ingest 400/);
+      expect(text).toContain('dry run');
+      expect(outbox.counts()).toMatchObject({ pending: 0, dead: 3 });
+    });
+
+    it('queues the dead events again with --apply', async () => {
+      const outbox = withDead();
+      const { io, out } = collector();
+      const code = await runCli(['tokemetry', 'redrive', '--apply'], {
+        io,
+        openTokemetryOutbox: () => outbox,
+      });
+      expect(code).toBe(0);
+      expect(out.join('\n')).toContain('queued 3 event(s) again');
+      expect(outbox.counts()).toMatchObject({ pending: 3, dead: 0 });
+    });
+
+    it('says so when there is nothing to redrive', async () => {
+      const outbox = new TokemetryOutbox({
+        database: new Database(':memory:'),
+      });
+      const { io, out } = collector();
+      const code = await runCli(['tokemetry', 'redrive', '--apply'], {
+        io,
+        openTokemetryOutbox: () => outbox,
+      });
+      expect(code).toBe(0);
+      expect(out).toEqual(['0 dead-lettered event(s)']);
+    });
+  });
+
   it('rejects an invalid subcommand', async () => {
     const { io } = collector();
     expect(

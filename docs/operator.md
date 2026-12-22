@@ -124,12 +124,19 @@ install for you; see [connect.md](connect.md).
 ```bash
 aipp tokemetry status
 aipp tokemetry dlq
+aipp tokemetry redrive [--apply]
 aipp tokemetry backfill [--since ISO] [--until ISO] [--history PATH] [--apply]
 ```
 
 `status` prints the Tokemetry exporter's health. `dlq` prints the number of
 dead-lettered events and, for the first 50, each event id and its last error.
 Both read the local outbox (`<home>/tokemetry-outbox.db`) and send nothing.
+
+`redrive` (Task 103) prints the dead-lettered events per error. With
+`--apply` it puts all of them back in the queue, with a fresh retry age, and
+the running gateway's exporter sends them. Use it after an outage longer
+than `integrations.tokemetry.retry.maxAgeDays`, or after fixing whatever the
+server rejected. An event the server still rejects is dead-lettered again.
 
 `backfill` (Task 91) finds requests in `history.jsonl` that Tokemetry never
 received, for example ones made while export was off, and prints them per
@@ -172,7 +179,7 @@ How an unauthorized request is refused differs by route:
 | GET    | `/api/summary`              | Summary of every entry in the history log. The first request after startup scans the log once; later requests read only what was appended.                                                                                                                                                                    | Token (403)       |
 | GET    | `/api/runs`                 | List of recorded runs. Request and response content is included only when `contentLog.enabled` is true.                                                                                                                                                                                                       | Token (403)       |
 | GET    | `/api/runs/:id`             | One run by id, or 404 `run not found`. Content is included only when `contentLog.enabled` is true.                                                                                                                                                                                                            | Token (403)       |
-| GET    | `/api/exporter`             | Tokemetry exporter health: `pending`, `exported`, `dead`, `healthy`. Without an outbox: zeros and `healthy: true`.                                                                                                                                                                                            | Token (403)       |
+| GET    | `/api/exporter`             | Tokemetry exporter health: `pending`, `oldestPendingAgeMs` (when anything is pending), `exported`, `dead`, `expired`, `healthy`. Without an outbox: zeros and `healthy: true`.                                                                                                                                | Token (403)       |
 | GET    | `/api/subscription-windows` | `enabled`, `thresholds` and the latest window snapshots. See [subscription-windows.md](subscription-windows.md).                                                                                                                                                                                              | Token (403)       |
 | GET    | `/api/budget`               | Budget status, or `{"enabled":false}` when budgets are not wired. See [budget.md](budget.md).                                                                                                                                                                                                                 | Token (403)       |
 | GET    | `/v1/mesh/stats`            | Mesh store statistics. 404 `mesh is disabled` unless `mesh.enabled` is true.                                                                                                                                                                                                                                  | Token (403)       |

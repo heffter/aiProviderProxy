@@ -710,6 +710,38 @@ export const tokemetrySchema = z
     batchMaxBytes: z.number().int().positive().default(1_000_000),
     queueMaxBytes: z.number().int().positive().default(50_000_000),
     /**
+     * How a failed export is retried (Task 103). An event is retried with
+     * a delay that doubles from `baseBackoffMs` up to `maxBackoffMs`, and
+     * is dead-lettered only after it has failed for `maxAgeDays`. Dead
+     * events stay in the outbox; `aipp tokemetry redrive` queues them again.
+     */
+    retry: z
+      .object({
+        maxAgeDays: z.number().positive().default(7),
+        baseBackoffMs: z.number().int().positive().default(1000),
+        maxBackoffMs: z.number().int().positive().default(300_000),
+      })
+      .strict()
+      .prefault({}),
+    /**
+     * How long finished rows stay in the outbox (Task 103): exported rows
+     * for `exportedDays`, dead rows for `deadDays`. Pending rows are never
+     * deleted. `0` keeps the rows of that kind forever.
+     */
+    retention: z
+      .object({
+        exportedDays: z.number().nonnegative().default(7),
+        deadDays: z.number().nonnegative().default(90),
+      })
+      .strict()
+      .prefault({}),
+    /**
+     * How long rows claimed for one export are reserved for the claiming
+     * process, so a second gateway on the same outbox does not send them
+     * too (Task 103). Longer than an export request can take.
+     */
+    claimLeaseSeconds: z.number().int().positive().default(120),
+    /**
      * Push subscription-window readings as limit snapshots (Task 67.3). Uses
      * `baseUrl`; `credential` should be a token with only the `ingest:limits`
      * scope, and falls back to the integration's credential when unset.

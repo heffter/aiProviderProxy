@@ -2580,6 +2580,53 @@
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
+            "retry": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "maxAgeDays": {
+                  "default": 7,
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "baseBackoffMs": {
+                  "default": 1000,
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "maxBackoffMs": {
+                  "default": 300000,
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "additionalProperties": false
+            },
+            "retention": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "exportedDays": {
+                  "default": 7,
+                  "type": "number",
+                  "minimum": 0
+                },
+                "deadDays": {
+                  "default": 90,
+                  "type": "number",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false
+            },
+            "claimLeaseSeconds": {
+              "default": 120,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
             "limits": {
               "default": {},
               "type": "object",

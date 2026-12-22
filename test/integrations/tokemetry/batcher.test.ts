@@ -38,16 +38,26 @@ function canonical(
   } as CanonicalUsageEvent;
 }
 
+const HOUR = 60 * 60 * 1000;
+
 function harness() {
-  const outbox = new TokemetryOutbox({ database: new Database(':memory:') });
+  const db = new Database(':memory:');
+  const outbox = new TokemetryOutbox({ database: db });
+  /** The first row as stored, for what the outbox API does not expose. */
+  const row = () =>
+    db.prepare('SELECT * FROM outbox_events ORDER BY id LIMIT 1').get() as {
+      attempts: number;
+      next_attempt_at: number;
+    };
   const server = new MockIngestServer({ token: TOKEN });
   let time = 0;
   const batcher = new TokemetryBatcher(
     {
       endpoint: `http://mock${INGEST_ENDPOINT_PATH}`,
       token: TOKEN,
-      maxAttempts: 3,
+      maxAgeMs: HOUR,
       baseBackoffMs: 1000,
+      maxBackoffMs: 60_000,
       mapperConfig: { project: { mode: 'omit' } },
     },
     { outbox, transport: server.transport(), now: () => time },
@@ -56,6 +66,7 @@ function harness() {
     outbox,
     server,
     batcher,
+    row,
     setTime: (t: number) => {
       time = t;
     },
@@ -120,19 +131,79 @@ describe('poison splitting', () => {
   });
 });
 
-describe('dead-lettering after max attempts', () => {
-  it('moves an event to the DLQ once retries are exhausted', async () => {
-    const { outbox, server, batcher, setTime } = harness();
+describe('dead-lettering by age (Task 103)', () => {
+  it('keeps retrying, however many attempts, while the event is young', async () => {
+    // Before Task 103 the fifth failure dead-lettered the event: about half
+    // a minute of outage.
+    const { outbox, server, batcher, setTime, row } = harness();
     outbox.enqueue(canonical('e1'), 0);
-    server.injectFailures(100, 500); // always fails
-
-    let t = 0;
-    for (let i = 0; i < 3; i += 1) {
+    server.injectFailures(1000, 500);
+    for (let t = 0; t < HOUR; t += 61_000) {
       setTime(t);
       await batcher.flushOnce();
-      t += 10 * 60 * 1000; // jump past any backoff
     }
+    expect(outbox.counts()).toMatchObject({ pending: 1, dead: 0 });
+    expect(row().attempts).toBeGreaterThan(40);
+  });
+
+  it('gives the event up once it has failed for the whole retry age', async () => {
+    const { outbox, server, batcher, setTime } = harness();
+    outbox.enqueue(canonical('e1'), 0);
+    server.injectFailures(1000, 500);
+    setTime(HOUR - 1);
+    expect(await batcher.flushOnce()).toMatchObject({ retried: 1, dead: 0 });
+    setTime(HOUR + 60_000);
+    expect(await batcher.flushOnce()).toMatchObject({ retried: 0, dead: 1 });
+    const dead = outbox.deadLetters();
+    expect(dead.map((r) => r.event_id)).toEqual(['e1']);
+    expect(dead[0].last_error).toContain('retry age exceeded');
+    expect(dead[0].dead_at).toBe(HOUR + 60_000);
+  });
+
+  it('delivers an old event that succeeds: age alone kills nothing', async () => {
+    const { outbox, server, batcher, setTime } = harness();
+    outbox.enqueue(canonical('e1'), 0);
+    setTime(100 * HOUR);
+    expect(await batcher.flushOnce()).toMatchObject({ exported: 1, dead: 0 });
+    expect(server.events()).toHaveLength(1);
+  });
+
+  it('retries an auth failure like an outage', async () => {
+    const { outbox, server, batcher } = harness();
+    outbox.enqueue(canonical('e1'), 0);
+    server.injectFailures(1, 401);
+    expect(await batcher.flushOnce()).toMatchObject({ retried: 1, dead: 0 });
+  });
+
+  it('gives a redriven event the full retry age again', async () => {
+    const { outbox, server, batcher, setTime } = harness();
+    outbox.enqueue(canonical('e1'), 0);
+    server.injectFailures(1000, 500);
+    setTime(2 * HOUR);
+    await batcher.flushOnce();
     expect(outbox.counts().dead).toBe(1);
-    expect(outbox.deadLetters()[0].event_id).toBe('e1');
+    expect(outbox.redrive(2 * HOUR)).toBe(1);
+    setTime(2 * HOUR + 1000);
+    // Still failing, but young again: retried, not killed at once.
+    expect(await batcher.flushOnce()).toMatchObject({ retried: 1, dead: 0 });
+  });
+});
+
+describe('backoff (Task 103)', () => {
+  it('doubles from the base and stops at the cap', async () => {
+    const { outbox, server, batcher, setTime, row } = harness();
+    outbox.enqueue(canonical('e1'), 0);
+    server.injectFailures(1000, 500);
+    const delays: number[] = [];
+    let t = 0;
+    for (let i = 0; i < 9; i += 1) {
+      setTime(t);
+      await batcher.flushOnce();
+      delays.push(row().next_attempt_at - t);
+      t = row().next_attempt_at;
+    }
+    expect(delays).toEqual([
+      1000, 2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000, 60_000,
+    ]);
   });
 });

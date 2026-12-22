@@ -35,8 +35,35 @@ Prompts and responses are never included. Export is **off by default**.
   (`{ "schema_version": 2, "events": [...] }`) to `POST <baseUrl>/api/v2/ingest/events`
   with a `Bearer` token. Each event is a `UsageEventV2` row (event kind, finality,
   sequence, provider request/response ids, routing, token counts); gateway-specific
-  detail lives under the allowed `extra.gateway` namespace. It retries with
-  backoff and dead-letters poison events. The request path never blocks on export.
+  detail lives under the allowed `extra.gateway` namespace. The request path
+  never blocks on export.
+- **Retries (Task 103).** A failed export is retried with a delay that
+  doubles from `retry.baseBackoffMs` (1 s) up to `retry.maxBackoffMs`
+  (5 min). An event is given up, and moved to the dead-letter state, only
+  after it has failed for `retry.maxAgeDays` (7 days): a Tokemetry outage of
+  hours or days loses nothing, and the backlog is sent when the ingest is
+  back. An outage, a rate limit, an expired token and an unknown error are
+  all retried this way. Only an event the server rejects as invalid on its
+  own (poison) is dead-lettered at once; a rejected batch is split so that
+  the valid events still go out. Before Task 103 an event was dead-lettered
+  after five attempts, about half a minute of outage.
+- **Dead events are kept, and can be sent again.** `aipp tokemetry redrive`
+  lists the dead events per error; with `--apply` it puts them back in the
+  queue with a fresh retry age.
+- **Retention (Task 103).** Once an hour the exporter removes exported rows
+  older than `retention.exportedDays` (7) and dead rows older than
+  `retention.deadDays` (90) from the outbox; `0` keeps that kind forever.
+  Pending rows are never removed. The request ids of removed exported rows
+  are kept, so a later backfill still knows they were delivered. Removing a
+  dead row gives up an event that was never delivered: the gateway logs how
+  many, and `aipp tokemetry status` reports them as `expired`. Before, the
+  outbox only grew.
+- **Two gateways on one outbox (Task 103).** Rows claimed for an export are
+  leased to the claiming process for `claimLeaseSeconds` (120), so a second
+  process does not send them too. If a process dies mid-export, its rows are
+  sent by another once the lease ends. An export that takes longer than the
+  lease can be sent twice; Tokemetry upserts by event id, so that is a
+  redundant request, not a double count.
 - **Unknown usage (Task 32).** When a provider reports no usage, aipp records
   the attempt with null token counts and provenance `uncertain`, and prices it
   nowhere. Tokemetry's v2 counters cannot be null, so the wire still carries 0
@@ -65,9 +92,11 @@ Prompts and responses are never included. Export is **off by default**.
   Tokemetry's current rate cards from `GET /api/v2/pricing` (scope
   `pricing:read` or `query:read`) into a local, expiring snapshot used only for those estimates.
   Tokemetry stays the pricing authority. See [docs/budget.md](../budget.md).
-- `aipp tokemetry status` shows exporter health (queue depth, exported count,
-  dead-lettered count). `aipp tokemetry dlq` lists dead-lettered events; their
-  stored error records are redacted.
+- `aipp tokemetry status` shows exporter health: queue depth and the age of
+  the oldest pending event, the exported total (rows removed by retention
+  included), the dead-lettered count, and the expired count when it is not
+  zero. `aipp tokemetry dlq` lists dead-lettered events; their stored error
+  records are redacted.
 - `aipp tokemetry backfill` (Task 91) rebuilds requests Tokemetry never
   received from `history.jsonl`: one final `attempt` event per request, with
   an event id derived from the history entry, queued in the outbox. It skips

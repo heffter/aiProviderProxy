@@ -459,21 +459,27 @@ transforms the gateway declares in `x-aipp-transform`.
 
 Export of usage events to Tokemetry, and the pricing source for budgets.
 
-| Field                                        | Default    | Meaning                                                                                                                       |
-| -------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `integrations.tokemetry.enabled`             | `false`    | Export usage events.                                                                                                          |
-| `integrations.tokemetry.baseUrl`             | unset      | The Tokemetry endpoint: the ingest destination, and the pricing source when budgets use it.                                   |
-| `integrations.tokemetry.allowPrivateNetwork` | `false`    | Opt in to an endpoint on a private or loopback host.                                                                          |
-| `integrations.tokemetry.credential`          | unset      | Credential reference for the token.                                                                                           |
-| `integrations.tokemetry.machine`             | unset      | The machine identity reported with each event.                                                                                |
-| `integrations.tokemetry.project.mode`        | `"hash"`   | How the project dimension is reported: `raw`, `alias`, `hash` or `omit`.                                                      |
-| `integrations.tokemetry.project.value`       | unset      | A fixed project value used in place of the event's project.                                                                   |
-| `integrations.tokemetry.queuePath`           | unset      | Path of the export outbox database; when unset, `<home>/tokemetry-outbox.db`.                                                 |
-| `integrations.tokemetry.batchMaxEvents`      | `100`      | Maximum events per batch.                                                                                                     |
-| `integrations.tokemetry.batchMaxBytes`       | `1000000`  | Maximum bytes per batch.                                                                                                      |
-| `integrations.tokemetry.queueMaxBytes`       | `50000000` | Maximum outbox size, in bytes.                                                                                                |
-| `integrations.tokemetry.limits.enabled`      | `false`    | Push subscription-window readings as limit snapshots. Uses `baseUrl`. Independent of `enabled`, which exports usage events.   |
-| `integrations.tokemetry.limits.credential`   | unset      | Token for limit snapshots; should have only the `ingest:limits` scope. Falls back to the integration's credential when unset. |
+| Field                                           | Default    | Meaning                                                                                                                       |
+| ----------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `integrations.tokemetry.enabled`                | `false`    | Export usage events.                                                                                                          |
+| `integrations.tokemetry.baseUrl`                | unset      | The Tokemetry endpoint: the ingest destination, and the pricing source when budgets use it.                                   |
+| `integrations.tokemetry.allowPrivateNetwork`    | `false`    | Opt in to an endpoint on a private or loopback host.                                                                          |
+| `integrations.tokemetry.credential`             | unset      | Credential reference for the token.                                                                                           |
+| `integrations.tokemetry.machine`                | unset      | The machine identity reported with each event.                                                                                |
+| `integrations.tokemetry.project.mode`           | `"hash"`   | How the project dimension is reported: `raw`, `alias`, `hash` or `omit`.                                                      |
+| `integrations.tokemetry.project.value`          | unset      | A fixed project value used in place of the event's project.                                                                   |
+| `integrations.tokemetry.queuePath`              | unset      | Path of the export outbox database; when unset, `<home>/tokemetry-outbox.db`.                                                 |
+| `integrations.tokemetry.batchMaxEvents`         | `100`      | Maximum events per batch.                                                                                                     |
+| `integrations.tokemetry.batchMaxBytes`          | `1000000`  | Maximum bytes per batch.                                                                                                      |
+| `integrations.tokemetry.queueMaxBytes`          | `50000000` | Maximum outbox size, in bytes.                                                                                                |
+| `integrations.tokemetry.retry.maxAgeDays`       | `7`        | How long a failing event is retried before it is dead-lettered.                                                               |
+| `integrations.tokemetry.retry.baseBackoffMs`    | `1000`     | Delay before the first retry; doubles with each attempt.                                                                      |
+| `integrations.tokemetry.retry.maxBackoffMs`     | `300000`   | The longest delay between two attempts.                                                                                       |
+| `integrations.tokemetry.retention.exportedDays` | `7`        | Exported rows older than this are removed from the outbox; `0` keeps them.                                                    |
+| `integrations.tokemetry.retention.deadDays`     | `90`       | Dead-lettered rows older than this are removed, undelivered; `0` keeps them.                                                  |
+| `integrations.tokemetry.claimLeaseSeconds`      | `120`      | How long rows claimed for one export are reserved for the claiming process.                                                   |
+| `integrations.tokemetry.limits.enabled`         | `false`    | Push subscription-window readings as limit snapshots. Uses `baseUrl`. Independent of `enabled`, which exports usage events.   |
+| `integrations.tokemetry.limits.credential`      | unset      | Token for limit snapshots; should have only the `ingest:limits` scope. Falls back to the integration's credential when unset. |
 
 See [integrations/tokemetry.md](integrations/tokemetry.md).
 

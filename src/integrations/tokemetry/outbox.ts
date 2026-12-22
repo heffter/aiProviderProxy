@@ -5,12 +5,28 @@
  * is durably committed here (synchronously) before any network export is
  * attempted, so a crash or forced kill after commit never loses an event -- on
  * restart, pending rows are simply re-claimed. Rows move pending -> exported on
- * a successful ingest, or pending -> dead (DLQ) when they exhaust retries.
+ * a successful ingest, or pending -> dead (DLQ) when they are poison or have
+ * failed for longer than the configured age.
+ *
+ * Task 103 added what a long-running outbox needs:
+ * - a claim lease, so two processes sharing the file do not send the same row;
+ * - `redrive`, which puts dead rows back in the queue;
+ * - retention: exported rows are purged after a while, dead rows after a
+ *   longer one. Nothing pending is ever deleted. The logical request ids of
+ *   purged exported rows are kept (`exported_requests`), because the backfill
+ *   relies on them to never send a request twice.
+ *
+ * There is deliberately no UNIQUE constraint on `event_id`: the attempt
+ * record and the request record of one call carry the same event id, and a
+ * snapshot and its final share it too. The server upserts by event id, so a
+ * duplicate row costs one redundant send, while a wrongly unique index would
+ * drop real events. `event_id` has a plain index for lookups.
  *
  * The store is content-free: it persists only the canonical event (which itself
  * carries no prompt/response content by construction, AIPP-3).
  */
 
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type Database from 'better-sqlite3';
@@ -33,19 +49,48 @@ export interface OutboxRecord {
   next_attempt_at: number;
   created_at: number;
   last_error: string | null;
+  /** Owner of the current claim, or null. */
+  claimed_by: string | null;
+  /** The claim holds until this time (epoch ms); 0 when unclaimed. */
+  claimed_until: number;
+  /**
+   * When the row's retry age started, if not at `created_at`: set by a
+   * redrive, so a revived row gets the full retry time again.
+   */
+  retry_from: number | null;
+  exported_at: number | null;
+  dead_at: number | null;
 }
 
 export interface OutboxCounts {
   pending: number;
+  /** Exported in total, including rows purged since. */
   exported: number;
   dead: number;
+  /** Dead rows deleted by retention: events that were never delivered. */
+  expired: number;
 }
+
+/** Dead rows grouped by their last error, for the redrive dry run. */
+export interface DeadSummary {
+  error: string;
+  count: number;
+}
+
+/**
+ * How long a claim holds by default: longer than one export request can
+ * take, short enough that the rows of a process that died mid-flush are
+ * retried soon.
+ */
+export const DEFAULT_CLAIM_LEASE_MS = 2 * 60 * 1000;
 
 export interface OutboxOptions {
   /** File path for the outbox DB (ignored when `database` is given). */
   path?: string;
   /** Inject an open database (e.g. `new Database(':memory:')`) for tests. */
   database?: Database.Database;
+  /** Name of this process in claims; random by default. */
+  owner?: string;
 }
 
 const SCHEMA = `
@@ -62,12 +107,36 @@ CREATE TABLE IF NOT EXISTS outbox_events (
   last_error TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_outbox_pending
-  ON outbox_events (state, next_attempt_at, id);`;
+  ON outbox_events (state, next_attempt_at, id);
+CREATE INDEX IF NOT EXISTS idx_outbox_event_id
+  ON outbox_events (event_id);
+CREATE TABLE IF NOT EXISTS exported_requests (
+  logical_request_id TEXT PRIMARY KEY,
+  exported_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS outbox_meta (
+  key TEXT PRIMARY KEY,
+  value INTEGER NOT NULL
+);`;
+
+/** Columns added after the first release, with their definitions. */
+const ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [
+  ['claimed_by', 'TEXT'],
+  ['claimed_until', 'INTEGER NOT NULL DEFAULT 0'],
+  ['retry_from', 'INTEGER'],
+  ['exported_at', 'INTEGER'],
+  ['dead_at', 'INTEGER'],
+];
+
+const META_EXPORTED_PURGED = 'exported_purged';
+const META_DEAD_EXPIRED = 'dead_expired';
 
 export class TokemetryOutbox {
   private readonly db: Database.Database;
+  private readonly owner: string;
 
   constructor(options: OutboxOptions = {}) {
+    this.owner = options.owner ?? randomUUID();
     if (options.database) {
       this.db = applySqlitePragmas(options.database);
     } else {
@@ -78,6 +147,41 @@ export class TokemetryOutbox {
       this.db = openDb(path);
     }
     this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /** Add the columns an outbox file from before Task 103 does not have. */
+  private migrate(): void {
+    const present = new Set(
+      (
+        this.db.prepare(`PRAGMA table_info(outbox_events)`).all() as Array<{
+          name: string;
+        }>
+      ).map((c) => c.name),
+    );
+    for (const [name, definition] of ADDED_COLUMNS) {
+      if (!present.has(name)) {
+        this.db.exec(
+          `ALTER TABLE outbox_events ADD COLUMN ${name} ${definition}`,
+        );
+      }
+    }
+  }
+
+  private meta(key: string): number {
+    const row = this.db
+      .prepare(`SELECT value FROM outbox_meta WHERE key = ?`)
+      .get(key) as { value: number } | undefined;
+    return row?.value ?? 0;
+  }
+
+  private addMeta(key: string, by: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO outbox_meta (key, value) VALUES (?, ?)
+         ON CONFLICT (key) DO UPDATE SET value = value + excluded.value`,
+      )
+      .run(key, by);
   }
 
   /**
@@ -103,28 +207,58 @@ export class TokemetryOutbox {
     return Number(info.lastInsertRowid);
   }
 
-  /** Claim up to `limit` pending rows whose backoff has elapsed (FIFO by id). */
-  claimBatch(limit: number, now: number = Date.now()): OutboxRecord[] {
+  /**
+   * Claim up to `limit` pending rows whose backoff has elapsed (FIFO by id).
+   *
+   * The rows are leased to this process for `leaseMs`: until the lease ends
+   * or the rows are marked, no other process sharing the file claims them.
+   * Selecting and leasing are one write transaction, so two processes can
+   * never claim the same row. A process that dies mid-flush simply lets its
+   * lease run out.
+   */
+  claimBatch(
+    limit: number,
+    now: number = Date.now(),
+    leaseMs: number = DEFAULT_CLAIM_LEASE_MS,
+  ): OutboxRecord[] {
+    const select = this.db.prepare(
+      `SELECT * FROM outbox_events
+       WHERE state = 'pending' AND next_attempt_at <= @now
+         AND claimed_until <= @now
+       ORDER BY id ASC LIMIT @limit`,
+    );
+    const lease = this.db.prepare(
+      `UPDATE outbox_events SET claimed_by = @owner, claimed_until = @until
+       WHERE id = @id`,
+    );
+    const until = now + leaseMs;
     return this.db
-      .prepare(
-        `SELECT * FROM outbox_events
-         WHERE state = 'pending' AND next_attempt_at <= @now
-         ORDER BY id ASC LIMIT @limit`,
-      )
-      .all({ now, limit }) as OutboxRecord[];
+      .transaction((): OutboxRecord[] => {
+        const rows = select.all({ now, limit }) as OutboxRecord[];
+        for (const row of rows) {
+          lease.run({ id: row.id, owner: this.owner, until });
+          row.claimed_by = this.owner;
+          row.claimed_until = until;
+        }
+        return rows;
+      })
+      .immediate();
   }
 
   /** Mark rows exported (successful ingest). */
-  markExported(ids: number[]): void {
+  markExported(ids: number[], now: number = Date.now()): void {
     if (ids.length === 0) {
       return;
     }
     const stmt = this.db.prepare(
-      `UPDATE outbox_events SET state = 'exported', last_error = NULL WHERE id = ?`,
+      `UPDATE outbox_events
+       SET state = 'exported', last_error = NULL, exported_at = @now,
+           claimed_by = NULL, claimed_until = 0
+       WHERE id = @id`,
     );
     const tx = this.db.transaction((rows: number[]) => {
       for (const id of rows) {
-        stmt.run(id);
+        stmt.run({ id, now });
       }
     });
     tx(ids);
@@ -140,7 +274,8 @@ export class TokemetryOutbox {
     const redacted = redactString(error);
     const stmt = this.db.prepare(
       `UPDATE outbox_events
-       SET attempts = attempts + 1, next_attempt_at = @next, last_error = @error
+       SET attempts = attempts + 1, next_attempt_at = @next, last_error = @error,
+           claimed_by = NULL, claimed_until = 0
        WHERE id = @id`,
     );
     const tx = this.db.transaction((rows: number[]) => {
@@ -151,54 +286,167 @@ export class TokemetryOutbox {
     tx(ids);
   }
 
-  /** Move rows to the dead-letter state (exhausted retries / poison). */
-  markDead(ids: number[], error: string): void {
+  /** Move rows to the dead-letter state (too old to retry, or poison). */
+  markDead(ids: number[], error: string, now: number = Date.now()): void {
     if (ids.length === 0) {
       return;
     }
     const redacted = redactString(error);
     const stmt = this.db.prepare(
-      `UPDATE outbox_events SET state = 'dead', last_error = @error WHERE id = @id`,
+      `UPDATE outbox_events
+       SET state = 'dead', last_error = @error, dead_at = @now,
+           claimed_by = NULL, claimed_until = 0
+       WHERE id = @id`,
     );
     const tx = this.db.transaction((rows: number[]) => {
       for (const id of rows) {
-        stmt.run({ id, error: redacted });
+        stmt.run({ id, error: redacted, now });
       }
     });
     tx(ids);
   }
 
-  /** Row counts by state. */
+  /**
+   * Row counts by state. `exported` is the running total: rows purged by
+   * retention still count. `expired` counts dead rows retention deleted.
+   */
   counts(): OutboxCounts {
     const rows = this.db
       .prepare(`SELECT state, COUNT(*) AS n FROM outbox_events GROUP BY state`)
       .all() as Array<{ state: OutboxState; n: number }>;
-    const counts: OutboxCounts = { pending: 0, exported: 0, dead: 0 };
+    const counts: OutboxCounts = {
+      pending: 0,
+      exported: this.meta(META_EXPORTED_PURGED),
+      dead: 0,
+      expired: this.meta(META_DEAD_EXPIRED),
+    };
     for (const row of rows) {
-      counts[row.state] = row.n;
+      counts[row.state] += row.n;
     }
     return counts;
   }
 
-  /** Delete exported rows older than `beforeMs` (retention). Returns rows removed. */
-  purgeExported(beforeMs: number): number {
-    return this.db
+  /** When the oldest pending row was queued (epoch ms), or undefined. */
+  oldestPendingAt(): number | undefined {
+    const row = this.db
       .prepare(
-        `DELETE FROM outbox_events WHERE state = 'exported' AND created_at < ?`,
+        `SELECT MIN(created_at) AS t FROM outbox_events WHERE state = 'pending'`,
       )
-      .run(beforeMs).changes;
+      .get() as { t: number | null };
+    return row.t ?? undefined;
   }
 
   /**
-   * Logical request ids of every queued event, in any state (Task 91): the
-   * backfill skips these so a request exported live is never sent twice.
+   * Delete exported rows that were exported before `beforeMs` (retention).
+   * Their logical request ids are kept, so a later backfill still knows the
+   * requests were delivered. Returns rows removed.
+   */
+  purgeExported(beforeMs: number): number {
+    const where = `state = 'exported' AND COALESCE(exported_at, created_at) < @before`;
+    return this.db
+      .transaction((): number => {
+        this.db
+          .prepare(
+            `INSERT OR IGNORE INTO exported_requests (logical_request_id, exported_at)
+             SELECT json_extract(payload, '$.logicalRequestId'),
+                    MAX(COALESCE(exported_at, created_at))
+               FROM outbox_events
+              WHERE ${where}
+                AND json_extract(payload, '$.logicalRequestId') IS NOT NULL
+              GROUP BY 1`,
+          )
+          .run({ before: beforeMs });
+        const removed = this.db
+          .prepare(`DELETE FROM outbox_events WHERE ${where}`)
+          .run({ before: beforeMs }).changes;
+        if (removed > 0) {
+          this.addMeta(META_EXPORTED_PURGED, removed);
+        }
+        return removed;
+      })
+      .immediate();
+  }
+
+  /**
+   * Delete dead rows that died before `beforeMs` (retention). These events
+   * were never delivered, so the count is kept (`counts().expired`) and the
+   * caller should say so. Their request ids are not recorded as exported: a
+   * backfill can still rebuild them from the request history.
+   */
+  purgeDead(beforeMs: number): number {
+    return this.db
+      .transaction((): number => {
+        const removed = this.db
+          .prepare(
+            `DELETE FROM outbox_events
+             WHERE state = 'dead' AND COALESCE(dead_at, created_at) < ?`,
+          )
+          .run(beforeMs).changes;
+        if (removed > 0) {
+          this.addMeta(META_DEAD_EXPIRED, removed);
+        }
+        return removed;
+      })
+      .immediate();
+  }
+
+  /**
+   * Apply a retention policy: purge exported rows older than `exportedMs`
+   * and dead rows older than `deadMs`. An age of 0 keeps that kind forever.
+   * Pending rows are never touched.
+   */
+  applyRetention(
+    policy: { exportedMs: number; deadMs: number },
+    now: number = Date.now(),
+  ): { purged: number; expired: number } {
+    return {
+      purged:
+        policy.exportedMs > 0 ? this.purgeExported(now - policy.exportedMs) : 0,
+      expired: policy.deadMs > 0 ? this.purgeDead(now - policy.deadMs) : 0,
+    };
+  }
+
+  /** Dead rows per last error, most frequent first. */
+  deadSummary(): DeadSummary[] {
+    return this.db
+      .prepare(
+        `SELECT COALESCE(last_error, '') AS error, COUNT(*) AS count
+           FROM outbox_events WHERE state = 'dead'
+          GROUP BY 1 ORDER BY count DESC, error ASC`,
+      )
+      .all() as DeadSummary[];
+  }
+
+  /**
+   * Put every dead row back in the queue. The retry age starts again at
+   * `now`, attempts at zero; the last error is kept until the next attempt
+   * replaces it. Returns rows revived.
+   */
+  redrive(now: number = Date.now()): number {
+    return this.db
+      .prepare(
+        `UPDATE outbox_events
+         SET state = 'pending', attempts = 0, next_attempt_at = 0,
+             retry_from = @now, dead_at = NULL,
+             claimed_by = NULL, claimed_until = 0
+         WHERE state = 'dead'`,
+      )
+      .run({ now }).changes;
+  }
+
+  /**
+   * Logical request ids of every queued event, in any state, and of every
+   * exported event purged since (Task 91): the backfill skips these so a
+   * request exported live is never sent twice.
    */
   queuedLogicalIds(): Set<string> {
     const rows = this.db
       .prepare(
         `SELECT DISTINCT json_extract(payload, '$.logicalRequestId') AS id
            FROM outbox_events
-          WHERE json_extract(payload, '$.logicalRequestId') IS NOT NULL`,
+          WHERE json_extract(payload, '$.logicalRequestId') IS NOT NULL
+         UNION
+         SELECT logical_request_id AS id FROM exported_requests`,
       )
       .all() as Array<{ id: string }>;
     return new Set(rows.map((r) => r.id));

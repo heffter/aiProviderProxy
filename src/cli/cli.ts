@@ -329,6 +329,8 @@ function helpText(): string {
     '  config schema             Print the JSON Schema of config.json for editors',
     '  content-log on|off|status Toggle or show request/response content logging',
     '  tokemetry status|dlq      Show exporter health or dead-lettered events',
+    '  tokemetry redrive [--apply]',
+    '                            Queue dead-lettered events again (dry run without --apply)',
     '  tokemetry backfill [--since ISO] [--until ISO] [--apply]',
     '                            Queue history requests Tokemetry never received (dry run without --apply)',
     '  policy replay|explain     Simulate a policy over the routing log, or explain one route',
@@ -422,8 +424,8 @@ function cmdTokemetry(
   if (sub === 'backfill') {
     return cmdTokemetryBackfill(args.slice(1), io, deps);
   }
-  if (sub !== 'status' && sub !== 'dlq') {
-    io.err('usage: aipp tokemetry status|dlq|backfill');
+  if (sub !== 'status' && sub !== 'dlq' && sub !== 'redrive') {
+    io.err('usage: aipp tokemetry status|dlq|redrive|backfill');
     return 2;
   }
   const outbox =
@@ -432,6 +434,27 @@ function cmdTokemetry(
   try {
     if (sub === 'status') {
       io.out(formatExporterHealth(exporterHealth(outbox)));
+    } else if (sub === 'redrive') {
+      // Task 103: dead rows go back in the queue; the running gateway's
+      // exporter sends them. A dry run (the default) only reports.
+      const summary = outbox.deadSummary();
+      const total = summary.reduce((n, row) => n + row.count, 0);
+      io.out(`${total} dead-lettered event(s)`);
+      for (const row of summary.slice(0, 20)) {
+        io.out(`  ${String(row.count).padStart(5)}  ${row.error}`);
+      }
+      if (total === 0) {
+        return 0;
+      }
+      if (!args.includes('--apply')) {
+        io.out('dry run: nothing changed; add --apply to queue them again');
+        return 0;
+      }
+      const revived = outbox.redrive();
+      io.out(
+        `queued ${revived} event(s) again; the gateway exports them when ` +
+          'integrations.tokemetry.enabled is true (aipp tokemetry status)',
+      );
     } else {
       const dead = outbox.deadLetters();
       io.out(`${dead.length} dead-lettered event(s)`);
