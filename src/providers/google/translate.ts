@@ -29,6 +29,7 @@ interface GeminiContent {
 
 type GeminiPart =
   | { text: string }
+  | { inlineData: { mimeType: string; data: string } }
   | {
       functionCall: { name: string; args: unknown };
       thoughtSignature?: string;
@@ -127,6 +128,47 @@ interface ChatMessageLike {
   tool_call_id?: string;
 }
 
+const DATA_URL = /^data:([^;,]+);base64,(.*)$/s;
+
+/**
+ * A chat user message's content as Gemini parts (Task 98). An image sent as
+ * a data URL becomes `inlineData`. Gemini cannot be handed an arbitrary web
+ * address as an image, so a remote one stays in the text as its URL instead
+ * of vanishing.
+ */
+function userParts(content: unknown): GeminiPart[] {
+  if (!Array.isArray(content)) {
+    return [{ text: textOf(content) }];
+  }
+  const parts: GeminiPart[] = [];
+  for (const raw of content as unknown[]) {
+    if (raw === null || typeof raw !== 'object') {
+      continue;
+    }
+    const p = raw as {
+      type?: string;
+      text?: unknown;
+      image_url?: { url?: unknown } | string;
+    };
+    if (p.type === 'text' && typeof p.text === 'string') {
+      parts.push({ text: p.text });
+    } else if (p.type === 'image_url') {
+      const url =
+        typeof p.image_url === 'string' ? p.image_url : p.image_url?.url;
+      if (typeof url !== 'string') {
+        continue;
+      }
+      const data = DATA_URL.exec(url);
+      parts.push(
+        data
+          ? { inlineData: { mimeType: data[1], data: data[2] } }
+          : { text: `[image: ${url}]` },
+      );
+    }
+  }
+  return parts.length > 0 ? parts : [{ text: '' }];
+}
+
 function textOf(content: unknown): string {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
@@ -187,23 +229,44 @@ export function chatToGeminiRequest(
   };
   const systemParts: string[] = [];
   const contents: GeminiContent[] = [];
+  // Task 98. Gemini pairs a functionResponse with its functionCall by
+  // function name and position, not by an id, and wants the responses to the
+  // calls of one model turn together in one user turn, in the order of the
+  // calls. Chat carries one tool message per result, keyed by tool call id.
+  const callNames = new Map<string, string>();
+  let callOrder: string[] = [];
+  let toolTurn: { content: GeminiContent; ids: string[] } | undefined;
   for (const message of b.messages ?? []) {
+    if (message.role !== 'tool') {
+      toolTurn = undefined;
+    }
     if (message.role === 'system' || message.role === 'developer') {
       systemParts.push(textOf(message.content));
       continue;
     }
     if (message.role === 'tool') {
-      contents.push({
-        role: 'user',
-        parts: [
-          {
-            functionResponse: {
-              name: String(message.name ?? message.tool_call_id ?? ''),
-              response: { content: textOf(message.content) },
-            },
-          },
-        ],
-      });
+      const id = String(message.tool_call_id ?? '');
+      const part: GeminiPart = {
+        functionResponse: {
+          name: callNames.get(id) ?? String(message.name ?? id),
+          response: { content: textOf(message.content) },
+        },
+      };
+      if (!toolTurn) {
+        toolTurn = { content: { role: 'user', parts: [] }, ids: [] };
+        contents.push(toolTurn.content);
+      }
+      // Insert in call order; a result for an unknown call goes last.
+      const rank = (x: string): number => {
+        const i = callOrder.indexOf(x);
+        return i === -1 ? Number.MAX_SAFE_INTEGER : i;
+      };
+      let at = toolTurn.ids.length;
+      while (at > 0 && rank(toolTurn.ids[at - 1]) > rank(id)) {
+        at -= 1;
+      }
+      toolTurn.ids.splice(at, 0, id);
+      toolTurn.content.parts.splice(at, 0, part);
       continue;
     }
     if (message.role === 'assistant') {
@@ -212,7 +275,12 @@ export function chatToGeminiRequest(
       if (text.length > 0) {
         parts.push({ text });
       }
+      callOrder = [];
       for (const call of message.tool_calls ?? []) {
+        if (typeof call.id === 'string') {
+          callNames.set(call.id, String(call.function?.name ?? ''));
+          callOrder.push(call.id);
+        }
         let args: unknown = {};
         try {
           args = JSON.parse(call.function?.arguments ?? '{}');
@@ -229,8 +297,8 @@ export function chatToGeminiRequest(
       contents.push({ role: 'model', parts });
       continue;
     }
-    // user (and any other) -> user text.
-    contents.push({ role: 'user', parts: [{ text: textOf(message.content) }] });
+    // user (and any other) -> user text and images.
+    contents.push({ role: 'user', parts: userParts(message.content) });
   }
 
   const request: GeminiRequestBody = { contents };
@@ -257,26 +325,86 @@ export function chatToGeminiRequest(
   return request;
 }
 
+/** Gemini finish and block reasons that mean the content was refused. */
+const FILTERED_REASONS: ReadonlySet<string> = new Set([
+  'SAFETY',
+  'RECITATION',
+  'LANGUAGE',
+  'BLOCKLIST',
+  'PROHIBITED_CONTENT',
+  'SPII',
+  'IMAGE_SAFETY',
+  'IMAGE_PROHIBITED_CONTENT',
+  'IMAGE_RECITATION',
+]);
+
+/** Finish reasons that mean the model's tool call could not be used. */
+const BROKEN_CALL_REASONS: ReadonlySet<string> = new Set([
+  'MALFORMED_FUNCTION_CALL',
+  'UNEXPECTED_TOOL_CALL',
+]);
+
 /** Map a Gemini finishReason to a chat finish_reason. */
 export function geminiFinishToChat(reason: string | undefined): string {
-  switch (reason) {
-    case 'MAX_TOKENS':
-      return 'length';
-    case 'SAFETY':
-    case 'RECITATION':
-      return 'content_filter';
-    default:
-      return 'stop';
+  if (reason === 'MAX_TOKENS') {
+    return 'length';
   }
+  return reason !== undefined && FILTERED_REASONS.has(reason)
+    ? 'content_filter'
+    : 'stop';
 }
 
-/** Extract chat usage from Gemini usageMetadata. */
+/**
+ * What to tell the client when Gemini answered with nothing usable
+ * (Task 98): the prompt was blocked (no candidate at all, only
+ * `promptFeedback.blockReason`), or the model produced a tool call it could
+ * not format. Without it the client receives an empty answer that ended
+ * normally and cannot tell that anything went wrong. Undefined for an
+ * ordinary answer.
+ */
+export function geminiFailureNote(body: unknown): string | undefined {
+  const b = (body ?? {}) as {
+    candidates?: Array<{ finishReason?: string }>;
+    promptFeedback?: { blockReason?: unknown };
+  };
+  const reason = b.candidates?.[0]?.finishReason;
+  if (reason !== undefined && BROKEN_CALL_REASONS.has(reason)) {
+    return `[aipp: Gemini returned no usable answer (finishReason ${reason}). Ask again.]`;
+  }
+  const block = b.promptFeedback?.blockReason;
+  if ((b.candidates?.length ?? 0) === 0 && typeof block === 'string') {
+    return `[aipp: Gemini blocked this prompt (blockReason ${block}).]`;
+  }
+  return undefined;
+}
+
+/** The chat finish_reason for a response with no candidate, or undefined. */
+export function geminiBlockedFinish(body: unknown): string | undefined {
+  const b = (body ?? {}) as {
+    candidates?: unknown[];
+    promptFeedback?: { blockReason?: unknown };
+  };
+  return (b.candidates?.length ?? 0) === 0 &&
+    typeof b.promptFeedback?.blockReason === 'string'
+    ? 'content_filter'
+    : undefined;
+}
+
+/**
+ * Extract chat usage from Gemini usageMetadata. Thinking tokens
+ * (`thoughtsTokenCount`) are billed as output but reported apart from
+ * `candidatesTokenCount`, so they are added to the completion tokens and
+ * also reported as reasoning tokens (Task 98). Should a response ever count
+ * them inside the candidates already (the total then equals prompt plus
+ * candidates), they are not added twice.
+ */
 export function geminiUsage(metadata: unknown):
   | {
       prompt_tokens: number;
       completion_tokens: number;
       total_tokens: number;
       prompt_tokens_details?: { cached_tokens: number };
+      completion_tokens_details?: { reasoning_tokens: number };
     }
   | undefined {
   if (!metadata || typeof metadata !== 'object') {
@@ -287,14 +415,22 @@ export function geminiUsage(metadata: unknown):
     candidatesTokenCount?: number;
     totalTokenCount?: number;
     cachedContentTokenCount?: number;
+    thoughtsTokenCount?: number;
   };
   const prompt = m.promptTokenCount ?? 0;
-  const completion = m.candidatesTokenCount ?? 0;
+  const candidates = m.candidatesTokenCount ?? 0;
+  const thoughts = m.thoughtsTokenCount ?? 0;
+  const alreadyCounted =
+    thoughts > 0 &&
+    m.totalTokenCount !== undefined &&
+    prompt + candidates === m.totalTokenCount;
+  const completion = alreadyCounted ? candidates : candidates + thoughts;
   const usage: {
     prompt_tokens: number;
     completion_tokens: number;
     total_tokens: number;
     prompt_tokens_details?: { cached_tokens: number };
+    completion_tokens_details?: { reasoning_tokens: number };
   } = {
     prompt_tokens: prompt,
     completion_tokens: completion,
@@ -302,6 +438,9 @@ export function geminiUsage(metadata: unknown):
   };
   if (m.cachedContentTokenCount !== undefined) {
     usage.prompt_tokens_details = { cached_tokens: m.cachedContentTokenCount };
+  }
+  if (m.thoughtsTokenCount !== undefined) {
+    usage.completion_tokens_details = { reasoning_tokens: thoughts };
   }
   return usage;
 }
@@ -318,9 +457,14 @@ function partsToChat(
     parts.forEach((part, i) => {
       const p = part as {
         text?: string;
+        thought?: unknown;
         functionCall?: { name?: string; args?: unknown };
         thoughtSignature?: unknown;
       };
+      if (p.thought === true) {
+        // A thought summary is not part of the answer.
+        return;
+      }
       if (typeof p.text === 'string') {
         text += p.text;
       } else if (p.functionCall) {
@@ -367,17 +511,20 @@ export function geminiResponseToChat(
     id,
     onSignature,
   );
+  const note = geminiFailureNote(body);
+  const content = note ? (text.length > 0 ? `${text}\n${note}` : note) : text;
   const message: Record<string, unknown> = { role: 'assistant' };
   if (toolCalls.length > 0) {
-    message.content = text.length > 0 ? text : null;
+    message.content = content.length > 0 ? content : null;
     message.tool_calls = toolCalls;
   } else {
-    message.content = text;
+    message.content = content;
   }
   const finishReason =
     toolCalls.length > 0
       ? 'tool_calls'
-      : geminiFinishToChat(candidate?.finishReason);
+      : (geminiBlockedFinish(body) ??
+        geminiFinishToChat(candidate?.finishReason));
 
   const obj: Record<string, unknown> = {
     id,

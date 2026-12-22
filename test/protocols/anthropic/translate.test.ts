@@ -549,5 +549,8 @@ describe('openAIFinishToAnthropicStop', () => {
     expect(openAIFinishToAnthropicStop('length')).toBe('max_tokens');
     expect(openAIFinishToAnthropicStop('tool_calls')).toBe('tool_use');
     expect(openAIFinishToAnthropicStop(undefined)).toBe('end_turn');
+    // A filtered answer is a refusal, as on the streaming path; it was
+    // 'stop_sequence', which no client stop string caused (Task 98).
+    expect(openAIFinishToAnthropicStop('content_filter')).toBe('refusal');
   });
 });

@@ -13,6 +13,7 @@ import { chatToAnthropicStream } from '../../../src/gateway/stream-pipeline.js';
 import type { StreamCompletion } from '../../../src/gateway/stream-pipeline.js';
 import {
   chatToGeminiRequest,
+  geminiFailureNote,
   geminiResponseToChat,
   geminiUsage,
   geminiFinishToChat,
@@ -116,6 +117,276 @@ describe('chatToGeminiRequest', () => {
     expect(body.contents[1].parts[0]).toEqual({
       functionResponse: { name: 'get_time', response: { content: '12:00' } },
     });
+  });
+});
+
+describe('Gemini function responses (Task 98)', () => {
+  const call = (id: string, name: string) => ({
+    id,
+    type: 'function',
+    function: { name, arguments: '{}' },
+  });
+
+  it('names a response after the function, found by tool call id', () => {
+    // Clients send no name on a tool message; before, the id went out as
+    // the name and Gemini could not pair the response with its call.
+    const body = chatToGeminiRequest({
+      messages: [
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [call('toolu_9', 'Read')],
+        },
+        { role: 'tool', tool_call_id: 'toolu_9', content: 'file text' },
+      ],
+    });
+    expect(body.contents[1]).toEqual({
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            name: 'Read',
+            response: { content: 'file text' },
+          },
+        },
+      ],
+    });
+  });
+
+  it('puts the responses to parallel calls in one turn, in call order', () => {
+    const body = chatToGeminiRequest({
+      messages: [
+        { role: 'user', content: 'compare' },
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [
+            call('c1', 'Read'),
+            call('c2', 'Grep'),
+            call('c3', 'Read'),
+          ],
+        },
+        // Results arrive in completion order, not call order.
+        { role: 'tool', tool_call_id: 'c3', content: 'third' },
+        { role: 'tool', tool_call_id: 'c1', content: 'first' },
+        { role: 'tool', tool_call_id: 'c2', content: 'second' },
+        { role: 'user', content: 'and now?' },
+      ],
+    });
+    expect(body.contents.map((c) => c.role)).toEqual([
+      'user',
+      'model',
+      'user',
+      'user',
+    ]);
+    expect(body.contents[2].parts).toEqual([
+      { functionResponse: { name: 'Read', response: { content: 'first' } } },
+      { functionResponse: { name: 'Grep', response: { content: 'second' } } },
+      { functionResponse: { name: 'Read', response: { content: 'third' } } },
+    ]);
+    expect(body.contents[3].parts).toEqual([{ text: 'and now?' }]);
+  });
+
+  it('starts a new response turn for the next round of calls', () => {
+    const body = chatToGeminiRequest({
+      messages: [
+        { role: 'assistant', content: null, tool_calls: [call('a', 'Read')] },
+        { role: 'tool', tool_call_id: 'a', content: '1' },
+        { role: 'assistant', content: null, tool_calls: [call('b', 'Grep')] },
+        { role: 'tool', tool_call_id: 'b', content: '2' },
+      ],
+    });
+    expect(body.contents.map((c) => c.parts.length)).toEqual([1, 1, 1, 1]);
+    expect(body.contents[3].parts[0]).toEqual({
+      functionResponse: { name: 'Grep', response: { content: '2' } },
+    });
+  });
+
+  it('falls back to the message name, then the id, for an unknown call', () => {
+    const body = chatToGeminiRequest({
+      messages: [
+        { role: 'tool', tool_call_id: 'x', name: 'Named', content: '1' },
+        { role: 'tool', tool_call_id: 'y', content: '2' },
+      ],
+    });
+    expect(body.contents).toHaveLength(1);
+    expect(
+      body.contents[0].parts.map(
+        (p) =>
+          (p as { functionResponse: { name: string } }).functionResponse.name,
+      ),
+    ).toEqual(['Named', 'y']);
+  });
+});
+
+describe('Gemini user images (Task 98)', () => {
+  it('sends a data URL image as inlineData and keeps a remote one as text', () => {
+    const body = chatToGeminiRequest({
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'image_url',
+              image_url: { url: 'data:image/png;base64,QUJD' },
+            },
+            {
+              type: 'image_url',
+              image_url: { url: 'https://example.com/a.png' },
+            },
+            { type: 'text', text: 'what is this?' },
+          ],
+        },
+      ],
+    });
+    expect(body.contents[0].parts).toEqual([
+      { inlineData: { mimeType: 'image/png', data: 'QUJD' } },
+      { text: '[image: https://example.com/a.png]' },
+      { text: 'what is this?' },
+    ]);
+  });
+});
+
+describe('Gemini thinking tokens (Task 98)', () => {
+  it('bills thoughts as output and reports them as reasoning', () => {
+    const metadata = {
+      promptTokenCount: 100,
+      candidatesTokenCount: 20,
+      thoughtsTokenCount: 300,
+      totalTokenCount: 420,
+    };
+    expect(geminiUsage(metadata)).toEqual({
+      prompt_tokens: 100,
+      completion_tokens: 320,
+      total_tokens: 420,
+      completion_tokens_details: { reasoning_tokens: 300 },
+    });
+    expect(extractGeminiUsage({ usageMetadata: metadata })).toEqual({
+      inputTokens: 100,
+      outputTokens: 320,
+      cacheReadTokens: undefined,
+      reasoningTokens: 300,
+    });
+  });
+
+  it('does not add thoughts twice when the candidates already hold them', () => {
+    expect(
+      geminiUsage({
+        promptTokenCount: 100,
+        candidatesTokenCount: 320,
+        thoughtsTokenCount: 300,
+        totalTokenCount: 420,
+      })?.completion_tokens,
+    ).toBe(320);
+  });
+
+  it('keeps a thought summary out of the answer text', () => {
+    const chat = geminiResponseToChat(
+      {
+        candidates: [
+          {
+            content: {
+              parts: [
+                { text: 'let me think', thought: true },
+                { text: 'Answer.' },
+              ],
+            },
+            finishReason: 'STOP',
+          },
+        ],
+      },
+      'gemini-3.5-flash',
+      'id',
+      1,
+    ) as { choices: Array<{ message: { content: string } }> };
+    expect(chat.choices[0].message.content).toBe('Answer.');
+  });
+});
+
+describe('Gemini answers with nothing usable (Task 98)', () => {
+  type Chat = {
+    choices: Array<{
+      finish_reason: string;
+      message: { content: string | null };
+    }>;
+  };
+  const toChat = (body: unknown) =>
+    geminiResponseToChat(body, 'gemini-3.5-flash', 'id', 1) as Chat;
+
+  it('reports a blocked prompt as content_filter, with the reason', () => {
+    const chat = toChat({
+      promptFeedback: { blockReason: 'PROHIBITED_CONTENT' },
+    });
+    expect(chat.choices[0].finish_reason).toBe('content_filter');
+    expect(chat.choices[0].message.content).toContain(
+      'blockReason PROHIBITED_CONTENT',
+    );
+  });
+
+  it('says so when the model produced a tool call it could not format', () => {
+    const chat = toChat({
+      candidates: [{ content: {}, finishReason: 'MALFORMED_FUNCTION_CALL' }],
+    });
+    expect(chat.choices[0].message.content).toContain(
+      'finishReason MALFORMED_FUNCTION_CALL',
+    );
+  });
+
+  it('maps every refusal reason to content_filter', () => {
+    for (const reason of [
+      'SAFETY',
+      'RECITATION',
+      'PROHIBITED_CONTENT',
+      'BLOCKLIST',
+      'SPII',
+      'IMAGE_SAFETY',
+    ]) {
+      expect(geminiFinishToChat(reason), reason).toBe('content_filter');
+    }
+    expect(geminiFinishToChat('MALFORMED_FUNCTION_CALL')).toBe('stop');
+  });
+
+  it('adds nothing to an ordinary answer', () => {
+    const body = {
+      candidates: [
+        { content: { parts: [{ text: 'hi' }] }, finishReason: 'STOP' },
+      ],
+    };
+    expect(geminiFailureNote(body)).toBeUndefined();
+    expect(toChat(body).choices[0].message.content).toBe('hi');
+    // An answer cut at the token limit is not a failure either.
+    expect(
+      geminiFailureNote({ candidates: [{ finishReason: 'MAX_TOKENS' }] }),
+    ).toBeUndefined();
+  });
+
+  it('streams a blocked prompt to Claude Code as a refusal with text', async () => {
+    const { events } = await toAnthropic(
+      geminiSse({ promptFeedback: { blockReason: 'SAFETY' } }),
+    );
+    const text = events
+      .filter((e) => e.type === 'content_block_delta')
+      .map((e) => (e.delta as { text?: string }).text ?? '')
+      .join('');
+    expect(text).toContain('blockReason SAFETY');
+    const stop = events.find((e) => e.type === 'message_delta') as {
+      delta: { stop_reason: string };
+    };
+    expect(stop.delta.stop_reason).toBe('refusal');
+  });
+
+  it('streams a malformed tool call as visible text, not an empty answer', async () => {
+    const { events } = await toAnthropic(
+      geminiSse({
+        candidates: [{ content: {}, finishReason: 'MALFORMED_FUNCTION_CALL' }],
+        usageMetadata: { promptTokenCount: 9, candidatesTokenCount: 0 },
+      }),
+    );
+    const text = events
+      .filter((e) => e.type === 'content_block_delta')
+      .map((e) => (e.delta as { text?: string }).text ?? '')
+      .join('');
+    expect(text).toContain('MALFORMED_FUNCTION_CALL');
   });
 });
 
@@ -493,7 +764,16 @@ describe('adapter serialize/parse/classify', () => {
       classifyGeminiError({
         cause: Object.assign(new Error(), { name: 'AbortError' }),
       }),
-    ).toBe('client_cancelled');
+      // The gateway itself tells a client hang-up apart, so an abort that
+      // reaches the adapter is the gateway's own request timeout (Task 98).
+    ).toBe('provider_timeout');
+    // 502, 504 and 408 were 'internal_error': no retry, fallback or cooldown.
+    expect(classifyGeminiError({ status: 502 })).toBe('provider_overloaded');
+    expect(classifyGeminiError({ status: 504 })).toBe('provider_timeout');
+    expect(classifyGeminiError({ status: 408 })).toBe('provider_timeout');
+    expect(classifyGeminiError({ status: 400 })).toBe(
+      'provider_validation_error',
+    );
     expect(
       extractGeminiUsage({
         usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 2 },

@@ -386,7 +386,9 @@ export function openAIFinishToAnthropicStop(
     case 'function_call':
       return 'tool_use';
     case 'content_filter':
-      return 'stop_sequence';
+      // As the stream translator does. It was 'stop_sequence', which tells
+      // the client one of its own stop strings ended the answer (Task 98).
+      return 'refusal';
     case 'stop':
     default:
       return 'end_turn';

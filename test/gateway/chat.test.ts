@@ -222,6 +222,10 @@ describe('Gemini-translated chat path', () => {
     const { gateway } = harness(transport);
     const res = await gateway.handle(post('gemini-1.5-pro', { stream: true }));
     expect(res.headers['content-type']).toBe('text/event-stream');
+    // The full set of stream headers, so nothing in between caches or
+    // buffers the transcript (Task 98).
+    expect(res.headers['cache-control']).toBe('no-cache');
+    expect(res.headers['x-accel-buffering']).toBe('no');
     expect(res.body).toContain('"content":"Hi from Gemini."');
     expect(res.body.trimEnd().endsWith('data: [DONE]')).toBe(true);
   });

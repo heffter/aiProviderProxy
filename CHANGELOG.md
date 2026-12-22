@@ -6,6 +6,16 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Gemini and Ollama adapter fixes (Task 98). Gemini: a tool result is named
+  after its function (it was the tool call id) and the results of parallel
+  calls share one turn; `thoughtsTokenCount` is counted as output and
+  reported as reasoning tokens; data URL images are sent as `inlineData`; a
+  blocked prompt or an unusable tool call no longer looks like an empty,
+  finished answer. Ollama: streamed tool calls and final token counts are
+  kept. Both: errors 502, 504 and 408 are classified by the shared rules, so
+  they are retried, fall back and count toward cooldown. A filtered answer
+  maps to `refusal` on the non-streaming Messages path too (it was
+  `stop_sequence`). The buffered chat stream sets the full SSE headers.
 - Tool-call translation fixes (Task 97). On a translated Messages route,
   tool results are now sent before the user text of the same turn (Claude
   Code's usual turn shape got a 400 from chat upstreams), array tool results

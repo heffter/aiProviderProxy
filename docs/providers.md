@@ -192,6 +192,37 @@ model's signature sent to another Gemini model, 200. Google's current docs
 (aistudio.google.com) do not describe the `generateContent` field, so these
 measurements are the source.
 
+#### Tool results, thinking tokens and refused answers
+
+Changed in Task 98. None of this was measured against the live API (no
+spending overnight); it follows Google's published request and response
+format and is covered by unit tests only.
+
+- **Tool results.** Gemini pairs a `functionResponse` with its call by
+  function name and position. aipp looks the name up from the call with the
+  same tool call id, and puts the results of one round of parallel calls into
+  one turn, in the order of the calls. Before, the tool call id was sent as
+  the name and each result was its own turn.
+- **Images.** An image sent as a data URL goes to Gemini as `inlineData`. A
+  remote image URL is kept as text (`[image: <url>]`), because Gemini does
+  not take an arbitrary web address as an image.
+- **Thinking tokens.** `thoughtsTokenCount` is billed as output. It is added
+  to the output tokens and reported as reasoning tokens, so budgets and
+  Tokemetry see it. Before, thinking output was missing from both.
+- **Refused or broken answers.** A blocked prompt (`promptFeedback.blockReason`)
+  and every refusal finish reason (`SAFETY`, `PROHIBITED_CONTENT`,
+  `BLOCKLIST`, `SPII`, ...) end the answer as `content_filter` (`refusal` on
+  the Messages surface). A blocked prompt and a tool call Gemini could not
+  format (`MALFORMED_FUNCTION_CALL`) also put one line of text into the
+  answer, starting with `[aipp:`, so the client does not get an empty answer
+  that looks finished.
+
+### Ollama
+
+A streamed answer now keeps its tool calls and its token counts (Task 98).
+Before, a tool call in a streamed Ollama answer never reached the client and
+the answer was recorded with zero tokens.
+
 ## Proof
 
 `scripts/provider-proof.mjs` sends one fixed prompt, "Reply with exactly:
@@ -263,6 +294,10 @@ Run a second gateway from a copy of the config:
 
 ## Change log
 
+- 2026-12-22: Gemini function responses are paired by name and grouped per
+  turn; thinking tokens are counted; refused and malformed answers are
+  visible; Ollama streams keep tool calls and usage; Gemini and Ollama errors
+  502, 504 and 408 are retried and fall back like other providers' (Task 98).
 - 2026-12-16: Gemini tool calls carry thought signatures (Task 89); before,
   any Gemini 3 request whose history had a tool call from the current turn
   failed with 400, including Claude Code sessions overflowing mid tool loop.

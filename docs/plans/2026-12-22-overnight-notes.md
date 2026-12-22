@@ -26,6 +26,7 @@ Ground rules kept overnight:
 | 94   | Done. Proxy cancels upstream on hang-up; server certificate renewal; IP exclusion on new authorities; Codex path strips the gateway token; optional private-tunnel refusal.              | `79dcb75`            |
 | 95   | Done. Invalid JSON config is fatal; state directory and files private on Windows; doctor check; atomic, link-safe writes of other tools' settings.                                       | `4b38806`, `c4f2375` |
 | 96   | Done. CI actions pinned, build + audit + Windows job added, lint and typecheck cover all of src, fork leftovers out of configs, semver advisory fixed. File removals wait for the owner. | `7710655`            |
+| 97   | Done. Tool results before user text; flattened tool results, images moved and declared; parallel Responses calls merged; Anthropic-defined tools kept off translated routes.             | `c406b3b`            |
 
 ## Decisions taken
 
@@ -168,7 +169,42 @@ Ground rules kept overnight:
   a choice without tools; I gave that fixture a tool and added the no-tools
   case, because upstreams answer 400 to a choice without tools.
 
+### Task 98: Gemini and Ollama
+
+- **Not tested against the live APIs.** No spending overnight, so everything
+  here rests on Google's and Ollama's documented formats and on unit tests.
+  A live check of a Gemini tool loop with parallel calls is listed under
+  "Waiting for the owner".
+- **A malformed Gemini tool call stays a successful response with a visible
+  note, not an upstream error.** Turning it into an error would give retry
+  and fallback for free, but the prompt tokens of the failed attempt are
+  billed by Google and the error path records no usage, so the budget would
+  under-count. Possible later: retry it once the ledger can record usage for
+  a failed attempt (belongs with Task 102).
+- **The note is one line of text in the answer, starting with `[aipp:`.**
+  Injecting text into a model answer is unusual. I accepted it only for the
+  two cases where the answer is otherwise empty and wrong (blocked prompt,
+  unusable tool call).
+- **Thinking tokens: guard against double counting.** Google reports
+  thoughts apart from candidates. If a response ever counts them inside the
+  candidates (total equals prompt plus candidates), they are not added again.
+- **AbortError now classifies as a timeout in both adapters**, as in the
+  shared classifier. The gateway decides "client cancelled" itself from the
+  request signal at all four dispatch sites (checked), so the adapters' old
+  answer could only mislabel the gateway's own timeout. Two old assertions
+  changed accordingly.
+- **Extra, outside the task text:** Gemini user images (data URLs) are now
+  sent; they were dropped. Task 97 moves tool-result images into user
+  messages, which made this gap matter. Also `content_filter` maps to
+  `refusal` on the non-streaming Messages path, as the streaming path
+  already did.
+
 ## Waiting for the owner
+
+- **Live check of Gemini tool calls (Task 98).** One Claude Code or Codex
+  turn with two parallel tool calls routed to a Gemini model, and one with
+  thinking on, to confirm the request is accepted and the thinking tokens
+  show up in `aipp usage`. Costs a few cents.
 
 - **Files to retire from the repository (Task 96).** Leftovers of the upstream
   fork, still tracked. I removed nothing. Say which may go:

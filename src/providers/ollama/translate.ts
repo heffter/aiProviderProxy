@@ -10,6 +10,8 @@
  * `chat.completion.chunk` records.
  */
 
+import { randomUUID } from 'node:crypto';
+
 /** An Ollama /api/chat request body (subset produced by translation). */
 export interface OllamaRequestBody {
   model: string;
@@ -185,9 +187,19 @@ export function ollamaResponseToChat(
   return obj;
 }
 
-/** Translate one NDJSON Ollama stream line into a chat.completion.chunk data. */
+/**
+ * Translate one NDJSON Ollama stream line into a chat.completion.chunk data.
+ *
+ * Ollama sends each tool call whole, in one line; it becomes a complete chat
+ * tool call under an id from `newCallId`, since Ollama gives none and two
+ * calls in separate lines must not share one. The last line (`done`) carries
+ * the token counts of the whole answer, which become the chunk's usage
+ * (Task 98). Before, both were dropped: a streamed tool call never reached
+ * the client, and a streamed answer was recorded with no tokens.
+ */
 export function ollamaChunkToChat(
   line: string,
+  newCallId: () => string = () => `call_${randomUUID().replace(/-/g, '')}`,
 ): Record<string, unknown> | null {
   const trimmed = line.trim();
   if (trimmed.length === 0) return null;
@@ -198,19 +210,47 @@ export function ollamaChunkToChat(
     return null;
   }
   const p = parsed as {
-    message?: { content?: string };
+    message?: { content?: string; tool_calls?: unknown };
     done?: boolean;
     done_reason?: string;
   };
   const content = p.message?.content ?? '';
-  return {
+  const toolCalls = Array.isArray(p.message?.tool_calls)
+    ? (p.message.tool_calls as unknown[]).map((call, index) => {
+        const c = call as { function?: { name?: string; arguments?: unknown } };
+        const args = c.function?.arguments;
+        return {
+          index,
+          id: newCallId(),
+          type: 'function',
+          function: {
+            name: String(c.function?.name ?? ''),
+            arguments:
+              typeof args === 'string' ? args : JSON.stringify(args ?? {}),
+          },
+        };
+      })
+    : [];
+  const delta: Record<string, unknown> = {};
+  if (content.length > 0) delta.content = content;
+  if (toolCalls.length > 0) delta.tool_calls = toolCalls;
+  const chunk: Record<string, unknown> = {
     object: 'chat.completion.chunk',
     choices: [
       {
         index: 0,
-        delta: content.length > 0 ? { content } : {},
-        finish_reason: p.done ? ollamaFinishToChat(p.done_reason) : null,
+        delta,
+        // A call in an earlier line with a plain stop here is still a tool
+        // turn; the stream translators settle that from the calls they saw.
+        finish_reason: p.done
+          ? toolCalls.length > 0
+            ? 'tool_calls'
+            : ollamaFinishToChat(p.done_reason)
+          : null,
       },
     ],
   };
+  const usage = p.done ? ollamaUsage(parsed) : undefined;
+  if (usage) chunk.usage = usage;
+  return chunk;
 }

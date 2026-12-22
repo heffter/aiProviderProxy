@@ -5032,7 +5032,9 @@ export class Gateway {
       }
 
       if (parsed.request.stream) {
-        outHeaders['content-type'] = 'text/event-stream';
+        // The transcript is complete, but it is still an event stream to
+        // whatever sits between: no caching, no buffering (Task 98).
+        applySseHeaders(outHeaders);
         const sse = encodeChatStream(streamEventsForChatResult(result), {
           genId: this.deps.genId,
           now: this.deps.now,

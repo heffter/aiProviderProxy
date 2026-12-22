@@ -23,8 +23,11 @@ import type {
   TransportRequest,
   TransportResponse,
 } from '../types.js';
+import { classifyGenericError } from '../errors.js';
 import {
   chatToGeminiRequest,
+  geminiBlockedFinish,
+  geminiFailureNote,
   geminiFinishToChat,
   geminiResponseToChat,
   geminiUsage,
@@ -57,26 +60,10 @@ function headerValue(
 export function classifyGeminiError(
   input: ErrorClassifierInput,
 ): ErrorCategory {
-  if (input.cause) {
-    const name = (input.cause as { name?: string }).name;
-    if (name === 'AbortError') return 'client_cancelled';
-    return 'provider_connection_error';
-  }
-  switch (input.status) {
-    case 401:
-    case 403:
-      return 'provider_auth_error';
-    case 429:
-      return 'provider_rate_limited';
-    case 400:
-    case 404:
-      return 'provider_validation_error';
-    case 500:
-    case 503:
-      return 'provider_overloaded';
-    default:
-      return 'internal_error';
-  }
+  // The shared classifier (Task 98): 502, 504 and 408 are retried, fall back
+  // and count toward cooldown like every other provider's, and a timed-out
+  // request is a timeout. The gateway itself tells a client hang-up apart.
+  return classifyGenericError(input);
 }
 
 /** Extract usage (ProviderUsage) from a Gemini response body. */
@@ -89,6 +76,9 @@ export function extractGeminiUsage(body: unknown): ProviderUsage | undefined {
     inputTokens: usage.prompt_tokens,
     outputTokens: usage.completion_tokens,
     cacheReadTokens: usage.prompt_tokens_details?.cached_tokens,
+    ...(usage.completion_tokens_details
+      ? { reasoningTokens: usage.completion_tokens_details.reasoning_tokens }
+      : {}),
   };
 }
 
@@ -243,9 +233,13 @@ export function createGoogleAdapter(
           for (const part of parts) {
             const p = part as {
               text?: unknown;
+              thought?: unknown;
               functionCall?: { name?: unknown; args?: unknown };
               thoughtSignature?: unknown;
             };
+            if (p.thought === true) {
+              continue;
+            }
             if (typeof p.text === 'string') {
               text += p.text;
             } else if (p.functionCall) {
@@ -265,6 +259,13 @@ export function createGoogleAdapter(
             }
           }
         }
+        // Task 98: a blocked prompt or an unusable tool call would otherwise
+        // end the stream as an empty answer that finished normally.
+        const note = geminiFailureNote(parsed);
+        if (note) {
+          text = text.length > 0 ? `${text}\n${note}` : note;
+        }
+        const blocked = geminiBlockedFinish(parsed);
         const delta: Record<string, unknown> = {};
         if (text.length > 0) delta.content = text;
         if (toolCalls.length > 0) delta.tool_calls = toolCalls;
@@ -274,7 +275,7 @@ export function createGoogleAdapter(
           ? toolCalls.length > 0
             ? 'tool_calls'
             : geminiFinishToChat(candidate.finishReason)
-          : null;
+          : (blocked ?? null);
         const data: Record<string, unknown> = {
           object: 'chat.completion.chunk',
           choices: [{ index: 0, delta, finish_reason: finishReason }],

@@ -9,6 +9,8 @@ import {
   extractOllamaUsage,
   classifyOllamaError,
 } from '../../../src/providers/ollama/adapter.js';
+import { chatToAnthropicStream } from '../../../src/gateway/stream-pipeline.js';
+import type { StreamCompletion } from '../../../src/gateway/stream-pipeline.js';
 import {
   chatToOllamaRequest,
   ollamaResponseToChat,
@@ -193,6 +195,76 @@ describe('adapter serialize/parse/stream/classify', () => {
     ).toBe('stop');
   });
 
+  it('keeps a streamed tool call and the final token counts (Task 98)', () => {
+    const events = adapter().parseStreamEvent(
+      '{"message":{"role":"assistant","content":"","tool_calls":[' +
+        '{"function":{"name":"Read","arguments":{"path":"a.ts"}}},' +
+        '{"function":{"name":"Grep","arguments":{"q":"x"}}}]},"done":false}\n' +
+        '{"message":{"role":"assistant","content":""},"done":true,' +
+        '"done_reason":"stop","prompt_eval_count":40,"eval_count":12}\n',
+    );
+    const first = events[0].data as {
+      choices: Array<{ delta: { tool_calls: unknown[] }; finish_reason: null }>;
+      usage?: unknown;
+    };
+    expect(first.choices[0].delta.tool_calls).toEqual([
+      {
+        index: 0,
+        id: 'call_id1',
+        type: 'function',
+        function: { name: 'Read', arguments: '{"path":"a.ts"}' },
+      },
+      {
+        index: 1,
+        id: 'call_id2',
+        type: 'function',
+        function: { name: 'Grep', arguments: '{"q":"x"}' },
+      },
+    ]);
+    expect(first.usage).toBeUndefined();
+    expect((events[1].data as { usage: unknown }).usage).toEqual({
+      prompt_tokens: 40,
+      completion_tokens: 12,
+      total_tokens: 52,
+    });
+  });
+
+  it('streams an Ollama tool call to Claude Code as tool_use, with usage', async () => {
+    async function* lines(): AsyncIterable<string> {
+      yield '{"message":{"role":"assistant","content":"","tool_calls":[' +
+        '{"function":{"name":"Read","arguments":{"path":"a.ts"}}}]},"done":false}\n';
+      yield '{"message":{"role":"assistant","content":""},"done":true,' +
+        '"done_reason":"stop","prompt_eval_count":40,"eval_count":12}\n';
+    }
+    let done: StreamCompletion | undefined;
+    const out: string[] = [];
+    for await (const s of chatToAnthropicStream(lines(), {
+      adapter: adapter(),
+      model: 'qwen3',
+      onComplete: (c) => {
+        done = c;
+      },
+    })) {
+      out.push(s);
+    }
+    const events = out
+      .join('')
+      .split('\n')
+      .filter((l) => l.startsWith('data: '))
+      .map((l) => JSON.parse(l.slice(6)) as Record<string, unknown>);
+    const start = events.find(
+      (e) =>
+        e.type === 'content_block_start' &&
+        (e.content_block as { type: string }).type === 'tool_use',
+    ) as { content_block: { name: string } } | undefined;
+    expect(start?.content_block.name).toBe('Read');
+    const stop = events.find((e) => e.type === 'message_delta') as {
+      delta: { stop_reason: string };
+    };
+    expect(stop.delta.stop_reason).toBe('tool_use');
+    expect(done?.usage).toMatchObject({ inputTokens: 40, outputTokens: 12 });
+  });
+
   it('ollamaChunkToChat ignores blank/invalid lines', () => {
     expect(ollamaChunkToChat('')).toBeNull();
     expect(ollamaChunkToChat('not json')).toBeNull();
@@ -204,7 +276,12 @@ describe('adapter serialize/parse/stream/classify', () => {
       classifyOllamaError({
         cause: Object.assign(new Error(), { name: 'AbortError' }),
       }),
-    ).toBe('client_cancelled');
+      // The gateway tells a client hang-up apart itself; an abort reaching
+      // the adapter is the gateway's own request timeout (Task 98).
+    ).toBe('provider_timeout');
+    expect(classifyOllamaError({ status: 502 })).toBe('provider_overloaded');
+    expect(classifyOllamaError({ status: 504 })).toBe('provider_timeout');
+    expect(classifyOllamaError({ status: 408 })).toBe('provider_timeout');
     expect(classifyOllamaError({ cause: new Error('ECONNREFUSED') })).toBe(
       'provider_connection_error',
     );

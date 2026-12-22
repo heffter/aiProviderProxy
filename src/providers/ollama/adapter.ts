@@ -23,6 +23,7 @@ import type {
   TransportRequest,
   TransportResponse,
 } from '../types.js';
+import { classifyGenericError } from '../errors.js';
 import {
   chatToOllamaRequest,
   ollamaChunkToChat,
@@ -48,24 +49,9 @@ function headerValue(
 export function classifyOllamaError(
   input: ErrorClassifierInput,
 ): ErrorCategory {
-  if (input.cause) {
-    const name = (input.cause as { name?: string }).name;
-    if (name === 'AbortError') return 'client_cancelled';
-    return 'provider_connection_error';
-  }
-  switch (input.status) {
-    case 404:
-      return 'provider_validation_error';
-    case 400:
-      return 'provider_validation_error';
-    case 429:
-      return 'provider_rate_limited';
-    case 500:
-    case 503:
-      return 'provider_overloaded';
-    default:
-      return 'internal_error';
-  }
+  // The shared classifier (Task 98), as for Gemini: 502, 504 and 408 are
+  // retried and fall back; a timed-out request is a timeout.
+  return classifyGenericError(input);
 }
 
 /** Extract usage (ProviderUsage) from an Ollama response body. */
@@ -163,7 +149,10 @@ export function createOllamaAdapter(
       const events: StreamEvent[] = [];
       // NDJSON: one JSON object per line (no `data:` framing).
       for (const line of raw.split(/\r?\n/)) {
-        const data = ollamaChunkToChat(line);
+        const data = ollamaChunkToChat(
+          line,
+          () => `call_${genId().replace(/-/g, '')}`,
+        );
         if (data) {
           events.push({ event: 'chat.completion.chunk', data });
         }
