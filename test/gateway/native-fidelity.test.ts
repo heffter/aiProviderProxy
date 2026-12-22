@@ -198,6 +198,107 @@ describe('declared transformations', () => {
     );
   });
 
+  it('a translated route declares images moved out of a tool result (Task 97)', async () => {
+    const { gateway, sent } = harness();
+    const res = await gateway.handle(
+      post(
+        '/v1/messages',
+        JSON.stringify({
+          model: 'glm-5.2',
+          max_tokens: 64,
+          messages: [
+            { role: 'user', content: 'look' },
+            {
+              role: 'assistant',
+              content: [
+                { type: 'tool_use', id: 'toolu_1', name: 'Shot', input: {} },
+              ],
+            },
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'tool_result',
+                  tool_use_id: 'toolu_1',
+                  content: [
+                    {
+                      type: 'image',
+                      source: {
+                        type: 'base64',
+                        media_type: 'image/png',
+                        data: 'QUJD',
+                      },
+                    },
+                  ],
+                },
+                { type: 'text', text: 'describe it' },
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers[TRANSFORM_HEADER]).toBe(
+      'protocol(anthropic->openai_chat), tool_result_images(moved)',
+    );
+    const roles = (
+      JSON.parse(sent[0].body ?? '{}') as { messages: { role: string }[] }
+    ).messages.map((m) => m.role);
+    expect(roles).toEqual(['user', 'assistant', 'tool', 'user']);
+  });
+
+  const searching = (model: string) =>
+    JSON.stringify({
+      model,
+      max_tokens: 64,
+      messages: [{ role: 'user', content: 'search the web' }],
+      tools: [{ type: 'web_search_20250305', name: 'web_search' }],
+    });
+
+  it('refuses an Anthropic server tool on a translated route (Task 97)', async () => {
+    const { gateway, sent } = harness();
+    const res = await gateway.handle(
+      post('/v1/messages', searching('glm-5.2')),
+    );
+    expect(res.status).toBe(400);
+    expect(res.body).toContain('web_search_20250305');
+    expect(res.body).toContain('aipp never emulates them');
+    // Not a continuation problem: the advice for those would mislead.
+    expect(res.body).not.toContain('onBoundState');
+    expect(sent).toHaveLength(0);
+  });
+
+  it('still sends an Anthropic server tool to Anthropic, untouched', async () => {
+    const { gateway, sent } = harness();
+    const body = searching('claude-haiku-4-5');
+    const res = await gateway.handle(post('/v1/messages', body));
+    expect(res.status).toBe(200);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body).toBe(body);
+  });
+
+  it('never falls back from Anthropic to a translated hop with one', async () => {
+    const config = attestNoTraining(allowChinaHosted(defaultConfig()));
+    config.routing.mode = 'cascade';
+    (config.routing.cascade as Record<string, unknown>).models = [
+      'claude-haiku-4-5',
+      'glm-5.2',
+    ];
+    const { gateway, sent } = harness(
+      (req) =>
+        req.url.includes('anthropic.com')
+          ? { status: 429, body: '{}' }
+          : { status: 200 },
+      config,
+    );
+    const res = await gateway.handle(
+      post('/v1/messages', searching('claude-haiku-4-5')),
+    );
+    expect(res.status).toBe(429);
+    expect(sent.every((r) => r.url.includes('anthropic.com'))).toBe(true);
+  });
+
   it('a fallback hop declares the model change with its trigger', async () => {
     const config = attestNoTraining(allowChinaHosted(defaultConfig()));
     config.routing.mode = 'cascade';

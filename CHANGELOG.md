@@ -6,6 +6,17 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Tool-call translation fixes (Task 97). On a translated Messages route,
+  tool results are now sent before the user text of the same turn (Claude
+  Code's usual turn shape got a 400 from chat upstreams), array tool results
+  are joined as text instead of JSON, images in a tool result move to the
+  following user message (declared as `tool_result_images(moved)`), and
+  `is_error` is carried as a `[tool error]` prefix. On a translated
+  Responses route, parallel `function_call` items become one assistant
+  message. **Behaviour change:** a Messages request with a tool Anthropic
+  defines or runs (`web_search_20250305`, `bash_20250124`, ...) is no longer
+  sent to a translated route as a schema-less function; such routes are left
+  out, and the request fails with a 400 when no Anthropic route remains.
 - CI and repository hygiene (Task 96). Every GitHub action is pinned to a
   commit SHA (`trivy-action` was on the mutable `master` ref). CI now also
   runs the production build, `npm audit` and a Windows job, and tests the

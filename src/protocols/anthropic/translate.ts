@@ -6,6 +6,15 @@
  * response back to an Anthropic message. Tools are mapped in both directions;
  * Anthropic thinking blocks and cache_control directives are dropped for OpenAI
  * upstreams (unsupported), which is recorded so the caller can surface it.
+ *
+ * Tool results (Task 97): a chat upstream requires every `tool` message
+ * directly after the assistant message that made the calls, so the tool
+ * messages of a user turn are emitted before its text. A `tool` message holds
+ * text only, so images in a tool result move to the user message that
+ * follows, and the move is declared. Tools that Anthropic defines or runs
+ * itself (web search, bash, computer use) have no function schema and are
+ * never sent to a chat upstream; the gateway keeps such requests off
+ * translated routes.
  */
 
 import type {
@@ -54,6 +63,109 @@ export interface TranslatedRequest {
   body: OpenAIChatBody;
   droppedThinking: boolean;
   droppedCacheControl: boolean;
+  /** Types of the Anthropic-defined tools left out of `body.tools`. */
+  droppedAnthropicTools: string[];
+  /** Changes to declare in `x-aipp-transform`, beyond the protocol change. */
+  transforms: string[];
+}
+
+/** Declared when a tool result's images were moved to the user message. */
+export const TOOL_RESULT_IMAGES_TRANSFORM = 'tool_result_images(moved)';
+/** Declared when Anthropic-defined tools were left out of the request. */
+export const ANTHROPIC_TOOLS_TRANSFORM = 'anthropic_tools(dropped)';
+/** Starts the text of a tool result the client marked `is_error`. */
+export const TOOL_ERROR_PREFIX = '[tool error] ';
+/** Stands in a tool message for images that moved to the user message. */
+export const TOOL_IMAGE_NOTE = '[image attached in the following user message]';
+
+interface TranslateNotes {
+  droppedThinking: boolean;
+  droppedCacheControl: boolean;
+  movedToolResultImages: boolean;
+}
+
+/**
+ * The `type` of each tool Anthropic defines itself: server tools it runs
+ * (`web_search_20250305`, `code_execution_...`) and client tools whose schema
+ * only it knows (`bash_20250124`, `computer_...`). A client's own tool has no
+ * `type` or `custom`. None of these can be offered to another vendor's model
+ * as a function, because there is no schema to send and nobody to run them.
+ */
+export function anthropicDefinedTools(tools: unknown): string[] {
+  if (!Array.isArray(tools)) {
+    return [];
+  }
+  return tools
+    .filter(
+      (t): t is Record<string, unknown> => t !== null && typeof t === 'object',
+    )
+    .filter((t) => typeof t.type === 'string' && t.type !== 'custom')
+    .map((t) => t.type as string);
+}
+
+/** An Anthropic image block as a chat image part, when it carries one. */
+function imagePart(block: ContentBlock): OpenAIContentPart | undefined {
+  const source = block.source as
+    | { type?: string; data?: string; media_type?: string; url?: string }
+    | undefined;
+  if (source?.data) {
+    return {
+      type: 'image_url',
+      image_url: {
+        url: `data:${source.media_type ?? 'image/png'};base64,${source.data}`,
+      },
+    };
+  }
+  if (source?.type === 'url' && typeof source.url === 'string') {
+    return { type: 'image_url', image_url: { url: source.url } };
+  }
+  return undefined;
+}
+
+/**
+ * A tool result as chat can carry it: the text for the `tool` message and
+ * the images, which a `tool` message cannot hold. Text blocks are joined; a
+ * block of another kind is kept as JSON so nothing disappears silently.
+ */
+function toolResultContent(block: ContentBlock): {
+  text: string;
+  images: OpenAIContentPart[];
+} {
+  const images: OpenAIContentPart[] = [];
+  const texts: string[] = [];
+  const content = block.content;
+  if (typeof content === 'string') {
+    texts.push(content);
+  } else if (Array.isArray(content)) {
+    for (const part of content as unknown[]) {
+      if (part === null || typeof part !== 'object') {
+        continue;
+      }
+      const p = part as ContentBlock;
+      if (p.type === 'text' && typeof p.text === 'string') {
+        texts.push(p.text);
+      } else if (p.type === 'image') {
+        const image = imagePart(p);
+        if (image) {
+          images.push(image);
+        }
+      } else {
+        texts.push(JSON.stringify(p));
+      }
+    }
+  } else if (content !== undefined && content !== null) {
+    texts.push(JSON.stringify(content));
+  }
+  if (images.length > 0) {
+    texts.push(TOOL_IMAGE_NOTE);
+  }
+  const text = texts.join('\n');
+  // Chat has no error flag on a tool message; the model must still be told.
+  return {
+    text:
+      block.is_error === true ? `${TOOL_ERROR_PREFIX}${text}`.trimEnd() : text,
+    images,
+  };
 }
 
 function systemToText(system: unknown): string | undefined {
@@ -76,7 +188,7 @@ function hasCacheControl(blocks: ContentBlock[]): boolean {
 
 function translateMessage(
   message: MessageInput,
-  notes: { droppedThinking: boolean; droppedCacheControl: boolean },
+  notes: TranslateNotes,
 ): OpenAIMessage[] {
   if (typeof message.content === 'string') {
     return [{ role: message.role, content: message.content }];
@@ -90,6 +202,8 @@ function translateMessage(
   const parts: OpenAIContentPart[] = [];
   const toolCalls: OpenAIToolCall[] = [];
   const toolMessages: OpenAIMessage[] = [];
+  // Images taken out of tool results; they lead the user message below.
+  const toolImages: OpenAIContentPart[] = [];
 
   for (const block of blocks) {
     switch (block.type) {
@@ -99,15 +213,9 @@ function translateMessage(
         }
         break;
       case 'image': {
-        const source = block.source as
-          { data?: string; media_type?: string } | undefined;
-        if (source?.data) {
-          parts.push({
-            type: 'image_url',
-            image_url: {
-              url: `data:${source.media_type ?? 'image/png'};base64,${source.data}`,
-            },
-          });
+        const image = imagePart(block);
+        if (image) {
+          parts.push(image);
         }
         break;
       }
@@ -121,16 +229,16 @@ function translateMessage(
           },
         });
         break;
-      case 'tool_result':
+      case 'tool_result': {
+        const result = toolResultContent(block);
         toolMessages.push({
           role: 'tool',
           tool_call_id: String(block.tool_use_id ?? ''),
-          content:
-            typeof block.content === 'string'
-              ? block.content
-              : JSON.stringify(block.content ?? ''),
+          content: result.text,
         });
+        toolImages.push(...result.images);
         break;
+      }
       case 'thinking':
       case 'redacted_thinking':
         notes.droppedThinking = true;
@@ -140,7 +248,15 @@ function translateMessage(
     }
   }
 
-  const out: OpenAIMessage[] = [];
+  if (toolImages.length > 0) {
+    notes.movedToolResultImages = true;
+    parts.unshift(...toolImages);
+  }
+
+  // Tool messages first: a chat upstream answers 400 when anything stands
+  // between an assistant's tool_calls and their results, and Claude Code
+  // sends reminder text in the same user turn as the results.
+  const out: OpenAIMessage[] = [...toolMessages];
   if (parts.length > 0 || toolCalls.length > 0) {
     const msg: OpenAIMessage = { role: message.role };
     if (parts.length > 0) {
@@ -152,7 +268,6 @@ function translateMessage(
     }
     out.push(msg);
   }
-  out.push(...toolMessages);
   return out;
 }
 
@@ -166,6 +281,7 @@ function translateTools(
     .filter(
       (t): t is Record<string, unknown> => t !== null && typeof t === 'object',
     )
+    .filter((t) => typeof t.type !== 'string' || t.type === 'custom')
     .map((t) => ({
       type: 'function' as const,
       function: {
@@ -188,6 +304,9 @@ function translateToolChoice(choice: unknown): unknown {
   if (c.type === 'any') {
     return 'required';
   }
+  if (c.type === 'none') {
+    return 'none';
+  }
   if (c.type === 'tool' && c.name) {
     return { type: 'function', function: { name: c.name } };
   }
@@ -199,7 +318,11 @@ export function anthropicToOpenAIRequest(
   request: ParsedMessagesRequest,
   model: string,
 ): TranslatedRequest {
-  const notes = { droppedThinking: false, droppedCacheControl: false };
+  const notes: TranslateNotes = {
+    droppedThinking: false,
+    droppedCacheControl: false,
+    movedToolResultImages: false,
+  };
   const messages: OpenAIMessage[] = [];
 
   if (
@@ -220,6 +343,8 @@ export function anthropicToOpenAIRequest(
   }
 
   const raw = request.raw;
+  const droppedAnthropicTools = anthropicDefinedTools(request.tools);
+  const tools = translateTools(request.tools);
   const body: OpenAIChatBody = {
     model,
     messages,
@@ -228,8 +353,12 @@ export function anthropicToOpenAIRequest(
     ...(typeof raw.temperature === 'number'
       ? { temperature: raw.temperature }
       : {}),
-    ...(request.tools ? { tools: translateTools(request.tools) } : {}),
-    ...(translateToolChoice(raw.tool_choice) !== undefined
+    // An empty tools array is itself a 400 at some upstreams.
+    ...(tools && tools.length > 0 ? { tools } : {}),
+    // A choice without tools is a 400; it goes when every tool was dropped.
+    ...(tools &&
+    tools.length > 0 &&
+    translateToolChoice(raw.tool_choice) !== undefined
       ? { tool_choice: translateToolChoice(raw.tool_choice) }
       : {}),
   };
@@ -238,6 +367,11 @@ export function anthropicToOpenAIRequest(
     body,
     droppedThinking: notes.droppedThinking,
     droppedCacheControl: notes.droppedCacheControl,
+    droppedAnthropicTools,
+    transforms: [
+      ...(notes.movedToolResultImages ? [TOOL_RESULT_IMAGES_TRANSFORM] : []),
+      ...(droppedAnthropicTools.length > 0 ? [ANTHROPIC_TOOLS_TRANSFORM] : []),
+    ],
   };
 }
 

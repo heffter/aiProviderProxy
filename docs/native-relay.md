@@ -36,7 +36,39 @@ changed top-level fields, with the cause where aipp knows it:
 | `<field>`                                                                         | Any other changed field, named as it is.                                                                     |
 | `protocol(<from>-><to>)`                                                          | A translated route, for example `protocol(anthropic->openai_chat)`. Always set on translated routes.         |
 
+| `tool_result_images(moved)` | A translated Messages route moved the images of a tool result into the user message that follows it (see below). |
+
 An untransformed native route has no `x-aipp-transform` header.
+
+## Tool calls on translated routes
+
+A Chat Completions upstream is stricter about tool calls than the Messages
+and Responses APIs. aipp reshapes the conversation so that such an upstream
+accepts it (Task 97):
+
+- **Tool results come first.** Claude Code puts tool results and its own
+  reminder text into one user turn. A chat upstream requires every `tool`
+  message directly after the assistant message that made the calls, so the
+  `tool` messages are sent first and the rest of the turn after them as a
+  `user` message.
+- **One assistant message per turn.** Codex sends parallel calls as separate
+  `function_call` items. They become one assistant message with several
+  `tool_calls`, attached to the assistant text that precedes them, if any.
+- **Tool result content.** Text blocks are joined with a line break. A `tool`
+  message can hold text only, so an image in a tool result moves to the
+  following `user` message; the `tool` message says so, and the response
+  carries `tool_result_images(moved)`. A result marked `is_error` starts with
+  `[tool error]`, because chat has no error flag. A block of another kind is
+  kept as JSON text.
+- **Tools only Anthropic has.** A tool with a `type` other than `custom`
+  (`web_search_20250305`, `code_execution_...`, `bash_20250124`,
+  `computer_...`) is defined or run by Anthropic and has no schema to give
+  another vendor's model. A request that carries one is served only by a
+  direct Anthropic route: translated hops are left out of the fallback list,
+  and when no Anthropic route remains the request fails with a 400 that names
+  the tool. aipp does not drop the tool silently, because the model would
+  then answer as if it had searched. This matches hosted tools on
+  `/v1/responses`, which are never emulated either.
 
 ## Upstream errors
 

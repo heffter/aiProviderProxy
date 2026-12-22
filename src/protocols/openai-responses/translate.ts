@@ -184,6 +184,20 @@ export function responsesToChatBody(
     messages.push({ role: 'system', content: request.instructions });
   }
   for (const item of request.input) {
+    // Chat has one assistant message per turn, holding its text and every
+    // tool call. Responses has one item per call, and Codex sends parallel
+    // calls as consecutive items; a chat upstream answers 400 to
+    // `assistant(call 1), assistant(call 2), tool, tool` (Task 97). Reasoning
+    // items produce no message, so they do not break a run of calls.
+    const last = messages[messages.length - 1];
+    if (item.type === 'function_call' && last?.role === 'assistant') {
+      (last.tool_calls ??= []).push({
+        id: item.call_id,
+        type: 'function',
+        function: { name: item.name, arguments: item.arguments },
+      });
+      continue;
+    }
     messages.push(...inputItemToChat(item));
   }
 

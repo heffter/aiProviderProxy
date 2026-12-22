@@ -5,6 +5,11 @@
 import { describe, it, expect } from 'vitest';
 import { parseMessagesRequest } from '../../../src/protocols/anthropic/messages-request.js';
 import {
+  ANTHROPIC_TOOLS_TRANSFORM,
+  TOOL_ERROR_PREFIX,
+  TOOL_IMAGE_NOTE,
+  TOOL_RESULT_IMAGES_TRANSFORM,
+  anthropicDefinedTools,
   anthropicToOpenAIRequest,
   openAIFinishToAnthropicStop,
   openAIResponseToAnthropic,
@@ -106,10 +111,14 @@ describe('anthropicToOpenAIRequest', () => {
   });
 
   it('maps tool_choice auto/any', () => {
+    // A choice needs tools: without any, a chat upstream answers 400, so the
+    // translation leaves the choice out (Task 97).
+    const tools = [{ name: 'f', input_schema: { type: 'object' } }];
     expect(
       anthropicToOpenAIRequest(
         parse({
           messages: [{ role: 'user', content: 'x' }],
+          tools,
           tool_choice: { type: 'auto' },
         }),
         'm',
@@ -119,11 +128,22 @@ describe('anthropicToOpenAIRequest', () => {
       anthropicToOpenAIRequest(
         parse({
           messages: [{ role: 'user', content: 'x' }],
+          tools,
           tool_choice: { type: 'any' },
         }),
         'm',
       ).body.tool_choice,
     ).toBe('required');
+    expect(
+      'tool_choice' in
+        anthropicToOpenAIRequest(
+          parse({
+            messages: [{ role: 'user', content: 'x' }],
+            tool_choice: { type: 'auto' },
+          }),
+          'm',
+        ).body,
+    ).toBe(false);
   });
 
   it('drops thinking and cache_control with notes', () => {
@@ -148,6 +168,315 @@ describe('anthropicToOpenAIRequest', () => {
     expect(result.droppedCacheControl).toBe(true);
     // thinking content is not forwarded
     expect(JSON.stringify(result.body)).not.toContain('secret reasoning');
+  });
+});
+
+// Task 97. The shapes are what Claude Code sends: results of parallel tool
+// calls and reminder text share one user turn; a screenshot or file read
+// returns an image inside the tool result.
+describe('tool results on a translated route (Task 97)', () => {
+  const calls = {
+    role: 'assistant',
+    content: [
+      { type: 'text', text: 'Reading both files.' },
+      { type: 'tool_use', id: 'toolu_a', name: 'Read', input: { path: 'a' } },
+      { type: 'tool_use', id: 'toolu_b', name: 'Read', input: { path: 'b' } },
+    ],
+  };
+
+  it('puts every tool message before the user text of the same turn', () => {
+    const { body, transforms } = anthropicToOpenAIRequest(
+      parse({
+        messages: [
+          { role: 'user', content: 'compare a and b' },
+          calls,
+          {
+            role: 'user',
+            content: [
+              { type: 'tool_result', tool_use_id: 'toolu_a', content: 'AAA' },
+              { type: 'tool_result', tool_use_id: 'toolu_b', content: 'BBB' },
+              {
+                type: 'text',
+                text: '<system-reminder>todo list is empty</system-reminder>',
+              },
+              { type: 'text', text: 'and summarize' },
+            ],
+          },
+        ],
+      }),
+      'glm-5.2',
+    );
+    expect(body.messages).toEqual([
+      { role: 'user', content: 'compare a and b' },
+      {
+        role: 'assistant',
+        content: 'Reading both files.',
+        tool_calls: [
+          {
+            id: 'toolu_a',
+            type: 'function',
+            function: { name: 'Read', arguments: '{"path":"a"}' },
+          },
+          {
+            id: 'toolu_b',
+            type: 'function',
+            function: { name: 'Read', arguments: '{"path":"b"}' },
+          },
+        ],
+      },
+      { role: 'tool', tool_call_id: 'toolu_a', content: 'AAA' },
+      { role: 'tool', tool_call_id: 'toolu_b', content: 'BBB' },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: '<system-reminder>todo list is empty</system-reminder>',
+          },
+          { type: 'text', text: 'and summarize' },
+        ],
+      },
+    ]);
+    expect(transforms).toEqual([]);
+  });
+
+  it('joins the text blocks of an array result instead of sending JSON', () => {
+    const { body } = anthropicToOpenAIRequest(
+      parse({
+        messages: [
+          calls,
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'toolu_a',
+                content: [
+                  { type: 'text', text: 'line 1' },
+                  { type: 'text', text: 'line 2' },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+      'glm-5.2',
+    );
+    expect(body.messages[1]).toEqual({
+      role: 'tool',
+      tool_call_id: 'toolu_a',
+      content: 'line 1\nline 2',
+    });
+  });
+
+  it('moves an image result to the user message and declares it', () => {
+    const { body, transforms } = anthropicToOpenAIRequest(
+      parse({
+        messages: [
+          calls,
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'toolu_a',
+                content: [
+                  { type: 'text', text: 'screenshot taken' },
+                  {
+                    type: 'image',
+                    source: {
+                      type: 'base64',
+                      media_type: 'image/jpeg',
+                      data: 'QUJDREVGRw==',
+                    },
+                  },
+                ],
+              },
+              { type: 'text', text: 'what is on it?' },
+            ],
+          },
+        ],
+      }),
+      'gpt-4o',
+    );
+    expect(body.messages.slice(1)).toEqual([
+      {
+        role: 'tool',
+        tool_call_id: 'toolu_a',
+        content: `screenshot taken\n${TOOL_IMAGE_NOTE}`,
+      },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'image_url',
+            image_url: { url: 'data:image/jpeg;base64,QUJDREVGRw==' },
+          },
+          { type: 'text', text: 'what is on it?' },
+        ],
+      },
+    ]);
+    // The base64 never lands in the text of a tool message.
+    expect(JSON.stringify(body.messages[1])).not.toContain('QUJDREVGRw');
+    expect(transforms).toEqual([TOOL_RESULT_IMAGES_TRANSFORM]);
+  });
+
+  it('adds a user message for an image result that came without text', () => {
+    const { body } = anthropicToOpenAIRequest(
+      parse({
+        messages: [
+          calls,
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'toolu_a',
+                content: [
+                  {
+                    type: 'image',
+                    source: { type: 'url', url: 'https://example.com/a.png' },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+      'gpt-4o',
+    );
+    expect(body.messages.slice(1)).toEqual([
+      { role: 'tool', tool_call_id: 'toolu_a', content: TOOL_IMAGE_NOTE },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'image_url',
+            image_url: { url: 'https://example.com/a.png' },
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('tells the model a tool failed, with or without a message', () => {
+    const { body } = anthropicToOpenAIRequest(
+      parse({
+        messages: [
+          calls,
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'toolu_a',
+                is_error: true,
+                content: 'ENOENT: no such file',
+              },
+              { type: 'tool_result', tool_use_id: 'toolu_b', is_error: true },
+            ],
+          },
+        ],
+      }),
+      'glm-5.2',
+    );
+    expect(body.messages[1].content).toBe(
+      `${TOOL_ERROR_PREFIX}ENOENT: no such file`,
+    );
+    expect(body.messages[2].content).toBe(TOOL_ERROR_PREFIX.trimEnd());
+  });
+
+  it('keeps a result block of an unknown kind as JSON text', () => {
+    const { body } = anthropicToOpenAIRequest(
+      parse({
+        messages: [
+          calls,
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'toolu_a',
+                content: [{ type: 'tool_reference', tool_name: 'Grep' }],
+              },
+            ],
+          },
+        ],
+      }),
+      'glm-5.2',
+    );
+    expect(body.messages[1].content).toBe(
+      '{"type":"tool_reference","tool_name":"Grep"}',
+    );
+  });
+});
+
+describe('tools Anthropic defines itself (Task 97)', () => {
+  const webSearch = { type: 'web_search_20250305', name: 'web_search' };
+  const own = {
+    name: 'Read',
+    description: 'read a file',
+    input_schema: { type: 'object', properties: {} },
+  };
+
+  it('tells them from the client own tools', () => {
+    expect(
+      anthropicDefinedTools([
+        own,
+        { ...own, type: 'custom' },
+        webSearch,
+        { type: 'bash_20250124', name: 'bash' },
+      ]),
+    ).toEqual(['web_search_20250305', 'bash_20250124']);
+    expect(anthropicDefinedTools(undefined)).toEqual([]);
+  });
+
+  it('never offers one to a chat upstream as a function without a schema', () => {
+    const { body, droppedAnthropicTools, transforms } =
+      anthropicToOpenAIRequest(
+        parse({
+          messages: [{ role: 'user', content: 'hi' }],
+          tools: [own, webSearch],
+        }),
+        'gpt-4o',
+      );
+    expect(body.tools).toEqual([
+      {
+        type: 'function',
+        function: {
+          name: 'Read',
+          description: 'read a file',
+          parameters: { type: 'object', properties: {} },
+        },
+      },
+    ]);
+    expect(droppedAnthropicTools).toEqual(['web_search_20250305']);
+    expect(transforms).toEqual([ANTHROPIC_TOOLS_TRANSFORM]);
+  });
+
+  it('sends no tools and no tool_choice when none is left', () => {
+    const { body } = anthropicToOpenAIRequest(
+      parse({
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [webSearch],
+        tool_choice: { type: 'any' },
+      }),
+      'gpt-4o',
+    );
+    expect('tools' in body).toBe(false);
+    expect('tool_choice' in body).toBe(false);
+  });
+
+  it('maps tool_choice none', () => {
+    const { body } = anthropicToOpenAIRequest(
+      parse({
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [own],
+        tool_choice: { type: 'none' },
+      }),
+      'gpt-4o',
+    );
+    expect(body.tool_choice).toBe('none');
   });
 });
 

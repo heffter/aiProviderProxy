@@ -20,11 +20,12 @@ Ground rules kept overnight:
 
 ## Task log
 
-| Task | Result                                                                                                                                                                      | Commit               |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
-| 93   | Done. Host, Origin and Content-Type guard on the listener; dashboard escaping and CSP; 400 on a malformed run id.                                                           | `e2fff14`            |
-| 94   | Done. Proxy cancels upstream on hang-up; server certificate renewal; IP exclusion on new authorities; Codex path strips the gateway token; optional private-tunnel refusal. | `79dcb75`            |
-| 95   | Done. Invalid JSON config is fatal; state directory and files private on Windows; doctor check; atomic, link-safe writes of other tools' settings.                          | `4b38806`, `c4f2375` |
+| Task | Result                                                                                                                                                                                   | Commit               |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| 93   | Done. Host, Origin and Content-Type guard on the listener; dashboard escaping and CSP; 400 on a malformed run id.                                                                        | `e2fff14`            |
+| 94   | Done. Proxy cancels upstream on hang-up; server certificate renewal; IP exclusion on new authorities; Codex path strips the gateway token; optional private-tunnel refusal.              | `79dcb75`            |
+| 95   | Done. Invalid JSON config is fatal; state directory and files private on Windows; doctor check; atomic, link-safe writes of other tools' settings.                                       | `4b38806`, `c4f2375` |
+| 96   | Done. CI actions pinned, build + audit + Windows job added, lint and typecheck cover all of src, fork leftovers out of configs, semver advisory fixed. File removals wait for the owner. | `7710655`            |
 
 ## Decisions taken
 
@@ -137,6 +138,36 @@ Ground rules kept overnight:
 - **`npm audit` moderate finding fixed, not waived.** One lockfile line; the
   installed `semver` moved to a patched release.
 
+### Task 97: tool-call translation
+
+- **Anthropic-defined tools: refuse the route, do not drop the tool.** The
+  task allowed either. I chose refusal because the Responses surface already
+  has that rule for hosted tools ("the gateway never emulates hosted tools"),
+  and because a dropped `web_search` makes the model answer from memory as if
+  it had searched. The refusal is per hop: translated hops leave the
+  candidate list before dispatch, so Anthropic is still tried, and a failure
+  there cannot fall back onto a translated hop. **Consequence for overflow:**
+  when Claude Code's WebSearch sub-request (the only request of it that
+  carries `web_search`) is routed to a non-Claude model, it fails with a
+  clear 400 instead of returning invented results. With Bedrock and Vertex as
+  first overflow targets (Task 107) this matters less; whether those accept
+  the tool is checked there.
+- **Images in tool results move to the next user message.** A chat `tool`
+  message holds text only. The alternatives were to drop the image (loses
+  what the model asked for) or to leave base64 in the text (what happened
+  before: large, costly, unreadable to the model). The move is declared in
+  `x-aipp-transform`. A model without vision still gets a 400 from its
+  provider, as it already does for an image in a normal user turn.
+- **`is_error` becomes a `[tool error]` prefix.** Chat has no such field. I
+  found no agreed convention to follow, so this wording is mine.
+- **Assistant text plus calls become one chat message on the Responses path.**
+  Not only consecutive calls are merged: a call that follows assistant text
+  joins that message. That is the chat form of one turn, and stricter
+  providers reject two assistant messages in a row.
+- **`tool_choice` is left out when no tool is sent.** An older unit test sent
+  a choice without tools; I gave that fixture a tool and added the no-tools
+  case, because upstreams answer 400 to a choice without tools.
+
 ## Waiting for the owner
 
 - **Files to retire from the repository (Task 96).** Leftovers of the upstream
@@ -157,6 +188,14 @@ Ground rules kept overnight:
   `content-type: application/json` gets 415 (Task 93).
 
 ## Open concerns
+
+- **Found during Task 97, not fixed there.** (1) On a translated Messages
+  route, history blocks of Anthropic server tools (`server_tool_use`,
+  `web_search_tool_result`) from an earlier native turn are dropped without
+  a declaration. (2) On `/v1/responses`, a `function_call_output` whose
+  `output` is a list (text and image parts) is still turned into a JSON
+  string by the parser, the same defect Task 97 fixed for Messages. Both go
+  into the conformance suite (Task 101) as failing cases to fix there.
 
 - **My mistake in commit `4b38806` (Task 95).** I ran Prettier over all of
   `docs/` and staged with `git add -u`, so table re-alignment in four

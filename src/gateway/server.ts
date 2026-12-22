@@ -93,6 +93,7 @@ import {
 } from '../routing/session.js';
 import {
   anthropicError,
+  anthropicDefinedTools,
   anthropicToOpenAIRequest,
   encodeAnthropicStream,
   openAIResponseToAnthropic,
@@ -102,6 +103,7 @@ import {
   type AnthropicErrorEnvelope,
   type AnthropicErrorType,
   type ParsedMessagesRequest,
+  type TranslatedRequest,
 } from '../protocols/anthropic/index.js';
 import type { TokemetryOutbox } from '../integrations/tokemetry/index.js';
 import {
@@ -1268,9 +1270,16 @@ export class Gateway {
     native: (provider: string) => boolean,
     exclusions: string[],
     credentialOf?: (hop: RoutingHop, primary: boolean) => CredentialClass,
+    /** Another reason to keep a hop out, as the text to report (Task 97). */
+    unfit?: (hop: RoutingHop) => string | undefined,
   ): RoutingHop[] {
     const kept: RoutingHop[] = [];
     for (const [i, hop] of hops.entries()) {
+      const reason = unfit?.(hop);
+      if (reason !== undefined) {
+        exclusions.push(reason);
+        continue;
+      }
       // Only the first hop dispatched may carry the client's key (Task 33).
       const decision = this.continuationCheck(
         guard,
@@ -2854,7 +2863,22 @@ export class Gateway {
         primary,
         requestedProvider: this.requestedProvider(route),
       }).credentialClass;
+    // Task 97: tools Anthropic defines or runs itself (web search, bash,
+    // computer use) exist only on a native route. A translated hop would have
+    // to drop them, and the model would answer as if it had searched; like
+    // hosted tools on the Responses surface, they are never faked.
+    const anthropicTools = anthropicDefinedTools(parsed.request.tools);
+    const unfit = (h: RoutingHop): string | undefined =>
+      anthropicTools.length > 0 && h.provider !== 'anthropic'
+        ? `Anthropic tools (${anthropicTools.join(', ')}) cannot run on ` +
+          `${h.provider} (translated route)`
+        : undefined;
     const admissible = (h: RoutingHop): boolean => {
+      const reason = unfit(h);
+      if (reason !== undefined) {
+        exclusions.push(reason);
+        return false;
+      }
       const d = this.continuationCheck(
         guard,
         h,
@@ -2880,6 +2904,7 @@ export class Gateway {
       (provider) => provider === 'anthropic',
       exclusions,
       credentialOf,
+      unfit,
     );
     if (queue.length === 0) {
       const attempt = ctx.startAttempt({
@@ -2902,7 +2927,11 @@ export class Gateway {
       return errorResponse(
         anthropicError(
           'invalid_request_error',
-          continuationMessage(exclusions),
+          anthropicTools.length > 0
+            ? `No route can serve this request: ${exclusions.join('; ')}. ` +
+                'Tools that Anthropic defines or runs are available only on ' +
+                'a direct Anthropic route; aipp never emulates them.'
+            : continuationMessage(exclusions),
         ),
       );
     }
@@ -3177,6 +3206,9 @@ export class Gateway {
         routing: routingCtx,
       });
 
+      const translated = verbatim
+        ? undefined
+        : anthropicToOpenAIRequest(parsed.request, hop.model);
       const providerRequest: CanonicalProviderRequest = verbatim
         ? {
             model: hop.model,
@@ -3199,8 +3231,10 @@ export class Gateway {
               withStreamUsage(
                 {
                   ...withChatMaxTokensField(
-                    anthropicToOpenAIRequest(parsed.request, hop.model)
-                      .body as unknown as Record<string, unknown>,
+                    (translated as TranslatedRequest).body as unknown as Record<
+                      string,
+                      unknown
+                    >,
                     adapter,
                   ),
                   stream: parsed.request.stream,
@@ -3245,7 +3279,10 @@ export class Gateway {
         : {
             body: serialized.body ?? '',
             preserved: false,
-            transforms: [protocolTransform('anthropic', upstreamProtocol)],
+            transforms: [
+              protocolTransform('anthropic', upstreamProtocol),
+              ...(translated?.transforms ?? []),
+            ],
           };
       transforms = [...outbound.transforms, ...declared];
 

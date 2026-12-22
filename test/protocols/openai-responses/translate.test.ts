@@ -26,6 +26,114 @@ function parse(body: Record<string, unknown>) {
 
 const caps = { reasoningCapable: true, toolsCapable: true };
 
+// Task 97. Codex sends the calls of one turn as consecutive items, with
+// reasoning items between them, and the assistant's text as its own item.
+describe('responsesToChatBody: parallel tool calls (Task 97)', () => {
+  const call = (id: string, path: string) => ({
+    type: 'function_call',
+    call_id: id,
+    name: 'shell',
+    arguments: `{"cmd":"cat ${path}"}`,
+  });
+  const output = (id: string, text: string) => ({
+    type: 'function_call_output',
+    call_id: id,
+    output: text,
+  });
+  const toolCall = (id: string, path: string) => ({
+    id,
+    type: 'function',
+    function: { name: 'shell', arguments: `{"cmd":"cat ${path}"}` },
+  });
+  const user = {
+    type: 'message',
+    role: 'user',
+    content: [{ type: 'input_text', text: 'compare a and b' }],
+  };
+
+  it('puts the calls of one turn in one assistant message', () => {
+    const body = responsesToChatBody(
+      parse({
+        input: [
+          user,
+          { type: 'reasoning', id: 'rs_1', summary: [] },
+          call('call_a', 'a'),
+          { type: 'reasoning', id: 'rs_2', summary: [] },
+          call('call_b', 'b'),
+          output('call_a', 'AAA'),
+          output('call_b', 'BBB'),
+        ],
+      }),
+      'glm-5.2',
+      { provider: 'zai', ...caps },
+    );
+    expect(body.messages).toEqual([
+      { role: 'user', content: 'compare a and b' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [toolCall('call_a', 'a'), toolCall('call_b', 'b')],
+      },
+      { role: 'tool', tool_call_id: 'call_a', content: 'AAA' },
+      { role: 'tool', tool_call_id: 'call_b', content: 'BBB' },
+    ]);
+  });
+
+  it('attaches the calls to the assistant text that announced them', () => {
+    const body = responsesToChatBody(
+      parse({
+        input: [
+          user,
+          {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: 'Reading both.' }],
+          },
+          call('call_a', 'a'),
+          call('call_b', 'b'),
+          output('call_a', 'AAA'),
+          output('call_b', 'BBB'),
+        ],
+      }),
+      'glm-5.2',
+      { provider: 'zai', ...caps },
+    );
+    expect(body.messages.slice(1)).toEqual([
+      {
+        role: 'assistant',
+        content: 'Reading both.',
+        tool_calls: [toolCall('call_a', 'a'), toolCall('call_b', 'b')],
+      },
+      { role: 'tool', tool_call_id: 'call_a', content: 'AAA' },
+      { role: 'tool', tool_call_id: 'call_b', content: 'BBB' },
+    ]);
+  });
+
+  it('keeps calls of different turns in different assistant messages', () => {
+    const body = responsesToChatBody(
+      parse({
+        input: [
+          user,
+          call('call_a', 'a'),
+          output('call_a', 'AAA'),
+          call('call_b', 'b'),
+          output('call_b', 'BBB'),
+        ],
+      }),
+      'glm-5.2',
+      { provider: 'zai', ...caps },
+    );
+    expect(body.messages.map((m) => m.role)).toEqual([
+      'user',
+      'assistant',
+      'tool',
+      'assistant',
+      'tool',
+    ]);
+    expect(body.messages[3].tool_calls).toEqual([toolCall('call_b', 'b')]);
+  });
+});
+
 describe('responsesToChatBody — messages', () => {
   it('maps instructions and a string input to system + user messages', () => {
     const body = responsesToChatBody(
