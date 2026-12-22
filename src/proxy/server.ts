@@ -27,6 +27,11 @@ import net from 'node:net';
 import tls from 'node:tls';
 import type { AddressInfo } from 'node:net';
 import { timingSafeEqualStr } from '../config/security.js';
+import {
+  EgressBlockedError,
+  createGuardedLookup,
+  isBlockedAddress,
+} from '../net/egress.js';
 import { issueServerCert, type IssuedCert } from './certs.js';
 
 /** Paths sent to the aipp gateway instead of Anthropic. */
@@ -34,6 +39,12 @@ export const GATEWAY_PATHS: ReadonlySet<string> = new Set([
   '/v1/messages',
   '/v1/messages/count_tokens',
 ]);
+
+const DAY_MS = 86_400_000;
+/** Default validity of a per-host server certificate. */
+const DEFAULT_LEAF_DAYS = 30;
+/** Default lead time for re-issuing a server certificate. */
+const DEFAULT_LEAF_RENEW_BEFORE_DAYS = 7;
 
 /** The username in the proxy URL; the token is the password. */
 export const PROXY_USER = 'aipp';
@@ -56,6 +67,20 @@ export interface ClaudeProxyOptions {
   upstream?: { port?: number; ca?: string; host?: string };
   /** One line per event; never receives a header or body. */
   log?: (line: string) => void;
+  /**
+   * Refuse CONNECT tunnels to private, loopback and link-local addresses.
+   * Set when the proxy listens off loopback: there it would otherwise lend a
+   * remote caller this machine's view of the local network. On a loopback
+   * bind every caller is already a local process with that reach, so the
+   * default is to tunnel anything.
+   */
+  refusePrivateTunnels?: boolean;
+  /** Validity of the per-host server certificate, in days. */
+  leafDays?: number;
+  /** Re-issue a server certificate this many days before it expires. */
+  leafRenewBeforeDays?: number;
+  /** Clock, for tests. */
+  now?: () => Date;
 }
 
 /** A running proxy. */
@@ -93,15 +118,45 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
   const gateway = new URL(options.gatewayUrl);
   const intercept = new Set(options.interceptHosts);
 
-  // One TLS context per intercepted host, from a fresh short-lived certificate.
-  const contexts = new Map<string, tls.SecureContext>();
+  const now = options.now ?? (() => new Date());
+  const leafDays = options.leafDays ?? DEFAULT_LEAF_DAYS;
+  const renewBeforeMs =
+    (options.leafRenewBeforeDays ?? DEFAULT_LEAF_RENEW_BEFORE_DAYS) * DAY_MS;
+
+  // One TLS context per intercepted host, from a short-lived certificate
+  // that is re-issued before it expires: the gateway runs as a service for
+  // longer than any one certificate lives (Task 94).
+  const contexts = new Map<
+    string,
+    { context: tls.SecureContext; renewAt: number }
+  >();
+  const contextFor = (host: string): tls.SecureContext | undefined => {
+    if (!intercept.has(host)) {
+      return undefined;
+    }
+    const at = now();
+    const held = contexts.get(host);
+    if (held && at.getTime() < held.renewAt) {
+      return held.context;
+    }
+    const leaf = issueServerCert(options.authority, host, leafDays, at);
+    const context = tls.createSecureContext({
+      key: leaf.keyPem,
+      cert: leaf.certPem,
+    });
+    contexts.set(host, {
+      context,
+      renewAt: at.getTime() + leafDays * DAY_MS - renewBeforeMs,
+    });
+    if (held) {
+      log(`${host} server certificate re-issued`);
+    }
+    return context;
+  };
   for (const host of intercept) {
-    const leaf = issueServerCert(options.authority, host);
-    contexts.set(
-      host,
-      tls.createSecureContext({ key: leaf.keyPem, cert: leaf.certPem }),
-    );
+    contextFor(host);
   }
+  const guardedLookup = createGuardedLookup();
 
   /** Relay a request decrypted from an intercepted connection. */
   function relay(
@@ -175,6 +230,15 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
     }
     up.on('error', onError);
     req.on('error', () => up.destroy());
+    // Cancellation (Task 94): when Claude Code hangs up before the response
+    // is complete (Esc mid-stream), drop the upstream request too. Without
+    // this the gateway never learns the client left and the model keeps
+    // generating, and billing, to the end.
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        up.destroy();
+      }
+    });
     req.pipe(up);
   }
 
@@ -261,7 +325,7 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
       return;
     }
     const server = port === 443 ? inner.get(host) : undefined;
-    const context = contexts.get(host);
+    const context = server ? contextFor(host) : undefined;
     if (server && context) {
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       const secure = new tls.TLSSocket(client, {
@@ -276,18 +340,42 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
       server.emit('connection', secure);
       return;
     }
-    const upstream = net.connect(port, host, () => {
-      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-      if (head.length > 0) {
-        upstream.write(head);
-      }
-      upstream.pipe(client);
-      client.pipe(upstream);
-    });
+    if (options.refusePrivateTunnels && isBlockedAddress(host)) {
+      log(`CONNECT ${host}:${port} refused 403 (private address)`);
+      client.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+    const upstream = net.connect(
+      {
+        port,
+        host,
+        // A name that resolves to a private address is refused as well.
+        ...(options.refusePrivateTunnels
+          ? { lookup: guardedLookup as unknown as net.LookupFunction }
+          : {}),
+      },
+      () => {
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (head.length > 0) {
+          upstream.write(head);
+        }
+        upstream.pipe(client);
+        client.pipe(upstream);
+      },
+    );
     upstream.on('error', (err: NodeJS.ErrnoException) => {
-      log(`CONNECT ${host}:${port} failed ${err.code ?? 'error'}`);
+      const refused = err instanceof EgressBlockedError;
+      log(
+        refused
+          ? `CONNECT ${host}:${port} refused 403 (private address)`
+          : `CONNECT ${host}:${port} failed ${err.code ?? 'error'}`,
+      );
       if (client.writable) {
-        client.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+        client.end(
+          refused
+            ? 'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n'
+            : 'HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n',
+        );
       }
     });
     client.on('close', () => upstream.destroy());

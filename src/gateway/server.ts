@@ -5140,6 +5140,18 @@ export class Gateway {
       );
       return;
     }
+    // The gateway token never leaves the gateway (Task 94): the text
+    // surfaces strip it in handle(); this raw path must do the same before
+    // the client's headers are forwarded to chatgpt.com.
+    const kept = stripGatewayToken(
+      req.headers as Record<string, string>,
+      this.accessToken,
+    );
+    for (const name of Object.keys(req.headers)) {
+      if (!(name in kept)) {
+        delete req.headers[name];
+      }
+    }
     handleCodexPassthrough(req, res, {
       maxBytes,
       onWindows: (snapshot) =>

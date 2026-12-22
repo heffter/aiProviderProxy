@@ -25,6 +25,7 @@
 import { join } from 'node:path';
 
 import { configHome, type Config } from '../config/index.js';
+import { isLoopbackHost } from '../config/loader.js';
 import { resolveCredential, resolveSecret } from '../config/credentials.js';
 import { configureSqlite } from '../ops/sqlite.js';
 import { PRODUCT_NAME, PRODUCT_VERSION } from '../identity.js';
@@ -636,6 +637,9 @@ export function createGatewayRuntime(
       interceptHosts: INTERCEPT_HOSTS,
       gatewayUrl: `http://${target.includes(':') ? `[${target}]` : target}:${gatewayPort}`,
       ...(gatewayToken ? { gatewayToken } : {}),
+      // Off loopback the proxy must not lend remote callers this machine's
+      // view of the local network (Task 94).
+      refusePrivateTunnels: !isLoopbackHost(config.proxy.host),
     });
     try {
       const bound = await proxy.listen();

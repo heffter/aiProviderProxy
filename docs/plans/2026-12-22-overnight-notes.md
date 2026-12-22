@@ -20,8 +20,9 @@ Ground rules kept overnight:
 
 ## Task log
 
-| Task | Result | Commit |
-| ---- | ------ | ------ |
+| Task | Result                                                                                                            | Commit    |
+| ---- | ----------------------------------------------------------------------------------------------------------------- | --------- |
+| 93   | Done. Host, Origin and Content-Type guard on the listener; dashboard escaping and CSP; 400 on a malformed run id. | `e2fff14` |
 
 ## Decisions taken
 
@@ -55,6 +56,36 @@ Ground rules kept overnight:
   AI (25 minutes, and it once lost a concurrent write). Task Master gets the
   status changes only.
 
+### Task 94: proxy fixes
+
+- **Private tunnel targets are refused only off loopback, which today never
+  happens.** The review called tunnels to private addresses a weakness. On
+  checking, the proxy refuses to start on a non-loopback host, and on loopback
+  every caller is a local process that can already reach those addresses
+  directly. Refusing them would break git, npm or curl calls to LAN hosts made
+  from this repo (Claude Code hands the proxy settings to every child process)
+  and gain nothing. The refusal is built and tested as an option
+  (`refusePrivateTunnels`) and switched on automatically for a non-loopback
+  bind, in case that restriction is ever lifted.
+- **Renewal lead time 7 days on a 30-day certificate**, re-issued lazily on
+  the next connection. Both are options with these defaults; not exposed in
+  `config.json`, because nothing about them is site-specific.
+- **IP exclusion applies to new authorities only.** The authority on disk was
+  created before tonight and is valid for 10 years. Rotating it changes the
+  file Claude Code trusts and needs `aipp connect claude` again plus a
+  restart, so I did not rotate it. See "Waiting for the owner".
+- `issueServerCert` now writes an IP subject name when given an IP literal.
+  That exists so the test can prove the exclusion with a real handshake.
+
 ## Waiting for the owner
+
+- **Rotate the proxy authority** to pick up the IP exclusion (Task 94):
+  `aipp proxy init --rotate`, then `aipp connect claude` for each scope, then
+  restart the gateway and Claude Code. Low urgency: it only matters if
+  `ca.key` is stolen.
+- **Rebuild and restart the gateway** to make tonight's changes live
+  (`npm run build`, then stop the `aipp.js start` process; the supervisor
+  restarts it). After the restart a client that POSTs without
+  `content-type: application/json` gets 415 (Task 93).
 
 ## Open concerns

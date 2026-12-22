@@ -192,7 +192,7 @@ describe('codex pass-through through the listener', () => {
     });
     gateways.push(gateway);
     const { host, port } = await gateway.listen();
-    const post = (path: string) =>
+    const post = (path: string, extra: Record<string, string> = {}) =>
       new Promise<{
         status: number;
         headers: IncomingHttpHeaders;
@@ -210,6 +210,7 @@ describe('codex pass-through through the listener', () => {
               'content-encoding': 'gzip',
               'content-type': 'application/json',
               'x-aipp-project': 'secret-project',
+              ...extra,
             },
           },
           (res) => {
@@ -271,6 +272,21 @@ describe('codex pass-through through the listener', () => {
     expect(res.status).toBe(403);
     expect(res.body.toString()).toContain('subscriptionPassthrough');
     expect(seen).toHaveLength(0);
+  });
+
+  it('never forwards the gateway token, however the client sent it (Task 94)', async () => {
+    const { post, seen } = await setup((c) => {
+      c.server = { ...c.server, host: '0.0.0.0' };
+      c.server.accessToken = 'gw-token-for-test';
+    });
+    const res = await post('/backend-api/codex/responses', {
+      'x-api-key': 'gw-token-for-test',
+    });
+    expect(res.status).toBe(200);
+    expect(seen[0].headers['x-api-key']).toBeUndefined();
+    expect(JSON.stringify(seen[0].headers)).not.toContain('gw-token-for-test');
+    // The client's own ChatGPT credential still goes through.
+    expect(seen[0].headers.authorization).toBe('Bearer chatgpt-oauth-token');
   });
 
   it('needs the gateway token off loopback', async () => {

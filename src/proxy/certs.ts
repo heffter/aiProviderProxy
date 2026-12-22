@@ -13,6 +13,7 @@
  * P-256, signatures ECDSA with SHA-256.
  */
 
+import { isIP } from 'node:net';
 import {
   createHash,
   createPrivateKey,
@@ -124,6 +125,11 @@ const KU = { digitalSignature: 0, keyCertSign: 5, cRLSign: 6 } as const;
 
 /** A dNSName GeneralName, `[2]` implicit IA5String. */
 const dnsName = (host: string) => tlv(0x82, Buffer.from(host, 'ascii'));
+/** GeneralName iPAddress [7] for one IPv4 literal (tests of the constraint). */
+const ipAddressName = (ip: string) =>
+  tlv(0x87, Buffer.from(ip.split('.').map((part) => Number(part))));
+/** GeneralName iPAddress [7] covering every address: address 0, mask 0. */
+const ipRange = (bytes: 4 | 16) => tlv(0x87, Buffer.alloc(bytes * 2));
 
 function name(cn: string): Buffer {
   return seq(set(seq(oid(OID.commonName), utf8(cn))));
@@ -218,10 +224,16 @@ export function createAuthority(
       ),
       extension(OID.keyUsage, true, keyUsage([KU.keyCertSign, KU.cRLSign])),
       // permittedSubtrees [0] { GeneralSubtree { dNSName } ... }
+      // excludedSubtrees [1] { every IPv4 and IPv6 address }: a name type
+      // with no constraint is unconstrained (RFC 5280 4.2.1.10), so without
+      // this a stolen key could sign a certificate for an IP address.
       extension(
         OID.nameConstraints,
         true,
-        seq(tlv(0xa0, ...hosts.map((h) => seq(dnsName(h))))),
+        seq(
+          tlv(0xa0, ...hosts.map((h) => seq(dnsName(h)))),
+          tlv(0xa1, seq(ipRange(4)), seq(ipRange(16))),
+        ),
       ),
       extension(OID.subjectKeyId, false, octets(id)),
     ],
@@ -258,7 +270,11 @@ export function issueServerCert(
       extension(OID.basicConstraints, true, seq()),
       extension(OID.keyUsage, true, keyUsage([KU.digitalSignature])),
       extension(OID.extKeyUsage, false, seq(oid(OID.serverAuth))),
-      extension(OID.subjectAltName, false, seq(dnsName(host))),
+      extension(
+        OID.subjectAltName,
+        false,
+        seq(isIP(host) ? ipAddressName(host) : dnsName(host)),
+      ),
       // keyIdentifier [0] implicit OCTET STRING
       extension(
         OID.authorityKeyId,

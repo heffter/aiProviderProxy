@@ -6,6 +6,13 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Claude Code proxy fixes (Task 94). Cancelling in Claude Code (Esc) now
+  cancels the request at the gateway and at Anthropic; before, generation ran
+  to the end. The proxy re-issues its 30-day server certificate 7 days before
+  expiry, so a long-running gateway no longer fails TLS after a month. A new
+  authority also excludes every IP address (existing ones get this with
+  `aipp proxy init --rotate`). The Codex pass-through never forwards the
+  gateway token, in whichever header the client sent it.
 - Browser-attack guard on the listener (Task 93). A loopback gateway now
   refuses requests whose `Host` is not a loopback name (DNS rebinding, 403),
   requests carrying a foreign `Origin` (cross-site, 403) and POST requests
