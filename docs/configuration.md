@@ -443,6 +443,8 @@ utilization from subscription responses and alert at these percentages.
 | `subscriptionWindows.enabled`    | `true`     | Track window utilization.                                         |
 | `subscriptionWindows.thresholds` | `[80, 95]` | Percentages (above 0, up to 100; at least one) at which to alert. |
 | `subscriptionWindows.writeIntervalMs` | `60000` | The least time between two writes of unchanged readings, in ms. A change in a window is written without waiting for it. |
+| `subscriptionWindows.desktopNotifications.enabled` | `false` | Show a notification on this machine's desktop when a window crosses a threshold. Local only; see [subscription-windows.md](subscription-windows.md#on-the-desktop-task-116). |
+| `subscriptionWindows.desktopNotifications.timeoutSeconds` | `15` | Seconds the notification program may run before it is stopped (1-120). |
 
 See [subscription-windows.md](subscription-windows.md).
 

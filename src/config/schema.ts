@@ -946,6 +946,19 @@ export const subscriptionWindowsSchema = z
      * ms (Task 113). A change in a window is written without waiting.
      */
     writeIntervalMs: z.number().int().min(0).default(60_000),
+    /**
+     * Show a notification on this machine's desktop when a window crosses
+     * one of `thresholds` (Task 116). Off by default. Local only: it
+     * starts a program of the operating system and sends nothing.
+     */
+    desktopNotifications: z
+      .object({
+        enabled: z.boolean().default(false),
+        /** Seconds the notification program may run before it is stopped. */
+        timeoutSeconds: z.number().int().min(1).max(120).default(15),
+      })
+      .strict()
+      .prefault({}),
   })
   .passthrough();
 

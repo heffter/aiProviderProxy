@@ -45,6 +45,7 @@ Ground rules kept overnight:
 | 113  | Done. One retention (`logs.retentionDays` 90, `logs.maxBytes` 256 MiB) for the routing, window-burn and shadow logs, pruned by the running gateway with the history log's streamed rewrite. History, routing, burn and shadow logs and the window readings file are written by a buffered asynchronous writer and flushed on stop. Anomaly repetition check counts cached tokens; buffer size, alert retention and the window write interval are config. | `215966b` |
 | 114  | Done, in five commits. One SQLite migration mechanism on `user_version` for all seven stores. Provider adapters share one header lookup, SSE splitter and health probe, and a health check needs a 2xx answer to a request that carries the key. A provider can be defined in config (`providers.<id>.kind: "openai-compatible"`); the routing policy still applies to it. `cli.ts` is split into ten command modules with one option reader; behaviour pinned by 61 argument lists written against the old code first. Dead code decided case by case: one getter removed, `updateConfig` and `healthCheck` kept for Task 115, sixteen test-only exports listed for the owner. Found and fixed a build failure I introduced in Task 109 (`npm run build` exited 2); the gate now checks the production compiler settings. | `ed47478`, `dc4fabf`, `704b0d0`, `73dd178`, `b424ca1` |
 | 115  | Done, in four commits. `GET /readyz` reports whether the gateway can do its work (stores, price snapshot, proxy certificate, outbox). `GET /metrics` gives local metrics in the Prometheus text format, with a cap on the number of series. The running gateway takes valid changes from its configuration file for an allow-list of settings and names the rest as waiting for a restart; an invalid file changes nothing. `aipp doctor` checks the Node.js version, the configuration file, the proxy certificate, the price snapshot's age, unpriced models seen and the outbox, and `--check-providers` asks each provider whether the gateway's own key works. Not tried against the live gateway or real providers: see the Task 115 section. | `3614475`, `ff35aed`, `ca79115`, `140671c` |
+| 116  | Done, in three commits. Each subscription window gets a forecast (holds until its reset, or runs out and when) in `aipp quota status`, the dashboard and `/api/subscription-windows`, from the damped projection the routing already uses; the method was chosen by comparing four on the recorded log, and `aipp window-burn --forecast-check` repeats the comparison. `aipp statusline` prints one line for Claude Code's status line and starts in 0.3 s instead of 1.8 s. An optional desktop notification shows a crossed threshold locally. The 7-day forecast is rough (33 points mean error on two finished windows) and the docs say so. | `acd92d3`, `2e6a794`, (this commit) |
 
 ## Decisions taken
 
@@ -1232,6 +1233,32 @@ Committed in parts, each with the gate green.
   - **I did not change your Claude Code settings.** The two lines to add
     are in docs/integrations/claude-code.md. They need the rebuilt
     package to be installed first.
+- **Desktop notification.** Off by default. Decisions:
+  - **No new dependency.** The common package for this (node-notifier)
+    ships binaries and had a command-injection advisory
+    (GHSL-2020-373). I used what each system ships: Windows PowerShell
+    5.1 with the toast types, `osascript`, `notify-send`. The research
+    confirmed the PowerShell app id and the `on run argv` pattern.
+  - **Text never becomes a command.** The script is a constant, sent
+    base64-encoded on Windows; the text arrives as environment variables
+    or separate arguments and is escaped for XML inside the script.
+  - **It rides on the existing threshold alerts** (same thresholds, once
+    per window, threshold and reset), and adds the forecast to the text.
+    I did not add a separate "projected to run out" trigger: with the
+    7-day forecast as rough as measured, it would cry wolf.
+  - **I sent one real test notification on this machine** at about
+    09:20 to check the Windows command ("aipp: test notification").
+    Windows accepted it (exit code 0 in 0.87 s). I cannot see the
+    screen, so I do not know that it was displayed; if you saw it or
+    find it in the notification centre, that part works.
+  - **Not tried on macOS or Linux.** Only the command that is built is
+    tested there.
+  - A gateway that runs as a Windows service in session 0 cannot show
+    toasts on your desktop. Yours runs in your session today; the docs
+    name the limit.
+- **Task 116 as a whole**: the forecast is in `aipp quota status`, the
+  dashboard and the API; pacing is the `pace` value in the API (use
+  against an even pace); the status line and the notification are done.
 
 ## Waiting for the owner
 

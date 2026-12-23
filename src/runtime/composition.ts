@@ -103,6 +103,11 @@ import {
   type ReadinessProbe,
 } from '../ops/readiness/readiness.js';
 import { planReload } from '../config/reload.js';
+import {
+  createDesktopNotifier,
+  type DesktopNotification,
+} from '../ops/notify/desktop.js';
+import { thresholdNotification } from '../ops/subscription/forecast.js';
 import { ConfigWatcher, type ApplyResult } from '../config/watch.js';
 import {
   MetricsRegistry,
@@ -166,6 +171,12 @@ export interface RuntimeOptions {
   warn?: (message: string) => void;
   /** Start the Claude Code proxy with the gateway (default true; tests off). */
   startProxy?: boolean;
+  /**
+   * Shows a desktop notification (Task 116). Defaults to the operating
+   * system's own when `subscriptionWindows.desktopNotifications.enabled`
+   * is on; tests inject a recorder.
+   */
+  desktopNotify?: (notification: DesktopNotification) => void;
   /**
    * The file the configuration was loaded from (Task 115). When given and
    * `server.configReload.enabled` is on, a serving runtime watches it and
@@ -546,6 +557,16 @@ export function createGatewayRuntime(
   // Readings come from responses the client receives anyway; nothing is sent
   // unless the Tokemetry limit push above is on.
   let subscriptionWindows: SubscriptionWindowTracker | undefined;
+  const desktopNotify =
+    options.desktopNotify ??
+    (config.subscriptionWindows.desktopNotifications.enabled
+      ? createDesktopNotifier({
+          timeoutMs:
+            config.subscriptionWindows.desktopNotifications.timeoutSeconds *
+            1000,
+          warn,
+        })
+      : undefined);
   if (config.subscriptionWindows.enabled) {
     subscriptionWindows = new SubscriptionWindowTracker({
       file: dataFile(WINDOWS_FILE, home),
@@ -573,6 +594,10 @@ export function createGatewayRuntime(
             `(threshold ${a.threshold}%)`,
         );
         alerts?.fireSubscriptionWindow(a);
+        // Task 116: the same crossing on the desktop, when asked for.
+        if (desktopNotify) {
+          desktopNotify(thresholdNotification(a, now()));
+        }
       },
     });
   }

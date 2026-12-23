@@ -182,6 +182,45 @@ subscription ([provider-limits.md](provider-limits.md)).
 `subscriptionWindows` is on by default. Turning it off stops the readings,
 the warnings and the quota section.
 
+### On the desktop (Task 116)
+
+The same crossing can be shown as a notification on the desktop of the
+machine the gateway runs on. It is off by default:
+
+```jsonc
+{
+  "subscriptionWindows": {
+    "desktopNotifications": { "enabled": true },
+  },
+}
+```
+
+```text
+aipp: Claude 7d window at 91%
+Past the 80% mark. Resets in 3d 0h. At this pace it runs out in about 16h 37m.
+```
+
+- It is shown once per window, threshold and reset, like the other
+  warnings, and uses the same thresholds.
+- Nothing leaves the machine. The gateway starts a program of the
+  operating system: Windows PowerShell 5.1 with the system's toast
+  notifications on Windows, `osascript` on macOS, `notify-send` elsewhere
+  (when it is installed).
+- The text is handed to that program as data (an environment variable or
+  a separate argument), never as part of a command.
+- On Windows the notification is filed under "Windows PowerShell", whose
+  app id every installation has. If notifications are turned off for it
+  in the Windows settings, or Focus is on, nothing is shown.
+- A gateway that runs as a service in another session than your desktop
+  cannot reach your desktop; the notification then does not appear.
+- When the program is missing or fails, the gateway says so once in its
+  log and carries on. Requests are never affected.
+- The setting takes effect at the next start of the gateway.
+
+Tried on Windows 11 only: the system accepted the notification. macOS and
+Linux use the documented commands and are covered by tests of the command
+that is built, not by a run on those systems.
+
 ## Window burn (Task 72)
 
 Does a window fill by what a turn would cost at list price, by tokens, or by

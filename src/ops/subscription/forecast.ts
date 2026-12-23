@@ -181,6 +181,62 @@ export function forecastText(forecast: WindowForecast, now: number): string {
   }
 }
 
+/** A threshold crossing, as far as the notification text needs it. */
+export interface CrossedThreshold {
+  provider?: string;
+  window: string;
+  /** The crossed threshold, percent. */
+  threshold: number;
+  /** Fraction used when crossed, 0..1. */
+  utilization: number;
+  resetsAt?: number;
+}
+
+/**
+ * The title and body of a notification about a crossed threshold: the
+ * reading, when the window resets, and where it is heading.
+ */
+export function thresholdNotification(
+  crossed: CrossedThreshold,
+  now: number,
+): { title: string; body: string } {
+  const plan =
+    crossed.provider === undefined || crossed.provider === 'anthropic'
+      ? 'Claude'
+      : crossed.provider;
+  const percent = Math.round(crossed.utilization * 100);
+  const forecast = forecastWindow(
+    {
+      window: crossed.window,
+      utilization: crossed.utilization,
+      ...(crossed.resetsAt !== undefined ? { resetsAt: crossed.resetsAt } : {}),
+    },
+    now,
+    now,
+  );
+  const sentences = [
+    `Past the ${crossed.threshold}% mark.`,
+    ...(crossed.resetsAt !== undefined && crossed.resetsAt > now
+      ? [`Resets in ${durationText(crossed.resetsAt - now)}.`]
+      : []),
+  ];
+  if (forecast.state === 'runs-out') {
+    sentences.push(
+      `At this pace it runs out in about ${durationText((forecast.exhaustsAt ?? now) - now)}.`,
+    );
+  } else if (forecast.state === 'exhausted') {
+    sentences.push('It is used up.');
+  } else if (forecast.state === 'holds') {
+    sentences.push(
+      `Projected at about ${Math.round((forecast.projectedAtReset ?? crossed.utilization) * 100)}% at reset.`,
+    );
+  }
+  return {
+    title: `aipp: ${plan} ${crossed.window} window at ${percent}%`,
+    body: sentences.join(' '),
+  };
+}
+
 // --- Checking the forecast against what happened -----------------------------
 
 /** One reading of the window-burn log, as far as the check needs it. */

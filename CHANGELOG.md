@@ -6,6 +6,10 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Desktop notification when a subscription window crosses a threshold
+  (Task 116), with the forecast in its text. Off by default
+  (`subscriptionWindows.desktopNotifications.enabled`). Local only: it
+  starts a program of the operating system and sends nothing.
 - `aipp statusline` (Task 116): one line with the subscription windows
   (use, time to reset, or when a window is projected to run out), the
   model of the newest request and the month's overflow spend, for Claude
