@@ -108,9 +108,9 @@ without guessing.
 | Stage | What                                                                                                                                                                   | State           |
 | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
 | 1     | Canonical request model; readers for Messages, Chat and Responses; writers for chat, Anthropic, Gemini and Ollama; the gateway's request translation goes through them | built, Task 110 |
-| 2     | Canonical response model for complete (non-streamed) answers                                                                                                           | Task 131        |
+| 2     | Canonical response model for complete (non-streamed) answers                                                                                                           | built, Task 131 |
 | 3     | Canonical stream events in place of chat chunks between upstream decoders and client encoders                                                                          | Task 132        |
-| 4     | Use it: documents, structured output, thinking and cache hints on the pairs that can carry them                                                                        | Task 125        |
+| 4     | Use it: documents, structured output, thinking and cache hints on the pairs that can carry them                                                                        | built, Task 125 |
 
 The request side is first because every loss in the table above is on the
 request side.
@@ -134,13 +134,10 @@ request side.
 - A provider request carries the canonical request (`canonical`) to an
   adapter that writes its own protocol. A Messages or Responses request
   for a Gemini or Ollama model no longer passes through a chat body.
-- Not yet read into their canonical fields, and therefore still declared as
-  dropped where they were before: a Messages `document` block and
-  `output_config`, a Responses `input_file` and `text.format`. Reading
-  them is the first step of Task 125, because carrying them is a feature
-  that the model catalogue must gate.
-- The response side is unchanged: a translated answer still becomes a
-  `chat.completion` object, and streams are still translated pairwise.
+- Documents and output formats are read into their canonical fields since
+  Task 125 and carried where the target takes them.
+- Complete answers go through the canonical response since Task 131 (see
+  the update below); streams are still translated pairwise.
 
 ## Consequences
 

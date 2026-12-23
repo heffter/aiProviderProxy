@@ -59,7 +59,7 @@ Ground rules kept overnight:
 | 138  | Done. Reasoning text in unstreamed Messages answers from every chat provider, not Z.ai only. | `34428ef` |
 | 137  | Done. `tools.clients.<label>`: a tool policy per local key, which a client header cannot change. | `83e2041` |
 | 135  | Codex part done: `aipp connect codex --key-env NAME`. The Claude Code part waits for the owner. | `6283060` |
-| 131  | Done. Canonical response model: one reader per upstream, one writer per client. No behaviour change; the translation matrix is byte-identical. | (this commit) |
+| 131  | Done. Canonical response model: one reader per upstream, one writer per client. No behaviour change; the translation matrix is byte-identical. | `4c23740` |
 
 ## Decisions taken
 
