@@ -6,6 +6,14 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- `aipp stop [--force] [--timeout SECONDS]` (Task 128): stops the running
+  gateway from another process in the same orderly way as a stop signal,
+  and returns when it has stopped. This is the first orderly stop on
+  Windows besides `Ctrl+C` in the gateway's own terminal. The gateway
+  writes `gateway-control.token` (owner-only) into the state directory
+  when it starts listening; `POST /api/shutdown` refuses a caller without
+  the token of that run. See "Stopping and restarting the gateway" in
+  `docs/operator.md`.
 - Outbound secret scan (Task 120): before a request goes to a provider
   other than the one it named (a fallback, a cascade, an overflow
   route), the gateway looks for key-shaped text: provider API keys,

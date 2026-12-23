@@ -67,6 +67,11 @@ import {
 } from '../ops/limits/provider-limits.js';
 import { SHADOW_FILE, ShadowRecorder } from '../routing/dynamic-shadow.js';
 import {
+  newControlToken,
+  removeControlFile,
+  writeControlFile,
+} from './control.js';
+import {
   SECRET_SCAN_FILE,
   SecretScanRecorder,
 } from '../routing/secret-scan.js';
@@ -221,6 +226,13 @@ export interface GatewayRuntime {
    * promise, and with `force` it ends the wait for running requests.
    */
   stop(options?: { force?: boolean }): Promise<void>;
+  /**
+   * Be told when a stop is asked for over the gateway's port (Task 128,
+   * `aipp stop`). Whoever owns the process registers here and stops the
+   * runtime, as it does for a stop signal. Without a listener the runtime
+   * stops itself.
+   */
+  onStopRequest(listener: (force: boolean) => void): void;
 }
 
 /** Join a base URL and a path without doubling or dropping the separator. */
@@ -840,6 +852,10 @@ export function createGatewayRuntime(
     }
   }
 
+  // Task 128: the token of this run, and who wants to hear a stop request.
+  const controlToken = newControlToken();
+  const stopListeners: Array<(force: boolean) => void> = [];
+
   // --- Compose the gateway ---------------------------------------------------
   // Live mode keeps the shadow log: `aipp savings` reads it either way.
   const shadowRecorder =
@@ -939,6 +955,19 @@ export function createGatewayRuntime(
     ...(shadowRecorder ? { dynamicShadow: shadowRecorder } : {}),
     ...(sessionClassRecorder ? { sessionClasses: sessionClassRecorder } : {}),
     secretScans: secretScanRecorder,
+    // Task 128: `aipp stop` presents this token to stop the gateway.
+    control: {
+      token: controlToken,
+      requestStop: (force) => {
+        if (stopListeners.length === 0) {
+          void runtime.stop({ force }).catch(() => undefined);
+          return;
+        }
+        for (const listener of stopListeners) {
+          listener(force);
+        }
+      },
+    },
     ...(overflowSpend
       ? {
           overflowSpend,
@@ -1100,6 +1129,21 @@ export function createGatewayRuntime(
         pruneTimer.unref?.();
       }
       await startProxy(bound.host, bound.port);
+      // Task 128: where `aipp stop` finds this gateway. Not being able to
+      // write it costs the stop command, not the gateway.
+      try {
+        writeControlFile(home, {
+          pid: process.pid,
+          host: bound.host,
+          port: bound.port,
+          token: controlToken,
+          startedAt: new Date(now()).toISOString(),
+        });
+      } catch (err) {
+        warn(
+          `control file not written, aipp stop will not find this gateway: ${String(err)}`,
+        );
+      }
       if (
         options.configFile &&
         config.server.configReload.enabled &&
@@ -1136,6 +1180,9 @@ export function createGatewayRuntime(
       }
       stopping ??= shutDown();
       return stopping;
+    },
+    onStopRequest(listener) {
+      stopListeners.push(listener);
     },
   };
 
@@ -1251,6 +1298,13 @@ export function createGatewayRuntime(
       } catch {
         // Best-effort: a failed close must not block the rest of teardown.
       }
+    }
+    // Last (Task 128): `aipp stop` waits for this file to go, and by then
+    // everything is written and closed.
+    try {
+      removeControlFile(home, controlToken);
+    } catch {
+      // A file that stays is recognised as stale by its dead process id.
     }
   };
   return runtime;

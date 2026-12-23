@@ -273,10 +273,10 @@ install for you; see [connect.md](connect.md).
 
 ## Stopping and restarting the gateway
 
-A stop is orderly when the process receives a stop signal: `Ctrl+C`
-(SIGINT) in its terminal on any platform, SIGTERM from `systemctl stop`,
-`launchctl` or `kill`, `Ctrl+Break` on Windows, or its terminal closing.
-The gateway then:
+A stop is orderly when it is asked for with `aipp stop`, or when the
+process receives a stop signal: `Ctrl+C` (SIGINT) in its terminal on any
+platform, SIGTERM from `systemctl stop`, `launchctl` or `kill`,
+`Ctrl+Break` on Windows, or its terminal closing. The gateway then:
 
 1. Stops accepting connections, on the gateway port and on the Claude Code
    proxy port. A request that still arrives on a kept-alive connection is
@@ -294,6 +294,56 @@ The gateway then:
 A second stop signal during step 2 ends the wait and goes to step 3; it does
 not skip step 4. With `shutdownGraceSeconds: 0` running requests are cut at
 once.
+
+### `aipp stop`
+
+```
+aipp stop [--force] [--timeout SECONDS]
+```
+
+Stops the running gateway from any terminal, on every platform, and
+returns when it has stopped. It does what one stop signal does;
+`--force` does what a second signal does (running requests are cut at
+once, step 4 still runs). The command prints what the gateway is waiting
+for:
+
+```
+stopping the gateway (pid 18244, port 4100): waiting for 2 running request(s), up to 30 s
+stopped
+```
+
+It waits for the grace period plus 20 seconds, or for `--timeout`
+seconds, and exits 1 if the gateway is still there by then. Exit code 0
+means the process has written everything and closed its files.
+
+A gateway that is already stopping has closed its port, so it cannot be
+asked anything more: a second `aipp stop`, with or without `--force`,
+only waits for it. Decide on `--force` with the first call.
+
+How it works: when the gateway starts listening it writes
+`gateway-control.token` into the state directory, readable by the owner
+only (`aipp doctor` checks it with the other private files). The file
+holds the port, the process id and a random token made for that run.
+`aipp stop` sends the token to `POST /api/shutdown` on the gateway's
+port; the gateway refuses the route without it, so a web page or another
+user of the machine cannot stop the gateway. Off loopback the route needs
+the gateway access token as well. The file is removed as the last step of
+the stop. After a kill it stays behind; `aipp stop` then reports that
+the gateway of the file is not running, and the next start replaces it.
+`aipp stop` looks in the state directory of its own environment
+(`AIPP_HOME`), so it stops the gateway that uses the same one.
+
+What happens after the stop depends on how the gateway was started:
+
+| Started by                                   | After `aipp stop`                                                        |
+| -------------------------------------------- | ------------------------------------------------------------------------ |
+| `aipp start` in a terminal                   | Stays stopped.                                                           |
+| `aipp service install` on Windows            | The supervisor starts it again within a minute: this is the restart.     |
+| `aipp service install` on macOS (launchd)    | launchd starts it again (`KeepAlive`): this is the restart.              |
+| `aipp service install` on Linux (systemd)    | Stays stopped (`Restart=on-failure`); `systemctl --user restart` instead. |
+
+To stop a Windows install for good, run `aipp service uninstall` first
+(the supervisor ends within a minute of it) and then `aipp stop`.
 
 What a stream that is cut, or a request that arrives during the restart,
 looks like to the client:
@@ -321,9 +371,8 @@ process without a signal: nothing above runs. Events already recorded are
 safe, because each is committed to the outbox database before it is
 exported. What is lost is the final usage event of every stream running at
 that moment; its budget reservation stays open and is counted at its
-reserved amount. On Windows there is currently no way for another process
-to stop the gateway in an orderly way; use `Ctrl+C` in the gateway's own
-terminal when one exists.
+reserved amount. On Windows use `aipp stop` instead of these; it is the
+only orderly stop there besides `Ctrl+C` in the gateway's own terminal.
 
 The service definitions that `aipp service template` prints give the
 gateway 60 seconds to stop before it is killed (`TimeoutStopSec` for

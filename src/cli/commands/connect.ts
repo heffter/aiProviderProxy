@@ -389,7 +389,7 @@ export function cmdService(
       io.out(
         sub === 'install'
           ? 'The gateway now starts at logon and is started now.'
-          : 'Removed. A running gateway keeps running until stopped or logoff.',
+          : 'Removed. A running gateway keeps running until logoff; aipp stop ends it in an orderly way.',
       );
       return 0;
     } catch (err) {

@@ -23,6 +23,7 @@ import { BIN_NAME, DISPLAY_NAME, PRODUCT_NAME } from '../identity.js';
 import { configPath } from '../config/index.js';
 import { type CliDeps, defaultIO } from './shared.js';
 import { cmdVersion, cmdStart } from './commands/start.js';
+import { cmdStop } from './commands/stop.js';
 import { cmdConfigShow, cmdContentLog, cmdMigrate } from './commands/config.js';
 import { cmdPreset } from './commands/preset.js';
 import { cmdTokemetry } from './commands/tokemetry.js';
@@ -56,6 +57,7 @@ export {
 /** Commands available on the new CLI surface. */
 export const COMMANDS = [
   'start',
+  'stop',
   'config',
   'content-log',
   'tokemetry',
@@ -92,6 +94,7 @@ function helpText(): string {
     '',
     'Commands:',
     '  start                     Start the gateway',
+    '  stop [--force]            Stop the running gateway in an orderly way',
     '  config show               Print the effective config with secrets redacted',
     '  config schema             Print the JSON Schema of config.json for editors',
     '  content-log on|off|status Toggle or show request/response content logging',
@@ -169,6 +172,8 @@ export async function runCli(
   switch (command) {
     case 'start':
       return cmdStart(args, io, deps);
+    case 'stop':
+      return cmdStop(args, io, deps.configFile, deps.stop);
     case 'config':
       if (args[0] === 'show') {
         return cmdConfigShow(io, file);

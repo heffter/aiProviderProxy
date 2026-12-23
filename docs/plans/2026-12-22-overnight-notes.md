@@ -50,7 +50,8 @@ Ground rules kept overnight:
 | 118  | Done. Cache-health monitor per session: share of the prompt read from cache over the last 6 cached requests; alert below 40% (log, alert webhook, optional desktop notification) with the likely cause. Shown in `aipp quota status`, the dashboard and `/api/cache-health`. Defaults set from recorded history. | `764506f` |
 | 119  | Done in three commits. Request override headers (`x-aipp-model`, `x-aipp-cache`, `x-aipp-fallback`, `x-aipp-dynamic`, per request or kept for the session); named routing presets with `aipp preset`, switchable while the gateway runs; session classes in shadow mode with `aipp policy classes`. A stale-pin bug in hot reload found and fixed on the way. Live session-class routing is Task 134. | aeb3a36, a386d6e, fe83266 |
 | 127  | Done. `integrations.tokemetry.batchMaxBytes` and `queueMaxBytes` are enforced instead of removed: exports are split by request size; a full outbox sheds exported rows, then refuses new events with a count and a warning. The Tokemetry commands and doctor now read the outbox at `queuePath`. | 41e0866 |
-| 120  | Done. Outbound secret scan: key-shaped text in a request that leaves for another provider is logged (default), redacted or keeps the request from that provider, per provider. 15 key formats plus an optional generic rule. `aipp policy secrets`, a line per hop in `aipp policy explain`. Never on a subscription request. | (this commit) |
+| 120  | Done. Outbound secret scan: key-shaped text in a request that leaves for another provider is logged (default), redacted or keeps the request from that provider, per provider. 15 key formats plus an optional generic rule. `aipp policy secrets`, a line per hop in `aipp policy explain`. Never on a subscription request. | 19eb480 |
+| 128  | Done. `aipp stop [--force] [--timeout N]`: an orderly stop from another process, on every platform (the first one on Windows). The gateway writes an owner-only control file with a per-run token; `POST /api/shutdown` needs that token. 30 tests, 21 mutations all caught. Not tried against the running gateway (it runs the old build and is not restarted). | (this commit) |
 
 ## Decisions taken
 
@@ -1512,6 +1513,45 @@ Committed in parts, each with the gate green.
 - The test file builds its keys at run time, so the repository scanner
   (trivy) has nothing to report in it.
 - Not verified live (no restart).
+### Task 128: aipp stop
+
+- **A token of the run, not "any local caller".** The task said
+  "management auth, loopback only". On a loopback bind management auth
+  lets every local caller in, and the browser guard (Task 93) already
+  keeps web pages out. I still did not want "anything that can reach the
+  port can stop the gateway": on a machine with a second user that is a
+  denial of service. So the gateway makes a random token per run and
+  writes it, with its port and process id, to `gateway-control.token` in
+  the state directory, readable by the owner only. `POST /api/shutdown`
+  refuses a caller without it (403). The gateway compares with the token
+  in its memory, not with the file, so overwriting the file can break
+  `aipp stop` but cannot stop the gateway. Off loopback the gateway
+  access token is needed as well. This is the usual pattern for local
+  control channels (a secret in a file only the owner can read).
+- **The file is also how `aipp stop` knows the gateway is gone.** It is
+  removed as the last step of the shutdown, after the databases are
+  closed. The command waits for that, or for the process id to disappear.
+- **A stop asked over the port forces only when told to.** Two
+  `aipp stop` calls are not "a second signal". And once the gateway is
+  stopping its port is closed, so a later `aipp stop --force` cannot
+  reach it; the command then says so and waits. The docs say to decide on
+  `--force` with the first call. If you want "force later" to work, the
+  gateway would have to keep a control listener open during the drain;
+  I did not build that.
+- **No `aipp restart`.** With the Windows install the supervisor starts
+  the gateway again within a minute of `aipp stop`, and launchd does the
+  same; that is the restart, and the operator doc has a table for it.
+  A separate command would have to start a detached process itself, which
+  the supervisor already does.
+- **`aipp service uninstall` on Windows does not stop the gateway.** It
+  never did (it removes the supervisor and the launcher), and uninstalling
+  is not asking for a stop. Its message now names `aipp stop`. The
+  Windows Scheduled Task XML that `aipp service template` prints has no
+  place for a stop command (Task Scheduler ends a task by killing it), so
+  it is unchanged; the doc tells you to use `aipp stop`.
+- **Not verified live.** The running gateway is the old build and has no
+  control file, so `aipp stop` says "no running gateway found" until it
+  has been restarted once the old way.
 
 ## Waiting for the owner
 

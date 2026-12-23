@@ -65,6 +65,7 @@ reference in the config, or are passed through from the client.
 
 ```
 aipp start                     Start the gateway
+aipp stop [--force]            Stop the running gateway in an orderly way
 aipp config show               Print the effective config (secrets redacted)
 aipp content-log on|off|status Toggle local request-content logging (+ disclosure)
 aipp tokemetry status|dlq|backfill  Exporter health / dead letters / history backfill

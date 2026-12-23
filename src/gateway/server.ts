@@ -350,6 +350,12 @@ export interface GatewayDeps {
   sessionClasses?: SessionClassRecorder;
   /** Log of the outbound secret scan's findings (Task 120). */
   secretScans?: SecretScanRecorder;
+  /**
+   * Stopping the gateway over its own port (Task 128): the token a caller
+   * must present, and what starts the orderly stop. Present when the
+   * gateway runs in a runtime that can be stopped.
+   */
+  control?: { token: string; requestStop(force: boolean): void };
   /** Live overflow decisions per session (Task 73); present in live mode. */
   overflowDecisions?: OverflowDecisionStore;
   /** Overflow spend this month, for the overflow cap (Task 73). */
@@ -836,6 +842,7 @@ export class Gateway {
       deps,
       accessToken: this.accessToken,
       handle: (request) => this.handle(request),
+      activeRequests: () => this.front.activeRequests(),
     });
     this.front = new HttpFront({
       config: deps.config,
@@ -1414,7 +1421,10 @@ export class Gateway {
       ((incoming.method === 'POST' && path.startsWith('/v1/')) ||
         (incoming.method === 'GET' && path === '/v1/models') ||
         // The council spends API money: the same gate as inference.
-        (incoming.method === 'POST' && path === '/api/council')) &&
+        (incoming.method === 'POST' && path === '/api/council') ||
+        // Stopping the gateway (Task 128): the access token here, before it
+        // is taken off the headers, and the control token in the route.
+        (incoming.method === 'POST' && path === '/api/shutdown')) &&
       !gatewayAuthorized(incoming.headers, this.deps.config, this.accessToken)
     ) {
       return inferenceUnauthorized(path);

@@ -95,26 +95,35 @@ export const STOP_SIGNALS = [
  *   passes its own emitter.
  */
 export function stopOnSignal(
-  runtime: { stop(options?: { force?: boolean }): Promise<void> },
+  runtime: {
+    stop(options?: { force?: boolean }): Promise<void>;
+    onStopRequest?(listener: (force: boolean) => void): void;
+  },
   signals: Pick<NodeJS.Process, 'on' | 'off'> = process,
 ): Promise<void> {
   return new Promise<void>((resolve) => {
     let received = 0;
-    const stop = (): void => {
-      received += 1;
+    const stop = (force: boolean): void => {
       void runtime
-        .stop({ force: received > 1 })
+        .stop({ force })
         .catch(() => undefined)
         .then(() => {
           for (const signal of STOP_SIGNALS) {
-            signals.off(signal, stop);
+            signals.off(signal, onSignal);
           }
           resolve();
         });
     };
+    const onSignal = (): void => {
+      received += 1;
+      stop(received > 1);
+    };
     for (const signal of STOP_SIGNALS) {
-      signals.on(signal, stop);
+      signals.on(signal, onSignal);
     }
+    // Task 128: `aipp stop` asks over the gateway's port. It forces only
+    // when told to; asking twice is not a second signal.
+    runtime.onStopRequest?.(stop);
   });
 }
 

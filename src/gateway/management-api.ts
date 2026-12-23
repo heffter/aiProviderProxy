@@ -26,6 +26,8 @@ import { ratesFor } from '../ops/pricing/snapshot.js';
 import { dataFile, DATA_FILES } from '../ops/trackers/paths.js';
 import { chatError } from '../protocols/openai-chat/index.js';
 import { gatewayAuthorized } from './gateway-auth.js';
+import { timingSafeEqualStr } from '../config/security.js';
+import { CONTROL_HEADER } from '../runtime/control.js';
 import { EstimateRateLimiter, estimateChat } from './openai-endpoints.js';
 import { chatErrorResponse, header, json, queryParam } from './request-util.js';
 import type { GatewayDeps, GatewayRequest, GatewayResponse } from './server.js';
@@ -47,13 +49,23 @@ export interface ManagementDeps {
   accessToken: string | undefined;
   /** The gateway's request handler; the council's stages go through it. */
   handle(request: GatewayRequest): Promise<GatewayResponse>;
+  /** How many requests are being handled right now. */
+  activeRequests?(): number;
 }
+
+/**
+ * How long after its answer the shutdown route starts the stop, ms. The
+ * answer has to be on its way first: the stop counts running requests,
+ * and the request that asked for it should not be one of them.
+ */
+export const SHUTDOWN_START_DELAY_MS = 100;
 
 /** The dashboard, memory, estimate and council endpoints. */
 export class ManagementApi {
   private readonly deps: GatewayDeps;
   private readonly accessToken: string | undefined;
   private readonly handle: ManagementDeps['handle'];
+  private readonly activeRequests: () => number;
   private readonly estimateLimiter: EstimateRateLimiter;
   /**
    * The dashboard summary, folded forward over the append-only history log
@@ -66,6 +78,7 @@ export class ManagementApi {
     this.deps = wiring.deps;
     this.accessToken = wiring.accessToken;
     this.handle = wiring.handle;
+    this.activeRequests = wiring.activeRequests ?? (() => 0);
     this.estimateLimiter = new EstimateRateLimiter({ now: wiring.deps.now });
   }
 
@@ -82,6 +95,9 @@ export class ManagementApi {
     }
     if (request.method === 'POST' && path === '/api/council') {
       return this.handleCouncil(request);
+    }
+    if (request.method === 'POST' && path === '/api/shutdown') {
+      return this.handleShutdown(request);
     }
     if (request.method === 'GET' && path === '/metrics') {
       return this.handleMetrics(request);
@@ -334,6 +350,62 @@ export class ManagementApi {
    * `POST /api/council` (Task 74.2): run the council on one question. Every
    * stage goes back through {@link handle} as an ordinary request.
    */
+  /**
+   * `POST /api/shutdown` (Task 128): start the orderly stop a stop signal
+   * starts. The caller must present the control token of this run, which
+   * the gateway wrote to a file only its owner can read; being a local
+   * caller is not enough. Body: `{"force": true}` ends the wait for
+   * running requests, as a second stop signal does.
+   */
+  private handleShutdown(request: GatewayRequest): GatewayResponse {
+    // Off loopback the gateway has already asked for its access token
+    // (Gateway.handle, which then takes it off the headers).
+    const control = this.deps.control;
+    if (!control) {
+      return json(501, {
+        error: 'this gateway cannot be stopped over its port',
+      });
+    }
+    const presented = header(request.headers, CONTROL_HEADER);
+    if (
+      presented === undefined ||
+      !timingSafeEqualStr(presented, control.token)
+    ) {
+      return json(403, {
+        error:
+          'the control token is missing or wrong; aipp stop reads it from ' +
+          'the gateway-control.token file in the state directory',
+      });
+    }
+    let force = false;
+    if (request.body.trim() !== '') {
+      let body: unknown;
+      try {
+        body = JSON.parse(request.body);
+      } catch {
+        return json(400, { error: 'the body is not JSON' });
+      }
+      const value = (body as { force?: unknown } | null)?.force;
+      if (value !== undefined && typeof value !== 'boolean') {
+        return json(400, { error: 'force must be true or false' });
+      }
+      force = value === true;
+    }
+    const timer = setTimeout(
+      () => control.requestStop(force),
+      SHUTDOWN_START_DELAY_MS,
+    );
+    // Not a reason to keep the process alive if it is ending anyway.
+    timer.unref?.();
+    return json(202, {
+      stopping: true,
+      force,
+      graceSeconds: this.deps.config.server.shutdownGraceSeconds,
+      // Without this request.
+      activeRequests: Math.max(0, this.activeRequests() - 1),
+    });
+  }
+
   private async handleCouncil(
     request: GatewayRequest,
   ): Promise<GatewayResponse> {
