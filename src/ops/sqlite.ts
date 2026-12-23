@@ -46,11 +46,6 @@ export function configureSqlite(options: Partial<SqliteOptions>): void {
   processOptions = { ...DEFAULT_SQLITE_OPTIONS, ...options };
 }
 
-/** The SQLite options currently in effect. */
-export function sqliteOptions(): Readonly<SqliteOptions> {
-  return processOptions;
-}
-
 /**
  * Apply the durability pragmas to an open database and return it. Used for
  * injected databases (tests) as well as for {@link openDb}. In-memory databases
