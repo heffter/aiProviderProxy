@@ -2978,6 +2978,12 @@
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
+        },
+        "retentionDays": {
+          "default": 7,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "additionalProperties": {}
@@ -3002,6 +3008,12 @@
             "exclusiveMinimum": 0,
             "maximum": 100
           }
+        },
+        "writeIntervalMs": {
+          "default": 60000,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "additionalProperties": {}
@@ -3091,6 +3103,12 @@
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
+        },
+        "maxBufferSize": {
+          "default": 100,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 100000
         }
       },
       "additionalProperties": {}
@@ -3193,6 +3211,31 @@
         }
       },
       "additionalProperties": {}
+    },
+    "logs": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "retentionDays": {
+          "default": 90,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "maxBytes": {
+          "default": 268435456,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "flushIntervalMs": {
+          "default": 250,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60000
+        }
+      },
+      "additionalProperties": false
     },
     "mesh": {
       "default": {},

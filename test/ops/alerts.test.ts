@@ -151,7 +151,70 @@ describe('AlertManager', () => {
   });
 });
 
+describe('alert retention (Task 113)', () => {
+  const DAY = 86_400_000;
+  const reopenAfter = (days: number, cfg: AlertsConfig): number => {
+    const database = new Database(':memory:');
+    const first = new AlertManager(config(), { database, now: () => T0 });
+    first.fireBreach('daily', 12, 10);
+    expect(first.getRecent()).toHaveLength(1);
+    // Opened again later on the same store: old alerts are pruned on open.
+    const later = new AlertManager(cfg, {
+      database,
+      now: () => T0 + days * DAY,
+    });
+    return later.getRecent().length;
+  };
+
+  it('keeps an alert for seven days by default', () => {
+    expect(reopenAfter(6, config())).toBe(1);
+    expect(reopenAfter(8, config())).toBe(0);
+  });
+
+  it('keeps it for the configured number of days', () => {
+    expect(reopenAfter(8, config({ retentionDays: 30 }))).toBe(1);
+    expect(reopenAfter(31, config({ retentionDays: 30 }))).toBe(0);
+    expect(reopenAfter(2, config({ retentionDays: 1 }))).toBe(0);
+  });
+});
+
 describe('AnomalyAlertSink', () => {
+  it('counts the cached prompt when it compares requests (Task 113)', () => {
+    const clock = { t: T0 };
+    const detector = new AnomalyDetector(
+      {
+        enabled: true,
+        velocityThreshold: 1000,
+        tokenExplosionUsd: 1000,
+        repetitionThreshold: 5,
+        windowMs: 300_000,
+      },
+      { now: () => clock.t },
+    );
+    const alerts = manager(config({ cooldownMs: 0 }));
+    const sink = new AnomalyAlertSink(detector, alerts);
+    const turn = (cacheRead: number, shortWrite: number, longWrite: number) =>
+      sink.onLogicalRequestFinal({
+        nativeModel: 'claude-opus-4-6',
+        inputTokens: 3,
+        outputTokens: 20,
+        cacheReadTokens: cacheRead,
+        cacheWriteShortTokens: shortWrite,
+        cacheWriteLongTokens: longWrite,
+        costEstimateUsd: 0.01,
+      } as unknown as CanonicalUsageEvent);
+    // Six turns of one growing conversation: no loop.
+    for (let i = 0; i < 6; i++) {
+      turn(10_000 + i * 700, 300, 400);
+    }
+    expect(alerts.getCounts().anomaly).toBe(0);
+    // Five identical requests: a loop.
+    for (let i = 0; i < 5; i++) {
+      turn(50_000, 0, 0);
+    }
+    expect(alerts.getCounts().anomaly).toBeGreaterThan(0);
+  });
+
   it('fires an alert for an anomaly surfaced by a completed request', () => {
     const clock = { t: T0 };
     const detector = new AnomalyDetector(

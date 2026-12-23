@@ -40,7 +40,12 @@ export interface AlertsConfig {
   cooldownMs: number;
   /** Maximum retained alerts. */
   maxHistory: number;
+  /** Days an alert is kept; older ones are removed on open. Default 7. */
+  retentionDays?: number;
 }
+
+/** Days an alert is kept when the configuration does not say. */
+export const DEFAULT_ALERT_RETENTION_DAYS = 7;
 
 /** The default alerts configuration (disabled). */
 export const DEFAULT_ALERTS_CONFIG: AlertsConfig = {
@@ -105,10 +110,11 @@ export class AlertManager {
       ? applySqlitePragmas(options.database)
       : openDb(dataFile('alerts.db', options.dir));
     this.db.exec(SCHEMA);
-    // Prune alerts older than seven days on open.
+    // Prune alerts past the retention on open.
+    const days = config.retentionDays ?? DEFAULT_ALERT_RETENTION_DAYS;
     this.db
       .prepare('DELETE FROM alerts WHERE timestamp < ?')
-      .run(this.now() - 7 * 24 * 60 * 60 * 1000);
+      .run(this.now() - days * 24 * 60 * 60 * 1000);
   }
 
   updateConfig(config: AlertsConfig): void {

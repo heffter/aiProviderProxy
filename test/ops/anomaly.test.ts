@@ -92,9 +92,88 @@ describe('AnomalyDetector', () => {
     expect(result.anomalies.map((a) => a.type)).toContain('cost_acceleration');
   });
 
+  it('does not take a growing cached conversation for a loop (Task 113)', () => {
+    // Claude Code on a cached prompt: a few uncached input tokens and a
+    // short answer every turn, while the cached prompt grows.
+    const clock = { t: T0 };
+    const d = detector(config({ repetitionThreshold: 20 }), clock);
+    let found = false;
+    for (let turn = 0; turn < 40; turn++) {
+      clock.t += 5_000;
+      const result = d.recordAndAnalyze({
+        model: 'claude-opus-4-6',
+        tokensIn: 4,
+        tokensOut: 30,
+        cacheTokens: 20_000 + turn * 900,
+        costUsd: 0,
+      });
+      found ||= result.anomalies.some((a) => a.type === 'repetition');
+    }
+    expect(found).toBe(false);
+  });
+
+  it('still sees a loop that resends the same cached prompt (Task 113)', () => {
+    const clock = { t: T0 };
+    const d = detector(config({ repetitionThreshold: 20 }), clock);
+    let last;
+    for (let turn = 0; turn < 20; turn++) {
+      clock.t += 5_000;
+      last = d.recordAndAnalyze({
+        model: 'claude-opus-4-6',
+        tokensIn: 4,
+        tokensOut: 30,
+        cacheTokens: 20_000,
+        costUsd: 0,
+      });
+    }
+    const repetition = last?.anomalies.find((a) => a.type === 'repetition');
+    expect(repetition?.data).toMatchObject({
+      pattern: 'claude-opus-4-6:20000',
+      count: 20,
+    });
+  });
+
+  it('remembers as many requests as configured (Task 113)', () => {
+    const clock = { t: T0 };
+    const d = detector(config({ maxBufferSize: 120 }), clock);
+    for (let i = 0; i < 150; i++) d.recordAndAnalyze(sample);
+    expect(d.getBufferSize()).toBe(120);
+  });
+
+  it('never remembers fewer requests than a threshold needs (Task 113)', () => {
+    // With 10 remembered, a velocity threshold of 150 could never be
+    // reached.
+    const clock = { t: T0 };
+    const d = detector(
+      config({ maxBufferSize: 10, velocityThreshold: 150 }),
+      clock,
+    );
+    let last;
+    for (let i = 0; i < 300; i++) {
+      last = d.recordAndAnalyze({ ...sample, tokensIn: i * 1000 });
+    }
+    expect(d.getBufferSize()).toBe(150);
+    expect(last?.anomalies.map((a) => a.type)).toContain('velocity_spike');
+
+    // The same for the repetition threshold.
+    const loops = detector(
+      config({
+        maxBufferSize: 10,
+        velocityThreshold: 20,
+        repetitionThreshold: 130,
+      }),
+      clock,
+    );
+    for (let i = 0; i < 300; i++) {
+      last = loops.recordAndAnalyze(sample);
+    }
+    expect(loops.getBufferSize()).toBe(130);
+    expect(last?.anomalies.map((a) => a.type)).toContain('repetition');
+  });
+
   it('bounds the buffer and can be cleared', () => {
     const clock = { t: T0 };
-    const d = detector(config({ velocityThreshold: 1000 }), clock);
+    const d = detector(config(), clock);
     for (let i = 0; i < 150; i++) d.recordAndAnalyze(sample);
     expect(d.getBufferSize()).toBe(100);
     d.clear();

@@ -90,6 +90,7 @@ function setup(
       body: okBody,
     };
   };
+  const recorder = new ShadowRecorder({ file });
   const gateway = createGateway({
     config,
     // OpenAI has a key, Google does not: only OpenAI models are candidates.
@@ -104,17 +105,19 @@ function setup(
     transport,
     pricing,
     subscriptionWindows: new SubscriptionWindowTracker({ thresholds: [80] }),
-    dynamicShadow: new ShadowRecorder({ file }),
+    dynamicShadow: recorder,
     sleep: async () => undefined,
   });
-  const send = (
+  // The shadow log is written a moment later (Task 113): each request
+  // waits for it, so `records()` below reads what the request left.
+  const send = async (
     session: string | undefined,
     text = 'fix the typo in README',
     extra: Record<string, string> = {},
     /** Merged into the body; `{ tools: undefined }` sends no tool. */
     bodyExtra: Record<string, unknown> = {},
-  ) =>
-    gateway.handle({
+  ) => {
+    const response = await gateway.handle({
       method: 'POST',
       url: '/v1/messages',
       headers: {
@@ -131,6 +134,9 @@ function setup(
         ...bodyExtra,
       }),
     });
+    await recorder.flush();
+    return response;
+  };
   const records = (): ShadowRecord[] =>
     existsSync(file)
       ? readFileSync(file, 'utf8')

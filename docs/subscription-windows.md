@@ -102,7 +102,9 @@ Does a window fill by what a turn would cost at list price, by tokens, or by
 turns? The answer decides whether moving easy turns to Haiku or Sonnet on the
 same plan stretches it. To measure it, the gateway appends one line to
 `window-burn.jsonl` in the aipp home each time a window's utilization or reset
-changes (whole percent steps, so a few hundred lines a day at most).
+changes (whole percent steps, so a few hundred lines a day at most). Lines
+older than `logs.retentionDays` (default 90) are removed by the running
+gateway; see [configuration.md](configuration.md#logs).
 
 ```
 aipp window-burn

@@ -10,10 +10,9 @@
  * appears here.
  */
 
-import { appendFileSync, mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
 import type { UsageEventSink } from '../../lifecycle/event-sinks.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
+import { JsonlLog } from '../logfile/jsonl-log.js';
 import { dataFile, DATA_FILES } from './paths.js';
 
 /** A single routing-log v2 record. */
@@ -40,6 +39,10 @@ export interface RoutingLogRecord {
 
 export interface RoutingLogSinkOptions {
   dir?: string;
+  /** Time a record waits in memory before it is written, ms (Task 113). */
+  flushIntervalMs?: number;
+  /** Told when the log cannot be written. */
+  onError?: (message: string) => void;
 }
 
 /** Serialize a canonical event into a routing-log record (allowlist copy). */
@@ -72,19 +75,26 @@ export function toRoutingLogRecord(
 
 export class RoutingLogSink implements UsageEventSink {
   readonly name = 'routing-log';
-  private readonly path: string;
+  /** The log file, for retention (Task 113). */
+  readonly log: JsonlLog;
 
   constructor(options: RoutingLogSinkOptions = {}) {
-    this.path = dataFile(DATA_FILES.routingLog, options.dir);
+    this.log = new JsonlLog({
+      file: dataFile(DATA_FILES.routingLog, options.dir),
+      ...(options.flushIntervalMs !== undefined
+        ? { flushIntervalMs: options.flushIntervalMs }
+        : {}),
+      ...(options.onError ? { onError: options.onError } : {}),
+    });
   }
 
   private append(event: CanonicalUsageEvent): void {
-    mkdirSync(dirname(this.path), { recursive: true });
-    appendFileSync(
-      this.path,
-      `${JSON.stringify(toRoutingLogRecord(event))}\n`,
-      'utf8',
-    );
+    this.log.append(toRoutingLogRecord(event));
+  }
+
+  /** Write the records accepted so far (shutdown, tests). Never rejects. */
+  flush(): Promise<void> {
+    return this.log.flush();
   }
 
   /** A superseded fallback hop. */

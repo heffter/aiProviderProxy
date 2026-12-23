@@ -39,6 +39,10 @@ export class AnomalyAlertSink implements UsageEventSink {
       model: event.nativeModel,
       tokensIn: event.inputTokens,
       tokensOut: event.outputTokens,
+      cacheTokens:
+        (event.cacheReadTokens ?? 0) +
+        (event.cacheWriteShortTokens ?? 0) +
+        (event.cacheWriteLongTokens ?? 0),
       costUsd,
     });
     for (const anomaly of result.anomalies) {

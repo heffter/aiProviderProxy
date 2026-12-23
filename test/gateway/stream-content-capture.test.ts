@@ -173,7 +173,7 @@ describe('streamed response content', () => {
   });
 
   it('captures at stream end, not at dispatch', async () => {
-    const { gateway, contentBuffer, dir } = harness(
+    const { gateway, contentBuffer, sinks, dir } = harness(
       streamOf(anthropicStream()),
     );
     try {
@@ -186,7 +186,9 @@ describe('streamed response content', () => {
       await drain(res);
       // Draining ends the stream, which records the content and then emits the
       // usage event; the sink takes the content read-and-clear as part of that,
-      // so the buffer is empty again and the entry is on disk.
+      // so the buffer is empty again and, once the sinks have written, the
+      // entry is on disk.
+      await sinks.drain();
       expect(contentBuffer.size).toBe(0);
       expect(JSON.stringify(readContent(dir).response)).toContain(REPLY_MARKER);
     } finally {

@@ -841,6 +841,8 @@ export const alertsSchema = z
     webhookAllowPrivateNetwork: z.boolean().default(false),
     cooldownMs: z.number().int().min(0).default(300_000),
     maxHistory: z.number().int().positive().default(500),
+    /** Days an alert is kept in the local alert store (Task 113). */
+    retentionDays: z.number().int().positive().default(7),
   })
   .passthrough();
 
@@ -852,6 +854,11 @@ export const subscriptionWindowsSchema = z
   .object({
     enabled: z.boolean().default(true),
     thresholds: z.array(z.number().gt(0).max(100)).min(1).default([80, 95]),
+    /**
+     * The least time between two writes of unchanged window readings, in
+     * ms (Task 113). A change in a window is written without waiting.
+     */
+    writeIntervalMs: z.number().int().min(0).default(60_000),
   })
   .passthrough();
 
@@ -863,8 +870,44 @@ export const anomalySchema = z
     tokenExplosionUsd: z.number().nonnegative().default(5),
     repetitionThreshold: z.number().int().positive().default(20),
     windowMs: z.number().int().positive().default(300_000),
+    /**
+     * Requests the detector remembers (Task 113). It keeps at least as
+     * many as the larger of the two count thresholds above.
+     */
+    maxBufferSize: z.number().int().positive().max(100_000).default(100),
   })
   .passthrough();
+
+/**
+ * The local JSON-lines logs other than the history log (Task 113): the
+ * routing log, the window-burn log and the dynamic shadow log. The history
+ * log has its own, shorter retention in `contentLog`, because it can hold
+ * prompts.
+ */
+export const logsSchema = z
+  .object({
+    /**
+     * Days a log entry is kept. The running gateway removes older entries
+     * at start and then every `contentLog.pruneIntervalMinutes`.
+     */
+    retentionDays: z.number().int().positive().default(90),
+    /**
+     * Maximum size of each log in bytes (default 256 MiB). Past it the
+     * oldest entries are removed, also inside `retentionDays`.
+     */
+    maxBytes: z
+      .number()
+      .int()
+      .positive()
+      .default(256 * 1024 * 1024),
+    /**
+     * Time a log line waits in memory before it is written, in ms. Lines
+     * of the last interval are lost if the process is killed; a normal
+     * stop writes them. Applies to the history log too.
+     */
+    flushIntervalMs: z.number().int().min(0).max(60_000).default(250),
+  })
+  .strict();
 
 export const contentLogSchema = z
   .object({
@@ -1133,6 +1176,7 @@ export const configSchema = z
     anomaly: anomalySchema.prefault({}),
     council: councilSchema.prefault({}),
     contentLog: contentLogSchema.prefault({}),
+    logs: logsSchema.prefault({}),
     mesh: meshSchema.prefault({}),
     tools: toolsSchema.prefault({}),
     integrations: integrationsSchema.prefault({}),

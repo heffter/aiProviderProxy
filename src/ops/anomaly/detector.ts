@@ -23,7 +23,19 @@ export interface AnomalyConfig {
   repetitionThreshold: number;
   /** Analysis window in ms. */
   windowMs: number;
+  /**
+   * Requests remembered for the analysis (Task 113). The detector keeps at
+   * least as many as the larger of the two count thresholds, since fewer
+   * would mean that check can never fire. Default 100.
+   */
+  maxBufferSize?: number;
 }
+
+/** Requests remembered when the configuration does not say. */
+export const DEFAULT_ANOMALY_BUFFER = 100;
+
+/** Width of the token bucket two requests must share to count as alike. */
+const REPETITION_BUCKET_TOKENS = 100;
 
 /** The default anomaly configuration (disabled). */
 export const DEFAULT_ANOMALY_CONFIG: AnomalyConfig = {
@@ -32,6 +44,7 @@ export const DEFAULT_ANOMALY_CONFIG: AnomalyConfig = {
   tokenExplosionUsd: 5.0,
   repetitionThreshold: 20,
   windowMs: 300_000,
+  maxBufferSize: DEFAULT_ANOMALY_BUFFER,
 };
 
 /** A kind of anomaly. */
@@ -61,6 +74,12 @@ export interface RequestSample {
   model: string;
   tokensIn: number;
   tokensOut: number;
+  /**
+   * Prompt tokens read from or written to the provider's cache (Task 113).
+   * Anthropic leaves them out of the input count, so a Claude Code turn on
+   * a cached prompt reports a handful of input tokens whatever its size.
+   */
+  cacheTokens?: number;
   costUsd: number;
 }
 
@@ -77,7 +96,6 @@ export class AnomalyDetector {
   private readonly now: () => number;
   private buffer: RequestEntry[] = [];
   private readonly minuteBuckets = new Map<number, number>();
-  private readonly maxBufferSize = 100;
 
   constructor(
     config: AnomalyConfig = DEFAULT_ANOMALY_CONFIG,
@@ -108,8 +126,9 @@ export class AnomalyDetector {
     const record: RequestEntry = { ...entry, timestamp: this.now() };
 
     this.buffer.push(record);
-    if (this.buffer.length > this.maxBufferSize) {
-      this.buffer.shift();
+    const limit = this.bufferLimit();
+    if (this.buffer.length > limit) {
+      this.buffer.splice(0, this.buffer.length - limit);
     }
 
     const minuteKey = Math.floor(record.timestamp / 60_000);
@@ -125,6 +144,18 @@ export class AnomalyDetector {
     }
 
     return this.analyze(record);
+  }
+
+  /**
+   * How many requests are remembered: the configured number, and never
+   * fewer than a count threshold needs to be reached.
+   */
+  private bufferLimit(): number {
+    return Math.max(
+      this.config.maxBufferSize ?? DEFAULT_ANOMALY_BUFFER,
+      this.config.velocityThreshold,
+      this.config.repetitionThreshold,
+    );
   }
 
   private analyze(current: RequestEntry): AnomalyResult {
@@ -177,10 +208,18 @@ export class AnomalyDetector {
     }
 
     // 3. Repetition: the same model+token bucket repeated (a likely loop).
+    // The bucket counts the whole prompt, cached part included (Task 113):
+    // without it every short turn of a long cached conversation fell in
+    // the same bucket and an ordinary Claude Code session looked like a
+    // loop. A conversation grows with each turn; a loop resends the same
+    // size.
     if (recent.length >= this.config.repetitionThreshold) {
       const patternCounts = new Map<string, number>();
       for (const r of recent) {
-        const tokenBucket = Math.round((r.tokensIn + r.tokensOut) / 100) * 100;
+        const tokens = r.tokensIn + r.tokensOut + (r.cacheTokens ?? 0);
+        const tokenBucket =
+          Math.round(tokens / REPETITION_BUCKET_TOKENS) *
+          REPETITION_BUCKET_TOKENS;
         const key = `${r.model}:${tokenBucket}`;
         patternCounts.set(key, (patternCounts.get(key) ?? 0) + 1);
       }

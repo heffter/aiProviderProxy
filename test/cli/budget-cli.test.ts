@@ -131,10 +131,11 @@ describe('aipp budget', () => {
       'Subscription windows: no reading yet',
     );
 
-    new SubscriptionWindowTracker({
+    const tracker = new SubscriptionWindowTracker({
       file: join(dir, WINDOWS_FILE),
       thresholds: [80, 95],
-    }).observe(
+    });
+    tracker.observe(
       {
         'anthropic-ratelimit-unified-7d-utilization': '0.91',
         'anthropic-ratelimit-unified-7d-reset': String(
@@ -144,6 +145,7 @@ describe('aipp budget', () => {
       },
       'abcdef0123456789',
     );
+    await tracker.flush();
     const { io, out } = capture();
     // Informational: a high window does not change the exit code.
     expect(await runCli(['quota', 'status'], { io })).toBe(0);

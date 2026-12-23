@@ -44,7 +44,7 @@ describe('window-burn log in the tracker', () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('appends a line only when a window changes', () => {
+  it('appends a line only when a window changes', async () => {
     let now = 1_000;
     const burnLog = join(dir, 'window-burn.jsonl');
     const t = new SubscriptionWindowTracker({
@@ -63,6 +63,7 @@ describe('window-burn log in the tracker', () => {
     t.observe(h('0.10', '0.50'), 'acct'); // unchanged: nothing
     now = 3_000;
     t.observe(h('0.11', '0.50'), 'acct'); // only 5h moved
+    await t.flush();
     const lines = readFileSync(burnLog, 'utf8').trim().split('\n');
     expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([
       {

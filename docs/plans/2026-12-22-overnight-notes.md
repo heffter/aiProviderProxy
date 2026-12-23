@@ -41,7 +41,8 @@ Ground rules kept overnight:
 | 109  | Done. A model catalogue (about 880 models at 14 providers, a models.dev snapshot plus hand-checked records, refreshable with `aipp models refresh`, owner records in config). A model aipp chooses itself must be shown to support what the request carries; images, documents and JSON schemas count; overflow candidates must be in the catalogue; Responses-to-chat goes by the model record; `x-aipp-model-alias` on every surface. **`openai/gpt-5-mini` is no longer proposed by dynamic routing (see below).** Follow-up Task 130. | `90c808e` |
 | 110  | Done for the request side. Translation goes through aipp's own canonical request model (decision D-024): three readers, four writers, the five pairwise request translators rebuilt on them with their tests unchanged, and Gemini and Ollama handed the canonical request directly. One matrix cell changed, in its label only. The response and stream sides are Tasks 131 and 132. | `d56f383` |
 | 111  | Done, with live behaviour unchanged. The classifier's thresholds, word groups and size steps are config (`routing.classifier`); a second mode, `structural`, reads language-independent signals and sizes a conversation with its tool calls and results. It is off by default; `aipp classifier-eval` and `classifierOther` in the shadow log show what it would change. The context check of dynamic routing now reserves room for the answer. The missing `strong` tier is stated by `aipp doctor`; rating a model is yours. | `946eb86` |
-| 112  | Done. Tool authorization (still off by default, now marked experimental): the policy is chosen by the config (`tools.activePacks`, `tools.agent`, `tools.surfaces`), not by request headers; a pack's `defaultPolicy: allow` works; the built-in packs know Claude Code and Codex tool names; names match without regard to case and with a trailing `*`. The routing policy file is validated and a file that is not applied says why at startup, in `aipp doctor` and in `aipp policy replay`. | (this commit) |
+| 112  | Done. Tool authorization (still off by default, now marked experimental): the policy is chosen by the config (`tools.activePacks`, `tools.agent`, `tools.surfaces`), not by request headers; a pack's `defaultPolicy: allow` works; the built-in packs know Claude Code and Codex tool names; names match without regard to case and with a trailing `*`. The routing policy file is validated and a file that is not applied says why at startup, in `aipp doctor` and in `aipp policy replay`. | `48fcb62` |
+| 113  | Done. One retention (`logs.retentionDays` 90, `logs.maxBytes` 256 MiB) for the routing, window-burn and shadow logs, pruned by the running gateway with the history log's streamed rewrite. History, routing, burn and shadow logs and the window readings file are written by a buffered asynchronous writer and flushed on stop. Anomaly repetition check counts cached tokens; buffer size, alert retention and the window write interval are config. | (this commit) |
 
 ## Decisions taken
 
@@ -886,6 +887,71 @@ Structure and the per-surface table: `docs/architecture/gateway-structure.md`.
   chose the pack by header (they now set the opt-in) or asserted the old
   pack list or error text; seven mutations, each failed at least one
   test.
+
+### Task 113: log retention, log writers, anomaly detector
+
+- **Retention defaults: 90 days and 256 MiB per log.** The history log
+  keeps its own 7 days (it can hold prompts). The three other logs hold
+  metadata only and are what `aipp savings`, `aipp window-burn` and
+  `aipp policy replay` read, so I chose a long window: the two-week
+  measurement you decided on fits six times. I did not look at your logs,
+  so I do not know their age or size. **The first time the gateway starts
+  serving on this build it removes entries older than 90 days from those
+  three logs.** If you want to keep more, set `logs.retentionDays` before
+  you restart it. The gateway logs how many entries each prune removed.
+- **The size cap can remove entries inside the 90 days.** The task says
+  never to drop data inside the documented retention, so the documented
+  retention is both limits, and `docs/configuration.md` says in bold that
+  the cap wins. The alternative was rotation into numbered files with the
+  readers taught to read them all; that is every reader of these logs to
+  change for a cap that one-line records should not reach in 90 days (a
+  routing record is a few hundred bytes by its fields; I did not measure
+  yours, so I give no number of requests). If the gateway ever reports a prune under `logs.maxBytes`,
+  rotation is the follow-up.
+- **The overflow decisions file is left alone.** It already drops expired
+  decisions when it is loaded, and it is written once per moved session,
+  not per request.
+- **Prune interval is shared** with the history log
+  (`contentLog.pruneIntervalMinutes`): one timer, one setting.
+- **Buffered writes lose up to 250 ms of log lines on a kill.** That is
+  the cost of taking file calls off the event loop. A normal stop flushes.
+  Tokemetry export does not go through these files (it has its own SQLite
+  outbox), and budget spend is in SQLite too, so the loss is limited to
+  local history, routing, burn and shadow lines. `logs.flushIntervalMs: 0`
+  writes on the next turn of the event loop if you prefer.
+- **A log that cannot be written keeps up to 10,000 lines in memory** and
+  retries, reports once when it starts failing, and drops the oldest past
+  that bound. Before, the history and routing sinks threw into the sink
+  queue (a warning, the line lost) and the other two swallowed
+  the error.
+- **Readers in other processes can be one flush interval behind** the
+  running gateway. I did not add a flush call to the management routes
+  that read the history file: a quarter of a second is below what the
+  dashboard shows.
+- **Window readings.** The tracker used to return nothing for a response
+  whose readings could not be saved (the write threw inside `observe`).
+  It now returns the reading and reports the failed write. One existing
+  test asserted the old result; I changed it and said why in the test.
+- **Anomaly repetition key: cached tokens added, not a content hash.**
+  The detector sees usage events, which carry no content (by design), so
+  a content hash would need the content log's data in the alert path. The
+  token total with cache reads and writes separates a growing conversation
+  from a loop: a conversation's cached prompt grows every turn, a loop
+  resends the same size. A loop whose prompt grows by more than 100 tokens
+  per iteration is not caught by this check; the velocity and cost checks
+  still see it.
+- **Buffer size.** `anomaly.maxBufferSize` (100). The detector also keeps
+  at least as many requests as its larger count threshold: with the old
+  fixed 100, a `velocityThreshold` or `repetitionThreshold` above 100 was
+  accepted and could never fire.
+- **"History write interval" in the task text** is the window readings
+  file's interval (`subscriptionWindows.writeIntervalMs`); the history log
+  has no interval of its own other than the new flush interval.
+- **Checks:** 25 new tests (writers, retention options, registry flush,
+  detector, alert retention, config, runtime prune and stop); existing
+  tests in eight files now wait for the writer before reading a file; twelve
+  mutations, each failed at least one test after I strengthened one test
+  that had let a mutation through.
 
 ## Waiting for the owner
 

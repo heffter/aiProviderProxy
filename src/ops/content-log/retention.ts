@@ -34,17 +34,46 @@ import { createInterface } from 'node:readline';
  */
 export const PRUNE_TARGET_RATIO = 0.9;
 
-/** Retention policy for the history log. */
+/** Retention policy for a JSON-lines log. */
 export interface RetentionPolicy {
   /** Maximum age of a retained entry, in days. */
   retentionDays: number;
-  /** Maximum number of retained entries (newest kept). */
-  maxEntries: number;
+  /** Maximum number of retained entries (newest kept). Unset: no limit. */
+  maxEntries?: number;
   /**
-   * Maximum size of the log in bytes (Task 85). Past it, the stored content
-   * of the oldest entries is dropped, keeping their metadata. Unset: no cap.
+   * Maximum size of the log in bytes (Task 85). What happens past it is
+   * {@link PruneOptions.overCap}. Unset: no cap.
    */
   maxBytes?: number;
+}
+
+/** How a log other than the history log is read and cut (Task 113). */
+export interface PruneOptions {
+  /**
+   * The field that dates an entry: an ISO string, or a number of
+   * milliseconds or seconds since 1970. Default `timestamp`.
+   */
+  timestampField?: string;
+  /**
+   * What to do past `maxBytes`. `drop-content` (default, the history
+   * log): drop the stored `content` of the oldest entries and keep their
+   * metadata. `drop-oldest`: drop the oldest entries whole.
+   */
+  overCap?: 'drop-content' | 'drop-oldest';
+}
+
+/** Numbers below this are seconds since 1970, not milliseconds. */
+const SECONDS_BELOW = 100_000_000_000;
+
+/** An entry's time in epoch millis, or NaN when it has none. */
+function entryTime(value: unknown): number {
+  if (typeof value === 'string') {
+    return Date.parse(value);
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value < SECONDS_BELOW ? value * 1000 : value;
+  }
+  return Number.NaN;
 }
 
 /** Outcome of a prune pass. */
@@ -99,7 +128,10 @@ export async function pruneHistory(
   path: string,
   policy: RetentionPolicy,
   now: number = Date.now(),
+  options: PruneOptions = {},
 ): Promise<PruneResult> {
+  const timestampField = options.timestampField ?? 'timestamp';
+  const dropOldest = options.overCap === 'drop-oldest';
   if (!existsSync(path)) {
     return { kept: 0, pruned: 0, contentDropped: 0, bytes: 0 };
   }
@@ -109,10 +141,7 @@ export async function pruneHistory(
     const bytes = Buffer.byteLength(raw) + 1;
     try {
       const parsed = JSON.parse(raw) as Record<string, unknown>;
-      const t =
-        typeof parsed.timestamp === 'string'
-          ? Date.parse(parsed.timestamp)
-          : Number.NaN;
+      const t = entryTime(parsed[timestampField]);
       infos.push({
         ...(Number.isNaN(t) ? {} : { at: t }),
         valid: true,
@@ -135,11 +164,10 @@ export async function pruneHistory(
     .filter(
       ({ info }) => info.valid && (info.at === undefined || info.at >= cutoff),
     );
-  const kept =
-    surviving.length > policy.maxEntries
+  let kept =
+    policy.maxEntries !== undefined && surviving.length > policy.maxEntries
       ? surviving.slice(surviving.length - policy.maxEntries)
       : surviving;
-  const keep = new Set(kept.map((k) => k.i));
 
   // Past the byte cap, drop content from the oldest kept entries first,
   // down to PRUNE_TARGET_RATIO of the cap: stopping exactly at the cap would
@@ -147,7 +175,16 @@ export async function pruneHistory(
   // file every interval.
   const strip = new Set<number>();
   let total = kept.reduce((sum, k) => sum + k.info.bytes, 0);
-  if (policy.maxBytes !== undefined && total > policy.maxBytes) {
+  if (dropOldest && policy.maxBytes !== undefined && total > policy.maxBytes) {
+    // A log with no content to strip: the oldest entries go whole.
+    const target = policy.maxBytes * PRUNE_TARGET_RATIO;
+    let first = 0;
+    while (first < kept.length && total > target) {
+      total -= kept[first].info.bytes;
+      first += 1;
+    }
+    kept = kept.slice(first);
+  } else if (policy.maxBytes !== undefined && total > policy.maxBytes) {
     const target = policy.maxBytes * PRUNE_TARGET_RATIO;
     for (const { info, i } of kept) {
       if (total <= target) break;
@@ -157,6 +194,8 @@ export async function pruneHistory(
       }
     }
   }
+
+  const keep = new Set(kept.map((k) => k.i));
 
   // Nothing to drop: leave the file alone. With the target ratio above, a log
   // at the cap is rewritten about once per 10% of the cap of new entries,

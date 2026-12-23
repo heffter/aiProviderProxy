@@ -66,6 +66,7 @@ import {
   type ProviderLimits,
 } from '../ops/limits/provider-limits.js';
 import { SHADOW_FILE, ShadowRecorder } from '../routing/dynamic-shadow.js';
+import type { JsonlLog } from '../ops/logfile/jsonl-log.js';
 import { POLICY_FILE, readPolicyFile } from '../routing/policy.js';
 import { ToolAuthorizer } from '../tools/index.js';
 import {
@@ -256,10 +257,16 @@ export function createGatewayRuntime(
   const contentBuffer = new ContentBuffer({
     maxEntries: config.contentLog.maxEntries,
   });
+  // Task 113: the local logs are written by buffered asynchronous writers.
+  const logWriter = {
+    flushIntervalMs: config.logs.flushIntervalMs,
+    onError: (message: string) => warn(`log: ${message}`),
+  };
   const historySink = new HistorySink({
     dir: home,
     contentLogEnabled: config.contentLog.enabled,
     getContent: (event) => contentBuffer.take(event.logicalRequestId),
+    ...logWriter,
   });
   sinks.register(historySink);
   sinks.register(new AgentsSink({ dir: home }));
@@ -272,8 +279,44 @@ export function createGatewayRuntime(
   };
   let pruneTimer: ReturnType<typeof setInterval> | undefined;
   let pruning: Promise<unknown> | undefined;
+  // Task 113: the other JSON-lines logs share one retention (`logs`).
+  // They hold no content to strip, so past the size cap the oldest entries
+  // go whole. Each entry: the log, the field that dates a line, a name.
+  const logRetention = {
+    retentionDays: config.logs.retentionDays,
+    maxBytes: config.logs.maxBytes,
+  };
+  const prunedLogs: Array<{ log: JsonlLog; field: string; name: string }> = [];
+  const pruneLogs = (): Promise<void> =>
+    Promise.all(
+      prunedLogs.map(({ log, field, name }) =>
+        log
+          .prune(logRetention, undefined, {
+            timestampField: field,
+            overCap: 'drop-oldest',
+          })
+          .then(
+            (r) => {
+              if (r.pruned > 0) {
+                warn(
+                  `${name}: ${r.pruned} entr${r.pruned === 1 ? 'y' : 'ies'} past the retention removed ` +
+                    `(logs.retentionDays ${config.logs.retentionDays}, logs.maxBytes ${config.logs.maxBytes})`,
+                );
+              }
+            },
+            (err: unknown) => warn(`${name}: prune failed: ${String(err)}`),
+          ),
+      ),
+    ).then(() => undefined);
   const pruneNow = (): void => {
-    const run = historySink.prune(retention).then(
+    const run = Promise.all([pruneHistoryNow(), pruneLogs()]);
+    pruning = run;
+    void run.finally(() => {
+      if (pruning === run) pruning = undefined;
+    });
+  };
+  const pruneHistoryNow = (): Promise<void> =>
+    historySink.prune(retention).then(
       (r) => {
         if (r.contentDropped > 0) {
           warn(
@@ -284,11 +327,6 @@ export function createGatewayRuntime(
       },
       (err: unknown) => warn(`history: prune failed: ${String(err)}`),
     );
-    pruning = run;
-    void run.finally(() => {
-      if (pruning === run) pruning = undefined;
-    });
-  };
 
   const sessionsSink = new SessionsSink({ dir: home });
   closables.push(sessionsSink);
@@ -298,7 +336,13 @@ export function createGatewayRuntime(
   closables.push(tracesSink);
   sinks.register(tracesSink);
 
-  sinks.register(new RoutingLogSink({ dir: home }));
+  const routingLogSink = new RoutingLogSink({ dir: home, ...logWriter });
+  sinks.register(routingLogSink);
+  prunedLogs.push({
+    log: routingLogSink.log,
+    field: 'timestamp',
+    name: 'routing log',
+  });
 
   // --- Price snapshot from Tokemetry (Task 25, D-013) ------------------------
   // Only budgets and cost anomaly detection need prices. The snapshot is
@@ -446,6 +490,8 @@ export function createGatewayRuntime(
     subscriptionWindows = new SubscriptionWindowTracker({
       file: dataFile(WINDOWS_FILE, home),
       burnLog: dataFile(BURN_FILE, home),
+      flushIntervalMs: config.logs.flushIntervalMs,
+      writeIntervalMs: config.subscriptionWindows.writeIntervalMs,
       // Task 77: subscriptions.claude / codex alertThresholds override the
       // default for that plan's windows.
       thresholds: config.subscriptionWindows.thresholds,
@@ -640,6 +686,28 @@ export function createGatewayRuntime(
   }
 
   // --- Compose the gateway ---------------------------------------------------
+  // Live mode keeps the shadow log: `aipp savings` reads it either way.
+  const shadowRecorder =
+    config.routing.dynamic.mode !== 'off'
+      ? new ShadowRecorder({
+          file: dataFile(SHADOW_FILE, home),
+          flushIntervalMs: config.logs.flushIntervalMs,
+        })
+      : undefined;
+  if (shadowRecorder) {
+    prunedLogs.push({
+      log: shadowRecorder.log,
+      field: 'ts',
+      name: 'dynamic shadow log',
+    });
+  }
+  if (subscriptionWindows?.burnLog) {
+    prunedLogs.push({
+      log: subscriptionWindows.burnLog,
+      field: 'ts',
+      name: 'window-burn log',
+    });
+  }
   // Task 112: a tool policy that cannot work as written is said at startup.
   for (const problem of new ToolAuthorizer(config.tools).configProblems()) {
     warn(problem);
@@ -670,14 +738,7 @@ export function createGatewayRuntime(
     budget,
     subscriptionWindows,
     ...(providerLimits ? { providerLimits } : {}),
-    // Live mode keeps the shadow log: `aipp savings` reads it either way.
-    ...(config.routing.dynamic.mode !== 'off'
-      ? {
-          dynamicShadow: new ShadowRecorder({
-            file: dataFile(SHADOW_FILE, home),
-          }),
-        }
-      : {}),
+    ...(shadowRecorder ? { dynamicShadow: shadowRecorder } : {}),
     ...(overflowSpend
       ? {
           overflowSpend,
@@ -866,8 +927,11 @@ export function createGatewayRuntime(
       warn('history: waiting for the running prune to finish before exit');
       await pruning;
     }
-    // 3. Drain in-flight sink queues so buffered events are persisted.
+    // 3. Drain in-flight sink queues so buffered events are persisted, then
+    //    the logs that are not sinks (Task 113).
     await sinks.drain();
+    await subscriptionWindows?.flush();
+    await shadowRecorder?.flush();
     // 4. Final Tokemetry flush so committed events export before exit.
     if (batcher) {
       try {

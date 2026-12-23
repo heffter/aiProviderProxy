@@ -28,6 +28,11 @@ export interface UsageEventSink {
   onSnapshot?(event: CanonicalUsageEvent): void | Promise<void>;
   onAttemptFinal?(event: CanonicalUsageEvent): void | Promise<void>;
   onLogicalRequestFinal?(event: CanonicalUsageEvent): void | Promise<void>;
+  /**
+   * Write out what the sink holds in memory (Task 113). Called by
+   * {@link SinkRegistry.drain} once the sink's queue is empty.
+   */
+  flush?(): Promise<void>;
 }
 
 /** Registry configuration. */
@@ -115,7 +120,10 @@ export class EventSinkRegistry {
     this.dispatch('onLogicalRequestFinal', event);
   }
 
-  /** Resolve once every sink queue is empty and idle (tests/shutdown). */
+  /**
+   * Resolve once every sink queue is empty and idle and every sink has
+   * written what it buffered (tests/shutdown).
+   */
   async drain(): Promise<void> {
     for (;;) {
       let pending = false;
@@ -126,9 +134,21 @@ export class EventSinkRegistry {
         }
       }
       if (!pending) {
-        return;
+        break;
       }
       await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    await this.flushSinks();
+  }
+
+  /** Sinks that buffer their file writes put them on disk (Task 113). */
+  private async flushSinks(): Promise<void> {
+    for (const state of this.sinks.values()) {
+      try {
+        await state.sink.flush?.();
+      } catch (err) {
+        this.warn(`sink "${state.sink.name}" flush failed: ${String(err)}`);
+      }
     }
   }
 

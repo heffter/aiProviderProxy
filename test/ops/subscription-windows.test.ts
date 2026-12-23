@@ -169,8 +169,10 @@ describe('SubscriptionWindowTracker', () => {
     ).toEqual(['one', 'two']);
   });
 
-  it('persists readings and raised alerts across a restart', () => {
-    make().observe(headers(0.85, 0.1), 'acct');
+  it('persists readings and raised alerts across a restart', async () => {
+    const first = make();
+    first.observe(headers(0.85, 0.1), 'acct');
+    await first.flush();
     expect(readWindowSnapshots(file)[0].windows[0]).toMatchObject({
       window: '5h',
       utilization: 0.85,
@@ -191,7 +193,7 @@ describe('SubscriptionWindowTracker', () => {
     expect(alerts).toHaveLength(2);
   });
 
-  it('does not rewrite unchanged readings on every response', () => {
+  it('does not rewrite unchanged readings on every response', async () => {
     const t = new SubscriptionWindowTracker({
       file,
       thresholds: [80],
@@ -199,12 +201,15 @@ describe('SubscriptionWindowTracker', () => {
       writeIntervalMs: 60_000,
     });
     t.observe(headers(0.1, 0.2), 'acct');
+    await t.flush();
     const first = readFileSync(file, 'utf8');
     now += 1000;
     t.observe(headers(0.1, 0.2), 'acct');
+    await t.flush();
     expect(readFileSync(file, 'utf8')).toBe(first);
     now += 1000;
     t.observe(headers(0.15, 0.2), 'acct');
+    await t.flush();
     expect(readFileSync(file, 'utf8')).not.toBe(first);
   });
 
@@ -234,20 +239,26 @@ describe('SubscriptionWindowTracker', () => {
     expect(t.snapshotFor('acct')?.account).toBe('acct');
   });
 
-  it('remembers which organization a credential belongs to across a restart', () => {
-    make().observe(
+  it('remembers which organization a credential belongs to across a restart', async () => {
+    const first = make();
+    first.observe(
       { ...headers(0.5, 0.1), 'anthropic-organization-id': 'org-uuid-1' },
       'token-a',
     );
+    await first.flush();
     expect(make().snapshotFor('token-a')?.windows[0].utilization).toBe(0.5);
   });
 
-  it('never throws, even when the file cannot be written', () => {
+  it('never throws, even when the file cannot be written', async () => {
     const t = new SubscriptionWindowTracker({
       file: join(dir, 'missing', 'x.json'),
       thresholds: [80],
     });
-    expect(t.observe(headers(0.1, 0.2), 'acct')).toBeUndefined();
+    // The reading is kept in memory and returned; only the file is missing.
+    // (Before Task 113 a failed write also threw the reading away.)
+    expect(t.observe(headers(0.1, 0.2), 'acct')?.account).toBe('acct');
+    expect(t.snapshots()).toHaveLength(1);
+    await expect(t.flush()).resolves.toBeUndefined();
     expect(existsSync(join(dir, 'missing'))).toBe(false);
   });
 

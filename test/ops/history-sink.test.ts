@@ -22,8 +22,11 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function recorded(over: Partial<CanonicalUsageEvent>): Record<string, unknown> {
-  new HistorySink({ dir }).onLogicalRequestFinal({
+async function recorded(
+  over: Partial<CanonicalUsageEvent>,
+): Promise<Record<string, unknown>> {
+  const written = new HistorySink({ dir });
+  written.onLogicalRequestFinal({
     logicalRequestId: 'lr-1',
     timestampCompleted: '2026-12-10T21:00:00.000Z',
     provider: 'anthropic',
@@ -38,21 +41,22 @@ function recorded(over: Partial<CanonicalUsageEvent>): Record<string, unknown> {
     latencyMs: 10,
     ...over,
   } as unknown as CanonicalUsageEvent);
+  await written.flush();
   const line = readFileSync(join(dir, 'history.jsonl'), 'utf8').trim();
   return JSON.parse(line) as Record<string, unknown>;
 }
 
 describe('history cache writes (Task 54.8)', () => {
-  it('records the 5-minute and 1-hour cache writes together', () => {
-    const e = recorded({
+  it('records the 5-minute and 1-hour cache writes together', async () => {
+    const e = await recorded({
       cacheWriteShortTokens: 9000,
       cacheWriteLongTokens: 1000,
     });
     expect(e.cacheWriteTokens).toBe(10000);
   });
 
-  it('keeps unknown cache writes unknown, never zero', () => {
-    const e = recorded({
+  it('keeps unknown cache writes unknown, never zero', async () => {
+    const e = await recorded({
       cacheWriteShortTokens: null,
       cacheWriteLongTokens: null,
     });
@@ -61,8 +65,8 @@ describe('history cache writes (Task 54.8)', () => {
 });
 
 describe('history fields for the savings report (Task 65)', () => {
-  it('records the cache writes split and the serving credential', () => {
-    const e = recorded({
+  it('records the cache writes split and the serving credential', async () => {
+    const e = await recorded({
       cacheWriteShortTokens: 9000,
       cacheWriteLongTokens: 1000,
       routing: { attemptIndex: 0, credentialClass: 'subscription' },
@@ -72,8 +76,8 @@ describe('history fields for the savings report (Task 65)', () => {
     expect(e.credentialClass).toBe('subscription');
   });
 
-  it('leaves the credential out when it is unknown', () => {
-    const e = recorded({
+  it('leaves the credential out when it is unknown', async () => {
+    const e = await recorded({
       routing: { attemptIndex: 0 },
     } as Partial<CanonicalUsageEvent>);
     expect('credentialClass' in e).toBe(false);

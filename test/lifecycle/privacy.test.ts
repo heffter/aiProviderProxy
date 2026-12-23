@@ -162,9 +162,11 @@ describe('canonical usage event', () => {
 });
 
 describe('metadata sinks are content-free', () => {
-  it('routing-log sink', () => {
+  it('routing-log sink', async () => {
     const { event } = poisonedEvent();
-    new RoutingLogSink({ dir }).onAttemptFinal(event);
+    const written = new RoutingLogSink({ dir });
+    written.onAttemptFinal(event);
+    await written.flush();
     const raw = readFileSync(join(dir, 'routing-log.jsonl'), 'utf8');
     assertNoMarkers(raw, 'routing-log');
     assertNoProhibitedKeys(JSON.parse(raw.trim()), 'routing-log');
@@ -199,13 +201,15 @@ describe('metadata sinks are content-free', () => {
     sink.close();
   });
 
-  it('history sink with content logging OFF', () => {
+  it('history sink with content logging OFF', async () => {
     const { event } = poisonedEvent();
-    new HistorySink({
+    const written = new HistorySink({
       dir,
       contentLogEnabled: false,
       getContent: () => ({ request: MARKERS.prompt }),
-    }).onLogicalRequestFinal(event);
+    });
+    written.onLogicalRequestFinal(event);
+    await written.flush();
     assertNoMarkers(
       readFileSync(join(dir, 'history.jsonl'), 'utf8'),
       'history (content off)',
@@ -214,16 +218,18 @@ describe('metadata sinks are content-free', () => {
 });
 
 describe('history sink is the only sanctioned content carrier', () => {
-  it('records content ONLY when content logging is explicitly enabled', () => {
+  it('records content ONLY when content logging is explicitly enabled', async () => {
     const { event } = poisonedEvent();
-    new HistorySink({
+    const written = new HistorySink({
       dir,
       contentLogEnabled: true,
       getContent: () => ({
         request: MARKERS.prompt,
         response: MARKERS.message,
       }),
-    }).onLogicalRequestFinal(event);
+    });
+    written.onLogicalRequestFinal(event);
+    await written.flush();
     const raw = readFileSync(join(dir, 'history.jsonl'), 'utf8');
     // This is the sanctioned exception: content is present by explicit opt-in.
     expect(raw).toContain(MARKERS.prompt);

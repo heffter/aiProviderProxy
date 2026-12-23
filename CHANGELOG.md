@@ -6,6 +6,22 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Retention for every local log, and log writes off the request path
+  (Task 113). New section `logs`: `retentionDays` (90) and `maxBytes`
+  (256 MiB) apply to `routing-log.jsonl`, `window-burn.jsonl` and
+  `dynamic-shadow.jsonl`, which grew without limit; the running gateway
+  prunes them with the same streamed, atomic rewrite as the history log
+  and says how many entries it removed. **Changed behaviour:** entries of
+  those three logs older than 90 days are removed the first time the
+  gateway starts serving after the upgrade; set `logs.retentionDays`
+  before that to keep more. The history, routing, window-burn and shadow
+  logs and the saved window readings are now written by a buffered
+  asynchronous writer (`logs.flushIntervalMs`, 250 ms) and flushed on a
+  normal stop, instead of synchronous file calls on every request. New
+  keys `alerts.retentionDays`, `anomaly.maxBufferSize` and
+  `subscriptionWindows.writeIntervalMs` replace values that were fixed in
+  code.
+
 - Tool authorization is chosen by the configuration and knows real tool
   names (Task 112). It stays off by default and is marked experimental.
   New keys: `tools.activePacks`, `tools.agent`,
@@ -452,6 +468,19 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
   the retired `claude-3-5-haiku-20241022` and now uses `claude-haiku-4-5`.
 
 ### Fixed
+
+- The anomaly detector raised a false agent-loop alert on ordinary Claude
+  Code sessions (Task 113). It compared requests by input plus output
+  tokens, and Anthropic leaves cached prompt tokens out of the input
+  count, so every short turn of a long cached conversation looked the
+  same. The comparison now includes cache reads and writes. A count
+  threshold above 100 could never be reached, because only 100 requests
+  were remembered; the detector now remembers at least as many as its
+  thresholds need.
+
+- A subscription-window reading was thrown away when its file could not be
+  written (Task 113). The reading is now kept in memory and used; the
+  failed write is reported.
 
 - Dynamic routing checked a candidate's context window against the input
   alone. It now keeps room for the answer as well: the request's own

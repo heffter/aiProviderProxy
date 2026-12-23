@@ -16,13 +16,8 @@
  */
 
 import { createHash } from 'node:crypto';
-import {
-  appendFileSync,
-  existsSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { JsonlLog, LatestFile } from '../logfile/jsonl-log.js';
 
 /** Header-name prefix of the unified subscription rate-limit headers. */
 export const UNIFIED_PREFIX = 'anthropic-ratelimit-unified-';
@@ -262,6 +257,12 @@ export interface WindowTrackerOptions {
    * requests in between. Omitted: not logged.
    */
   burnLog?: string;
+  /**
+   * Time a change waits in memory before the readings file and the burn
+   * log are written, ms (Task 113). Several changes in that time cost one
+   * write of the readings file.
+   */
+  flushIntervalMs?: number;
 }
 
 /** One line of the window-burn log. */
@@ -284,9 +285,22 @@ export class SubscriptionWindowTracker {
   private readonly now: () => number;
   private lastWrite = 0;
   private lastWritten = '';
+  private readonly readingsFile: LatestFile | undefined;
+  /** The window-burn log, for retention (Task 113); unset when not logged. */
+  readonly burnLog: JsonlLog | undefined;
 
   constructor(private readonly options: WindowTrackerOptions) {
     this.now = options.now ?? Date.now;
+    const flush =
+      options.flushIntervalMs !== undefined
+        ? { flushIntervalMs: options.flushIntervalMs }
+        : {};
+    this.readingsFile = options.file
+      ? new LatestFile({ file: options.file, ...flush })
+      : undefined;
+    this.burnLog = options.burnLog
+      ? new JsonlLog({ file: options.burnLog, ...flush })
+      : undefined;
     const saved = options.file
       ? readFile(options.file)
       : { snapshots: [], fired: [] };
@@ -362,8 +376,8 @@ export class SubscriptionWindowTracker {
     before: WindowSnapshot | undefined,
     after: WindowSnapshot,
   ): void {
-    const file = this.options.burnLog;
-    if (!file) {
+    const log = this.burnLog;
+    if (!log) {
       return;
     }
     const lines: string[] = [];
@@ -385,9 +399,17 @@ export class SubscriptionWindowTracker {
       };
       lines.push(JSON.stringify(reading));
     }
-    if (lines.length > 0) {
-      appendFileSync(file, `${lines.join('\n')}\n`);
+    for (const line of lines) {
+      log.appendLine(line);
     }
+  }
+
+  /**
+   * Write the readings and burn lines accepted so far (shutdown, tests).
+   * Never rejects.
+   */
+  async flush(): Promise<void> {
+    await Promise.all([this.readingsFile?.flush(), this.burnLog?.flush()]);
   }
 
   /**
@@ -451,7 +473,7 @@ export class SubscriptionWindowTracker {
   }
 
   private persist(now: number): void {
-    const file = this.options.file;
+    const file = this.readingsFile;
     if (!file) {
       return;
     }
@@ -472,9 +494,9 @@ export class SubscriptionWindowTracker {
       return;
     }
     const body: WindowsFile = { snapshots, fired, aliases };
-    const tmp = `${file}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(body, null, 2)}\n`);
-    renameSync(tmp, file);
+    // Written atomically and off the event loop (Task 113): this ran as a
+    // synchronous write and rename on every change of a window.
+    file.set(`${JSON.stringify(body, null, 2)}\n`);
     this.lastWrite = now;
     this.lastWritten = content;
   }

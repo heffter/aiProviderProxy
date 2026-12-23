@@ -213,7 +213,8 @@ start ([Live mode](#live-mode-overflow-task-73)).
 With `routing.dynamic.mode` set to `shadow`, the gateway appends one line per
 session to `dynamic-shadow.jsonl` in the aipp home: the difficulty, the
 requested model, the choice, the window pressure, the reason and the cheapest
-options it priced. Prices come from the Tokemetry snapshot, which the gateway
+options it priced. Records older than `logs.retentionDays` (default 90) are
+removed by the running gateway. Prices come from the Tokemetry snapshot, which the gateway
 loads whenever dynamic routing is on (it needs
 `integrations.tokemetry.baseUrl` and a credential).
 

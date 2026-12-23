@@ -510,6 +510,111 @@ describe('live overflow in the runtime (Task 73)', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
+  it('prunes the routing, shadow and burn logs to logs.retentionDays when it starts serving (Task 113)', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'aipp-runtime-logs-'));
+    const config = defaultConfig();
+    config.server.port = 0;
+    config.proxy.port = 0;
+    config.routing.dynamic.mode = 'shadow';
+    config.logs.retentionDays = 30;
+    const now = Date.now();
+    const DAY = 86_400_000;
+    const files = {
+      'routing-log.jsonl': (t: number) => ({
+        timestamp: new Date(t).toISOString(),
+      }),
+      'dynamic-shadow.jsonl': (t: number) => ({
+        ts: new Date(t).toISOString(),
+      }),
+      'window-burn.jsonl': (t: number) => ({ ts: t, window: '5h' }),
+    };
+    for (const [name, make] of Object.entries(files)) {
+      writeFileSync(
+        join(home, name),
+        [
+          { ...make(now - 40 * DAY), id: 'old' },
+          { ...make(now - 29 * DAY), id: 'inside' },
+          { ...make(now - 1000), id: 'new' },
+        ]
+          .map((r) => JSON.stringify(r))
+          .join('\n') + '\n',
+      );
+    }
+    const warnings: string[] = [];
+    const runtime = createGatewayRuntime(config, {
+      home,
+      warn: (m) => warnings.push(m),
+    });
+    try {
+      // Composing alone never touches a log.
+      expect(readFileSync(join(home, 'routing-log.jsonl'), 'utf8')).toContain(
+        '"old"',
+      );
+      await runtime.listen();
+    } finally {
+      await runtime.stop();
+    }
+    for (const name of Object.keys(files)) {
+      const ids = readFileSync(join(home, name), 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => (JSON.parse(l) as { id: string }).id);
+      // Nothing inside the retention is removed.
+      expect(ids, name).toEqual(['inside', 'new']);
+    }
+    for (const name of [
+      'routing log',
+      'dynamic shadow log',
+      'window-burn log',
+    ]) {
+      expect(
+        warnings.some(
+          (w) =>
+            w.startsWith(`${name}: 1 entry past the retention removed`) &&
+            w.includes('logs.retentionDays 30'),
+        ),
+        `${name}: ${warnings.join(' | ')}`,
+      ).toBe(true);
+    }
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it('writes buffered log lines when it stops (Task 113)', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'aipp-runtime-flush-'));
+    const config = defaultConfig();
+    // Far longer than the test: only the stop can have written the line.
+    config.logs.flushIntervalMs = 60_000;
+    const runtime = createGatewayRuntime(config, { home });
+    runtime.sinks.emitLogicalRequestFinal({
+      logicalRequestId: 'lr-flush',
+      attemptId: 'a-1',
+      timestampCompleted: new Date().toISOString(),
+      provider: 'anthropic',
+      requestedModel: 'm',
+      routedModel: 'm',
+      nativeModel: 'm',
+      outcome: 'success',
+      success: true,
+      inputTokens: 1,
+      outputTokens: 1,
+      cacheReadTokens: 0,
+      cacheWriteShortTokens: 0,
+      cacheWriteLongTokens: 0,
+      latencyMs: 1,
+      routing: { attemptIndex: 0 },
+    } as unknown as CanonicalUsageEvent);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(existsSync(join(home, 'history.jsonl'))).toBe(false);
+    await runtime.stop();
+    expect(readFileSync(join(home, 'history.jsonl'), 'utf8')).toContain(
+      'lr-flush',
+    );
+    expect(readFileSync(join(home, 'routing-log.jsonl'), 'utf8')).toContain(
+      'lr-flush',
+    );
+    rmSync(home, { recursive: true, force: true });
+  });
+
   it('registers no overflow sink in shadow mode', async () => {
     const home = mkdtempSync(join(tmpdir(), 'aipp-runtime-shadow-'));
     const config = defaultConfig();

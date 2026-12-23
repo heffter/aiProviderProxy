@@ -4,7 +4,7 @@
  * `aipp savings` joins these records with the session's real usage.
  */
 
-import { appendFileSync } from 'node:fs';
+import { JsonlLog } from '../ops/logfile/jsonl-log.js';
 import type { Complexity } from './complexity.js';
 import type { QualityTier } from './dynamic.js';
 
@@ -52,6 +52,8 @@ export interface ShadowRecord {
 /** Options for {@link ShadowRecorder}. */
 export interface ShadowRecorderOptions {
   file: string;
+  /** Time a record waits in memory before it is written, ms (Task 113). */
+  flushIntervalMs?: number;
   /** How many session ids to remember before starting over. */
   maxSessions?: number;
 }
@@ -60,9 +62,22 @@ export interface ShadowRecorderOptions {
 export class ShadowRecorder {
   private readonly seen = new Set<string>();
   private readonly maxSessions: number;
+  /** The log file, for retention (Task 113). */
+  readonly log: JsonlLog;
 
-  constructor(private readonly options: ShadowRecorderOptions) {
+  constructor(options: ShadowRecorderOptions) {
     this.maxSessions = options.maxSessions ?? 10_000;
+    this.log = new JsonlLog({
+      file: options.file,
+      ...(options.flushIntervalMs !== undefined
+        ? { flushIntervalMs: options.flushIntervalMs }
+        : {}),
+    });
+  }
+
+  /** Write the records accepted so far (shutdown, tests). Never rejects. */
+  flush(): Promise<void> {
+    return this.log.flush();
   }
 
   /** Whether this session's decision was already recorded. */
@@ -80,11 +95,9 @@ export class ShadowRecorder {
       this.seen.clear();
     }
     this.seen.add(rec.sessionId);
-    try {
-      appendFileSync(this.options.file, `${JSON.stringify(rec)}\n`);
-    } catch {
-      // Best effort: shadow mode is an observation, not part of serving.
-    }
+    // Best effort: shadow mode is an observation, not part of serving. The
+    // writer never throws; a line it cannot write is retried, then dropped.
+    this.log.append(rec);
   }
 }
 

@@ -8,16 +8,10 @@
  * carry metadata and token counts only.
  */
 
-import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
 import type { UsageEventSink } from '../../lifecycle/event-sinks.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
-import {
-  pruneHistory,
-  restrictOwnerOnly,
-  type PruneResult,
-  type RetentionPolicy,
-} from '../content-log/retention.js';
+import type { PruneResult, RetentionPolicy } from '../content-log/retention.js';
+import { JsonlLog } from '../logfile/jsonl-log.js';
 import { dataFile, DATA_FILES } from './paths.js';
 
 /** Local-only request/response content, never present in canonical events. */
@@ -73,21 +67,31 @@ export interface HistorySinkOptions {
   contentLogEnabled?: boolean;
   /** Supplies local-only content for an event when content logging is enabled. */
   getContent?: (event: CanonicalUsageEvent) => HistoryContent | undefined;
+  /** Time an entry waits in memory before it is written, ms (Task 113). */
+  flushIntervalMs?: number;
+  /** Told when the log cannot be written. */
+  onError?: (message: string) => void;
 }
 
 export class HistorySink implements UsageEventSink {
   readonly name = 'history';
-  private readonly path: string;
+  private readonly log: JsonlLog;
   private readonly contentLogEnabled: boolean;
   private readonly getContent?: (
     event: CanonicalUsageEvent,
   ) => HistoryContent | undefined;
-  /** Lines held back while a prune rewrites the file (Task 85). */
-  private pending: string[] | undefined;
-  private pruning: Promise<PruneResult> | undefined;
 
   constructor(options: HistorySinkOptions = {}) {
-    this.path = dataFile(DATA_FILES.history, options.dir);
+    // Owner-only on creation: the log may hold full prompt and response
+    // content when content logging is on (NFR-PRIV-003).
+    this.log = new JsonlLog({
+      file: dataFile(DATA_FILES.history, options.dir),
+      ownerOnly: true,
+      ...(options.flushIntervalMs !== undefined
+        ? { flushIntervalMs: options.flushIntervalMs }
+        : {}),
+      ...(options.onError ? { onError: options.onError } : {}),
+    });
     this.contentLogEnabled = options.contentLogEnabled ?? false;
     this.getContent = options.getContent;
   }
@@ -131,20 +135,14 @@ export class HistorySink implements UsageEventSink {
       }
     }
 
-    mkdirSync(dirname(this.path), { recursive: true });
-    // Restrict the log to owner-only on first creation: it may hold full prompt
-    // and response content when content logging is on (NFR-PRIV-003).
-    const line = `${JSON.stringify(entry)}\n`;
-    if (this.pending) {
-      // A prune is rewriting the file; the line is appended once it is done.
-      this.pending.push(line);
-      return;
-    }
-    const isNew = !existsSync(this.path);
-    appendFileSync(this.path, line, 'utf8');
-    if (isNew) {
-      restrictOwnerOnly(this.path);
-    }
+    // Buffered and written off the event loop (Task 113); a prune that is
+    // rewriting the file is waited for, so no line is lost or interleaved.
+    this.log.append(entry);
+  }
+
+  /** Write the entries accepted so far (shutdown, tests). Never rejects. */
+  flush(): Promise<void> {
+    return this.log.flush();
   }
 
   /**
@@ -154,24 +152,6 @@ export class HistorySink implements UsageEventSink {
    * joined, not started twice. A failed prune leaves the file as it was.
    */
   prune(policy: RetentionPolicy, now?: number): Promise<PruneResult> {
-    if (this.pruning) {
-      return this.pruning;
-    }
-    this.pending = [];
-    this.pruning = (async () => {
-      try {
-        return await pruneHistory(this.path, policy, now);
-      } finally {
-        const held = this.pending ?? [];
-        this.pending = undefined;
-        this.pruning = undefined;
-        if (held.length > 0) {
-          mkdirSync(dirname(this.path), { recursive: true });
-          appendFileSync(this.path, held.join(''), 'utf8');
-          restrictOwnerOnly(this.path);
-        }
-      }
-    })();
-    return this.pruning;
+    return this.log.prune(policy, now);
   }
 }

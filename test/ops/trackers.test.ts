@@ -79,8 +79,10 @@ afterEach(() => {
 });
 
 describe('RoutingLogSink', () => {
-  it('appends a v2 JSONL record per attempt', () => {
-    new RoutingLogSink({ dir }).onAttemptFinal(makeEvent());
+  it('appends a v2 JSONL record per attempt', async () => {
+    const written = new RoutingLogSink({ dir });
+    written.onAttemptFinal(makeEvent());
+    await written.flush();
     const line = readFileSync(join(dir, 'routing-log.jsonl'), 'utf8').trim();
     const rec = JSON.parse(line);
     expect(rec).toMatchObject({
@@ -112,12 +114,14 @@ describe('AgentsSink', () => {
 });
 
 describe('HistorySink', () => {
-  it('writes metadata-only entries when content logging is off', () => {
-    new HistorySink({
+  it('writes metadata-only entries when content logging is off', async () => {
+    const written = new HistorySink({
       dir,
       contentLogEnabled: false,
       getContent: () => ({ request: 'PROMPT' }),
-    }).onLogicalRequestFinal(makeEvent());
+    });
+    written.onLogicalRequestFinal(makeEvent());
+    await written.flush();
     const entry = JSON.parse(
       readFileSync(join(dir, 'history.jsonl'), 'utf8').trim(),
     );
@@ -125,12 +129,14 @@ describe('HistorySink', () => {
     expect(entry).not.toHaveProperty('content');
   });
 
-  it('captures content only when logging is enabled', () => {
-    new HistorySink({
+  it('captures content only when logging is enabled', async () => {
+    const written = new HistorySink({
       dir,
       contentLogEnabled: true,
       getContent: () => ({ request: 'PROMPT', response: 'REPLY' }),
-    }).onLogicalRequestFinal(makeEvent());
+    });
+    written.onLogicalRequestFinal(makeEvent());
+    await written.flush();
     const entry = JSON.parse(
       readFileSync(join(dir, 'history.jsonl'), 'utf8').trim(),
     );
@@ -153,11 +159,13 @@ describe('HistorySink', () => {
     sink.onLogicalRequestFinal(makeEvent());
     const result = await pruning;
     expect(result).toMatchObject({ kept: 0, pruned: 1 });
+    await sink.flush();
     const lines = readFileSync(path, 'utf8').trim().split('\n');
     expect(lines).toHaveLength(1);
     expect(JSON.parse(lines[0] ?? '{}')).toMatchObject({ inputTokens: 100 });
-    // After the prune, entries are appended directly again.
+    // After the prune, entries are appended again.
     sink.onLogicalRequestFinal(makeEvent());
+    await sink.flush();
     expect(readFileSync(path, 'utf8').trim().split('\n')).toHaveLength(2);
   });
 });
@@ -264,14 +272,16 @@ describe('TracesSink', () => {
 });
 
 describe('legacy-format compatibility', () => {
-  it('appends to a history.jsonl that already holds a legacy line', () => {
+  it('appends to a history.jsonl that already holds a legacy line', async () => {
     const path = join(dir, 'history.jsonl');
     writeFileSync(
       path,
       `${JSON.stringify({ id: 'legacy-1', model: 'claude', tokens: 5 })}\n`,
       'utf8',
     );
-    new HistorySink({ dir }).onLogicalRequestFinal(makeEvent());
+    const written = new HistorySink({ dir });
+    written.onLogicalRequestFinal(makeEvent());
+    await written.flush();
     const lines = readFileSync(path, 'utf8').trim().split('\n');
     expect(lines).toHaveLength(2);
     expect(JSON.parse(lines[0]).id).toBe('legacy-1'); // legacy line intact and parseable

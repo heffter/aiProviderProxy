@@ -367,6 +367,7 @@ Threshold, anomaly and breach alerts, with an opt-in webhook.
 | `alerts.webhookAllowPrivateNetwork` | `false`  | Opt in to a webhook on a private or loopback host.                                 |
 | `alerts.cooldownMs`                 | `300000` | Per-key dedup cooldown, in ms.                                                     |
 | `alerts.maxHistory`                 | `500`    | Maximum retained alerts.                                                           |
+| `alerts.retentionDays`              | `7`      | Days an alert is kept in the local alert store; older ones are removed at start.   |
 
 See [budget.md](budget.md).
 
@@ -379,6 +380,7 @@ utilization from subscription responses and alert at these percentages.
 | -------------------------------- | ---------- | ----------------------------------------------------------------- |
 | `subscriptionWindows.enabled`    | `true`     | Track window utilization.                                         |
 | `subscriptionWindows.thresholds` | `[80, 95]` | Percentages (above 0, up to 100; at least one) at which to alert. |
+| `subscriptionWindows.writeIntervalMs` | `60000` | The least time between two writes of unchanged readings, in ms. A change in a window is written without waiting for it. |
 
 See [subscription-windows.md](subscription-windows.md).
 
@@ -411,6 +413,13 @@ Anomaly detection: sliding-window heuristics for velocity spikes, repetition
 | `anomaly.tokenExplosionUsd`   | `5`      | Single-request cost (USD) that flags a token explosion.                    |
 | `anomaly.repetitionThreshold` | `20`     | Same model-and-token pattern count in the window before a repetition flag. |
 | `anomaly.windowMs`            | `300000` | Analysis window, in ms.                                                    |
+| `anomaly.maxBufferSize`       | `100`    | Requests the detector remembers. It keeps at least as many as the larger of the two count thresholds, since fewer would mean that check can never fire. |
+
+Two requests count as the same pattern when they use the same model and
+their token totals fall in the same bucket of 100. The total includes the
+prompt tokens read from or written to the provider's cache: a conversation
+on a cached prompt grows with every turn, while a loop resends the same
+size.
 
 See [budget.md](budget.md).
 
@@ -448,6 +457,29 @@ default; it never leaves the machine.
 | `contentLog.pruneIntervalMinutes` | `60`                  | How often the running gateway prunes the log, at most `35791` (Node timer limit); it also prunes when it starts serving.  |
 
 See [content-logging.md](content-logging.md).
+
+## `logs`
+
+The local JSON-lines logs other than the history log: `routing-log.jsonl`,
+`window-burn.jsonl` and `dynamic-shadow.jsonl`. The history log has its own,
+shorter retention in `contentLog`, because it can hold prompts.
+
+| Field                  | Default     | Meaning                                                                                                                                                              |
+| ---------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `logs.retentionDays`   | `90`        | Days an entry is kept. The running gateway removes older entries when it starts serving and then every `contentLog.pruneIntervalMinutes`.                            |
+| `logs.maxBytes`        | `268435456` | Maximum size of each log (256 MiB). Past it the oldest entries are removed, **also inside `retentionDays`**. Raise it if you need the full window on a busy gateway. |
+| `logs.flushIntervalMs` | `250`       | Time a log line waits in memory before it is written, at most `60000`. Applies to the history log and the saved subscription-window readings too.                    |
+
+The gateway says in its log how many entries a prune removed and under
+which settings. Nothing is removed by `aipp` commands that only read the
+logs, and nothing is removed while the gateway is not serving.
+
+Log lines are written together, a moment after the request, instead of one
+synchronous write per request. A normal stop writes what is waiting. If the
+process is killed, the lines of the last `flushIntervalMs` are lost; usage
+sent to Tokemetry does not depend on these files. A command that reads a log
+while the gateway runs (`aipp savings`, `aipp policy replay`) can be that
+much behind.
 
 ## `mesh`
 
