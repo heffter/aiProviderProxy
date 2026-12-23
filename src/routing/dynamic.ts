@@ -112,6 +112,38 @@ export const QUALITY_FLOOR: Readonly<Record<Complexity, QualityTier>> = {
   complex: 'frontier',
 };
 
+/** A difficulty whose floor tier no model is rated at. */
+export interface FloorGap {
+  complexity: Complexity;
+  /** The tier the difficulty asks for at least. */
+  floor: QualityTier;
+  /** The lowest rated tier above it, which serves it instead; none at all otherwise. */
+  servedBy?: QualityTier;
+}
+
+/**
+ * The difficulties whose floor tier is empty in `table` (Task 111). With
+ * no model rated `strong`, a moderate turn can only go to a `frontier`
+ * model, so telling moderate from complex saves nothing.
+ */
+export function floorGaps(
+  table: Readonly<Record<string, QualityEntry>>,
+): FloorGap[] {
+  const rated = new Set(Object.values(table).map((entry) => entry.tier));
+  const gaps: FloorGap[] = [];
+  for (const complexity of ['simple', 'moderate', 'complex'] as const) {
+    const floor = QUALITY_FLOOR[complexity];
+    if (rated.has(floor)) {
+      continue;
+    }
+    const servedBy = QUALITY_TIERS.slice(QUALITY_TIERS.indexOf(floor) + 1).find(
+      (tier) => rated.has(tier),
+    );
+    gaps.push({ complexity, floor, ...(servedBy ? { servedBy } : {}) });
+  }
+  return gaps;
+}
+
 /** Whether `tier` meets `floor`. */
 export function meetsFloor(tier: QualityTier, floor: QualityTier): boolean {
   return QUALITY_TIERS.indexOf(tier) >= QUALITY_TIERS.indexOf(floor);
@@ -224,6 +256,11 @@ export interface DynamicRequest {
   needsTools: boolean;
   needsVision: boolean;
   inputTokens: number;
+  /**
+   * Tokens of the context window to keep free for the answer: the cap the
+   * client set. Without it `outputTokens` is used.
+   */
+  reservedOutputTokens?: number;
   /** Expected output tokens, for the cost estimate. */
   outputTokens: number;
   /**
@@ -352,7 +389,9 @@ export function chooseDynamic(
       !meetsFloor(q.tier, floor) ||
       (req.needsTools && !q.tools) ||
       (req.needsVision && !q.vision) ||
-      req.inputTokens > q.contextTokens
+      // The window must hold the request and the answer (Task 111).
+      req.inputTokens + (req.reservedOutputTokens ?? req.outputTokens) >
+        q.contextTokens
     ) {
       continue;
     }

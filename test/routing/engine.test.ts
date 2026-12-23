@@ -42,6 +42,52 @@ function req(extra: Partial<RoutingRequest> = {}): RoutingRequest {
   };
 }
 
+describe('planRoute and the classifier settings (Task 111)', () => {
+  const tiers = {
+    mode: 'complexity',
+    complexity: {
+      simple: 'claude-haiku-4-5',
+      moderate: 'claude-sonnet-4-5',
+      complex: 'claude-opus-4-5',
+    },
+  };
+  const signals = {
+    conversationTokens: 10,
+    toolCount: 1,
+    toolResults: 0,
+    reasoning: true,
+    attachments: false,
+    messageCount: 1,
+  };
+
+  it('classifies by the words alone in the default mode', () => {
+    const d = planRoute(req({ signals }), ctx(tiers));
+    expect(d?.complexity).toBe('simple');
+  });
+
+  it('uses the signals in structural mode', () => {
+    const classifier = { ...defaultConfig().routing.classifier };
+    const d = planRoute(
+      req({ signals }),
+      ctx({ ...tiers, classifier: { ...classifier, mode: 'structural' } }),
+    );
+    // 2 for thinking asked for, 1 for the tool offered.
+    expect(d?.complexity).toBe('moderate');
+    expect(d?.primary.model).not.toBe(
+      planRoute(req({ signals }), ctx(tiers))?.primary.model,
+    );
+  });
+
+  it('uses the configured thresholds', () => {
+    const classifier = {
+      ...defaultConfig().routing.classifier,
+      thresholds: { moderate: 0, complex: 0 },
+    };
+    const d = planRoute(req(), ctx({ ...tiers, classifier }));
+    expect(d?.complexity).toBe('complex');
+  });
+});
+
 describe('planRoute mode behaviour', () => {
   it('passthrough resolves the requested model as the sole candidate', () => {
     const d = planRoute(req(), ctx({ mode: 'passthrough' }));

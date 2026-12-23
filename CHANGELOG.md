@@ -6,6 +6,19 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- The difficulty classifier is configurable and has a second mode
+  (Task 111). `routing.classifier` holds the thresholds, the word groups
+  and the size steps that were fixed in code; the defaults rate every
+  request as before. `mode: structural` adds signals that do not depend on
+  the language (tools offered, tool results so far, reasoning asked for,
+  attachments) and sizes a conversation with its tool calls and results,
+  which the default mode does not see. It is off until measured: `aipp
+  classifier-eval` compares the two modes on the content log (local, free,
+  no text printed), and each record of the dynamic shadow log carries the
+  other mode's verdict as `classifierOther`. See `docs/classifier.md`.
+  `aipp doctor` and `aipp models status` now state that no shipped model
+  is rated `strong`, so a moderate request is routed like a complex one.
+
 - A canonical request model for translation (Task 110, decision D-024).
   A request that has to be rewritten for its upstream is read into aipp's
   own model (`src/protocols/canonical/`) and written from there for the
@@ -414,6 +427,11 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
   the retired `claude-3-5-haiku-20241022` and now uses `claude-haiku-4-5`.
 
 ### Fixed
+
+- Dynamic routing checked a candidate's context window against the input
+  alone. It now keeps room for the answer as well: the request's own
+  output cap, or `routing.dynamic.expectedOutputTokens` when it names
+  none (Task 111). A candidate that fits less than that is not proposed.
 
 - Graceful shutdown (Task 105). On a stop signal the gateway now refuses
   new requests, waits up to `server.shutdownGraceSeconds` (30) for the

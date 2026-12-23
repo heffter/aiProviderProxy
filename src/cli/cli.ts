@@ -196,6 +196,13 @@ import {
 } from '../models/catalogue-store.js';
 import { catalogueAgeDays } from '../models/catalogue.js';
 import { routingTableGaps } from '../routing/table-check.js';
+import {
+  compareClassifiers,
+  comparisonLines,
+  type RecordedRequest,
+} from '../routing/classifier-eval.js';
+import { estimateInputTokens } from '../ops/budget/liability.js';
+import { floorGaps, qualityTable } from '../routing/dynamic.js';
 import { defaultEgressFetch } from '../net/egress.js';
 
 /** Commands available on the new CLI surface. */
@@ -397,6 +404,7 @@ function helpText(): string {
     '  window-burn               Subscription window use per 1%, by model (Task 72)',
     '  mcp                       Serve the council tool over MCP stdio (Task 74)',
     '  replay-eval               Replay real turns against candidates (dry run unless --approve-usd)',
+    '  classifier-eval           Compare the two difficulty classifier modes on the content log (free, local)',
     '  council-eval              Council vs single models on hard questions (dry run unless --approve-usd)',
     '  savings [--days n]        Naive routing savings, overall and per session',
     '  overflow [--json]         Live overflow: sessions moved, requests, spend vs cap',
@@ -816,7 +824,83 @@ function catalogueStats(config: Config, now: Date): CatalogueStats {
         ].map((g) => g.model),
       ),
     ].sort(),
+    floorGaps: floorGaps(qualityTable(config.routing.dynamic.qualityTiers)).map(
+      (gap) =>
+        gap.servedBy
+          ? `no model is rated "${gap.floor}": a ${gap.complexity} turn is routed to a "${gap.servedBy}" model (rate one in routing.dynamic.qualityTiers)`
+          : `no model is rated "${gap.floor}" or better: a ${gap.complexity} turn stays where it is`,
+    ),
   };
+}
+
+/** The requests recorded in a content log, one per line that has one. */
+async function* recordedRequests(
+  historyFile: string,
+): AsyncGenerator<RecordedRequest> {
+  const lines = createInterface({
+    input: createReadStream(historyFile),
+    crlfDelay: Infinity,
+  });
+  for await (const line of lines) {
+    if (!line.includes('"content"')) {
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(line) as {
+        sessionId?: unknown;
+        content?: { request?: unknown };
+      };
+      const request = parsed.content?.request;
+      if (request !== null && typeof request === 'object') {
+        yield {
+          ...(typeof parsed.sessionId === 'string'
+            ? { sessionId: parsed.sessionId }
+            : {}),
+          request,
+        };
+      }
+    } catch {
+      // A malformed line is skipped, not fatal.
+    }
+  }
+}
+
+/**
+ * `aipp classifier-eval` (Task 111): run both classifier modes over the
+ * requests in the content log and show where their verdicts differ. Local
+ * files only; no model is called and no request text is printed.
+ */
+async function cmdClassifierEval(
+  args: string[],
+  io: CliIO,
+  file: string,
+): Promise<number> {
+  try {
+    const { config } = loadConfig(file);
+    const historyFile =
+      flagValue(args, '--history') ?? dataFile(DATA_FILES.history);
+    if (!existsSync(historyFile)) {
+      io.err(
+        `No content log at ${historyFile}. Turn content logging on (contentLog.enabled) and use the gateway for a while, or pass --history <file>.`,
+      );
+      return 1;
+    }
+    const comparison = await compareClassifiers(
+      recordedRequests(historyFile),
+      config.routing.classifier,
+      estimateInputTokens,
+    );
+    io.out(
+      `Classifier modes compared on ${historyFile} (in effect: ${config.routing.classifier.mode})`,
+    );
+    for (const line of comparisonLines(comparison)) {
+      io.out(line);
+    }
+    return 0;
+  } catch (error) {
+    io.err(`classifier-eval failed: ${(error as Error).message}`);
+    return 1;
+  }
 }
 
 const MODELS_USAGE =
@@ -2386,6 +2470,8 @@ export async function runCli(
       return cmdDoctor(io, file);
     case 'models':
       return cmdModels(args, io, file, deps);
+    case 'classifier-eval':
+      return cmdClassifierEval(args, io, file);
     case 'alerts':
       return cmdAlerts(args, io, file);
     case 'cache':

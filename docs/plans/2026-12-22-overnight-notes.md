@@ -39,7 +39,8 @@ Ground rules kept overnight:
 | 107  | Done, not run live. Claude on Bedrock (API key or SigV4, binary stream decoded) and on Vertex (Google token from a credentials file) with the Messages body; overflow prefers the same model on a platform; no client credential leaves for either. | `c843488`          |
 | 108  | Done. The Gateway class is split (HTTP front, management endpoints, route planner, telemetry, one attempt loop with a codec per surface); the response cache, budget downgrade and subscription gate now work on Responses and Chat too. Overhead unchanged within measurement spread. | `1dcfba4`, `9d49407`, `4d650a5`, `28a1844` |
 | 109  | Done. A model catalogue (about 880 models at 14 providers, a models.dev snapshot plus hand-checked records, refreshable with `aipp models refresh`, owner records in config). A model aipp chooses itself must be shown to support what the request carries; images, documents and JSON schemas count; overflow candidates must be in the catalogue; Responses-to-chat goes by the model record; `x-aipp-model-alias` on every surface. **`openai/gpt-5-mini` is no longer proposed by dynamic routing (see below).** Follow-up Task 130. | `90c808e` |
-| 110  | Done for the request side. Translation goes through aipp's own canonical request model (decision D-024): three readers, four writers, the five pairwise request translators rebuilt on them with their tests unchanged, and Gemini and Ollama handed the canonical request directly. One matrix cell changed, in its label only. The response and stream sides are Tasks 131 and 132. | (this commit) |
+| 110  | Done for the request side. Translation goes through aipp's own canonical request model (decision D-024): three readers, four writers, the five pairwise request translators rebuilt on them with their tests unchanged, and Gemini and Ollama handed the canonical request directly. One matrix cell changed, in its label only. The response and stream sides are Tasks 131 and 132. | `d56f383` |
+| 111  | Done, with live behaviour unchanged. The classifier's thresholds, word groups and size steps are config (`routing.classifier`); a second mode, `structural`, reads language-independent signals and sizes a conversation with its tool calls and results. It is off by default; `aipp classifier-eval` and `classifierOther` in the shadow log show what it would change. The context check of dynamic routing now reserves room for the answer. The missing `strong` tier is stated by `aipp doctor`; rating a model is yours. | (this commit) |
 
 ## Decisions taken
 
@@ -777,6 +778,50 @@ Structure and the per-surface table: `docs/architecture/gateway-structure.md`.
   the new code, each failed at least one test, files restored; full gate
   result in the task log row.
 
+### Task 111: the difficulty classifier
+
+- **Nothing about live routing changed.** The task says to evaluate
+  before changing live behaviour and to go through shadow mode first. So
+  the old scoring became the default settings (the existing fixture
+  corpus passes unchanged) and the new scoring is a mode you switch on.
+- **The new mode is a proposal, not a measured improvement.** Its weights
+  (thinking asked for 2, a tool offered 1, three tool results 1, ten 2, an
+  attachment 1) are my reasoning, not data. I did not run the judge or the
+  replay: both cost money. What I built instead costs nothing:
+  `aipp classifier-eval` over the content log, and the other mode's
+  verdict in every shadow record.
+- **"Whole request" became "whole conversation".** The task asks to size
+  the whole serialized request. I left the system prompt and the tool
+  definitions out of the difficulty signal, because Claude Code sends the
+  same 20 to 30 thousand tokens of them on every turn and every request
+  would then pass the 20,000 token step. The module comment that explains
+  why the old classifier ignored the system prompt says the same. Tool
+  calls and tool results, which were the invisible part, are counted. The
+  context-window check does count the whole request.
+- **The word "and".** Its count is English-only, so the structural mode
+  leaves it out. One consequence: a request that reaches `moderate` only
+  through that count is rated lower in structural mode.
+- **Keyword patterns come from the config and run on every request.** A
+  pattern with nested repetition can be slow on a long message. The config
+  is yours, so I validate that a pattern compiles and is at most 400
+  characters, and the documentation says to keep them simple. I did not
+  add a regex engine with a time limit; that would be a new dependency.
+- **No strong tier (item 5 of the task).** The quality floor for a
+  moderate request is `strong`, and no shipped model has that rating, so
+  moderate and complex are routed alike. Fixing it means rating a model,
+  which decides where your work goes; I did not invent a rating. It is
+  now stated in `aipp doctor` and `aipp models status`, and listed below
+  for you. The catalogue cannot supply it: models.dev has no quality
+  score.
+- **Context check.** It compared the input with the window and ignored the
+  answer. It now reserves the request's own output cap, or the configured
+  expected output when there is none. This makes fewer candidates fit,
+  never more.
+- **Checks:** 27 new tests (classifier settings and modes, signals on the
+  three surfaces, the comparison, the CLI command with an egress guard,
+  the shadow record, the engine, the doctor line); seven mutations, each
+  failed at least one test; the existing classifier corpus unchanged.
+
 ## Waiting for the owner
 
 - **A fast-tier OpenAI model for overflow (Task 130).** `openai/gpt-5-mini`
@@ -792,6 +837,15 @@ Structure and the per-surface table: `docs/architecture/gateway-structure.md`.
   LiteLLM shutdown date), and six xAI ids that models.dev does not list
   (state unknown). `aipp models status` prints the list. Checking them
   against the providers needs API keys, which I did not read.
+- **A `strong` model for moderate work (Task 111).** No shipped model is
+  rated `strong`, so dynamic routing sends a moderate request where it
+  sends a complex one. Name the model or models you accept for moderate
+  work (in `routing.dynamic.qualityTiers`, with tools, vision and context
+  window), or tell me to leave moderate at frontier.
+- **Whether to switch the classifier to `structural` (Task 111).** Run
+  `aipp classifier-eval` once the content log has a few days of requests,
+  and look at `classifierOther` in the shadow log. The mode is one config
+  line: `routing.classifier.mode`.
 
 - **Live run for Bedrock and Vertex (Task 107).** Needs cloud accounts and
   spends money. The checklist is at the end of

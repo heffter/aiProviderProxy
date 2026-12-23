@@ -382,6 +382,32 @@ describe('dynamic routing shadow mode', () => {
     );
   });
 
+  it('records what the other classifier mode makes of the request (Task 111)', async () => {
+    const { send, records } = setup();
+    await send('plain', 'hi', {}, { tools: undefined });
+    await send(
+      'agent',
+      'hi',
+      {},
+      { thinking: { type: 'enabled', budget_tokens: 1024 } },
+    );
+    const plain = records().find((r) => r.sessionId === 'plain');
+    expect(plain?.complexity).toBe('simple');
+    expect(plain?.classifierOther).toEqual({
+      mode: 'structural',
+      complexity: 'simple',
+      score: 0,
+    });
+    // The words say nothing; a tool offered and thinking asked for do.
+    const agent = records().find((r) => r.sessionId === 'agent');
+    expect(agent?.complexity).toBe('simple');
+    expect(agent?.classifierOther).toEqual({
+      mode: 'structural',
+      complexity: 'moderate',
+      score: 3,
+    });
+  });
+
   it('records the in-family downshift of an easy Opus session (Task 72)', async () => {
     const { send, sent, records } = setup();
     await send('easy');

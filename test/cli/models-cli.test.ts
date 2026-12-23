@@ -97,6 +97,10 @@ describe('aipp models', () => {
       /model catalogue: \d{3,} model\(s\), facts of 2026-12-23/,
     );
     expect(text).toContain('refresh endpoint: https://models.dev/api.json');
+    // Task 111: the shipped ratings have no model at the moderate floor.
+    expect(text).toContain(
+      'no model is rated "strong": a moderate turn is routed to a "frontier" model (rate one in routing.dynamic.qualityTiers)',
+    );
     expect(text).toContain('openai/gpt-5-mini');
     expect(text).not.toContain('WARN');
   });

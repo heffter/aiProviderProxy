@@ -108,6 +108,27 @@ the home directory (`<home>/policy.yaml`) and `--log` to the routing log in
 the data directory. It exits 1 when there is no valid policy file (missing,
 unparseable or wrong version) or no routing log.
 
+## `aipp classifier-eval`
+
+Runs both modes of the difficulty classifier over the requests in the
+content log and shows where their verdicts differ. It reads local files,
+calls no model and prints no request text. Use it before changing
+`routing.classifier.mode`. `--history <file>` reads another log.
+
+```
+Classifier modes compared on ~/.aipp/history.jsonl (in effect: keywords)
+Session starts: 212
+  keywords \ structural   simple  moderate  complex
+  simple                     140        31        2
+  moderate                     4        18        6
+  complex                      0         1       10
+  rated differently: 44 (21%); higher in structural: 39, lower: 5
+    simple -> moderate: 31 request(s); medians: 1200 conversation tokens, 0 tool result(s), 24 tool(s) offered
+```
+
+The numbers above are an illustration of the layout, not a measurement.
+See `docs/classifier.md`.
+
 ## `aipp service template`
 
 ```bash

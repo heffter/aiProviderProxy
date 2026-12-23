@@ -134,6 +134,29 @@ describe('doctorReport', () => {
     ).toBe(0);
   });
 
+  it('names a difficulty no model is rated for (Task 111)', () => {
+    const report = doctorReport(
+      defaultConfig(),
+      ctx({
+        catalogue: {
+          models: 880,
+          generatedAt: '2026-12-23T00:00:00Z',
+          ageDays: 3,
+          maxAgeDays: 60,
+          sources: ['shipped'],
+          problems: [],
+          unknownNames: [],
+          floorGaps: ['no model is rated "strong": a moderate turn ...'],
+        },
+      }),
+    );
+    // Stated, not a warning: rating a model is the owner's decision.
+    expect(report.warnings).toBe(0);
+    expect(report.lines).toContain(
+      '  no model is rated "strong": a moderate turn ...',
+    );
+  });
+
   it('never prints a secret value', () => {
     const text = doctorReport(defaultConfig(), ctx()).lines.join('\n');
     expect(text).not.toContain('sk-secret-value');

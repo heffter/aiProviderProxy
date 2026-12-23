@@ -33,6 +33,16 @@ export interface ShadowRecord {
   options: Array<{ id: string; usd: number | null }>;
   inputTokens: number;
   /**
+   * What the classifier mode that is not in effect made of the same
+   * request (Task 111), so the two can be compared before
+   * `routing.classifier.mode` is switched.
+   */
+  classifierOther?: {
+    mode: 'keywords' | 'structural';
+    complexity: Complexity;
+    score: number;
+  };
+  /**
    * Subscription downshift (Task 72): the smaller Claude model, as
    * `provider/model`, this session would move to on the same plan.
    */

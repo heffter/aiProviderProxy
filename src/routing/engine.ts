@@ -29,6 +29,7 @@ import {
   classifyComplexity,
   type ClassifierMessage,
   type Complexity,
+  type RequestSignals,
 } from './complexity.js';
 import {
   crossProviderCandidates,
@@ -53,6 +54,11 @@ export interface RoutingRequest {
   requestedModel: string;
   /** Normalized messages, used only by the complexity classifier. */
   messages: ClassifierMessage[];
+  /**
+   * Language-independent signals for the classifier's `structural` mode
+   * (Task 111). Without them that mode scores like `keywords`.
+   */
+  signals?: RequestSignals;
   /** Capabilities the request needs (tools/reasoning/vision/...). */
   requiredCapabilities: CapabilityName[];
 }
@@ -242,7 +248,10 @@ export function planRoute(
   let complexity: Complexity | undefined;
 
   if (mode === 'complexity' || mode === 'auto') {
-    const result = classifyComplexity(req.messages);
+    const result = classifyComplexity(req.messages, {
+      settings: ctx.routing.classifier,
+      ...(req.signals ? { signals: req.signals } : {}),
+    });
     complexity = result.complexity;
     const tier = complexityTierModel(
       ctx.routing,

@@ -17,11 +17,16 @@ aipp's own keys when the subscription window is under pressure; see
    client injects into the user turn, such as Claude Code's
    `<system-reminder>` blocks carrying CLAUDE.md and memory, is not scored,
    with or without attributes on the tag (`<system-reminder id="...">`,
-   seen from 2026-12-16 and stripped since Task 79).
+   seen from 2026-12-16 and stripped since Task 79). How the rating is made,
+   and a second mode that reads the structure of the request instead of
+   English words alone, is in `docs/classifier.md`; each shadow record
+   carries the other mode's verdict as `classifierOther`.
 2. **Candidates.** A model is a candidate when it is rated (see below), its
    provider has a key and is enabled, it has a price in the Tokemetry
    snapshot, and it can take the request: tools when the request has tools,
-   vision when it has images, and a context window that fits the input.
+   vision when it has images, and a context window that fits the input
+   together with the answer (the request's own output cap, or
+   `expectedOutputTokens` when it names none).
    Since Task 109 it must also have a record in the
    [model catalogue](model-catalogue.md), and that record must say
    `supported` for everything the request carries (tools, a reasoning
@@ -121,6 +126,12 @@ points, so tiers are relative to Claude Opus 5.5 (65.8):
   turns only until the offline replay (Task 71) measures it.
 
 Each entry carries its `score`, `source` and `asOf` date.
+
+No shipped model is rated `strong`: the scored models are all within 5
+points of Opus 5.5, and the small ones have no score. A `moderate` request
+therefore needs a `frontier` model, like a `complex` one, until you rate a
+model `strong` in `routing.dynamic.qualityTiers`. `aipp doctor` and
+`aipp models status` state this.
 
 | Model                                                                        | Terminal-Bench 4.1 | Tier     |
 | ---------------------------------------------------------------------------- | ------------------ | -------- |

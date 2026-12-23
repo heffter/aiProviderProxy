@@ -45,7 +45,7 @@ import {
   type HopRoute,
   headersForHop,
 } from './credential-policy.js';
-import { type Complexity } from '../routing/complexity.js';
+import { type Complexity, type RequestSignals } from '../routing/complexity.js';
 import {
   type CredentialClass,
   type EligibilityDecision,
@@ -91,7 +91,8 @@ import { registryFromCatalogue } from '../models/catalogue.js';
 import { requestFeatures } from '../routing/request-features.js';
 import { checkContentUse } from '../routing/content-use.js';
 import { estimateInputTokens } from '../ops/budget/liability.js';
-import { finiteOrNull } from '../routing/dynamic-shadow.js';
+import { finiteOrNull, type ShadowRecord } from '../routing/dynamic-shadow.js';
+import { requestSignals } from '../routing/request-signals.js';
 import { header } from './request-util.js';
 import { ratesFor } from '../ops/pricing/snapshot.js';
 import { credentialFingerprint } from '../ops/cache/index.js';
@@ -575,6 +576,7 @@ export class RoutePlanner {
   ): RoutingDecision | null {
     const body = (raw ?? {}) as Record<string, unknown>;
     const messages = requestMessages(body);
+    const signals = requestSignals(body, estimateInputTokens);
     if (headers) {
       const notice = modelAliasNotice(
         requestedModel,
@@ -590,6 +592,7 @@ export class RoutePlanner {
       {
         requestedModel,
         messages,
+        signals,
         // Task 109: images, documents and a JSON schema count too.
         requiredCapabilities: requiredCapabilitiesFor(requestFeatures(body)),
       },
@@ -616,7 +619,7 @@ export class RoutePlanner {
       return decision;
     }
     if (decision && this.deps.config.routing.policy.enforce) {
-      this.enforcePolicy(decision, messages, headers ?? {});
+      this.enforcePolicy(decision, messages, signals, headers ?? {});
     }
     return decision;
   }
@@ -631,6 +634,7 @@ export class RoutePlanner {
   private enforcePolicy(
     decision: RoutingDecision,
     messages: Array<{ role: string; text: string }>,
+    signals: RequestSignals,
     headers: Record<string, string>,
   ): void {
     if (!this.routingPolicy) {
@@ -638,7 +642,11 @@ export class RoutePlanner {
     }
     const candidateModel = `${decision.primary.provider}/${decision.primary.model}`;
     const complexity =
-      decision.complexity ?? classifyComplexity(messages).complexity;
+      decision.complexity ??
+      classifyComplexity(messages, {
+        settings: this.deps.config.routing.classifier,
+        signals,
+      }).complexity;
     const resolution = resolvePolicy(
       this.routingPolicy,
       header(headers, 'x-aipp-agent-fingerprint'),
@@ -711,6 +719,8 @@ export class RoutePlanner {
     decision: DynamicDecision;
     complexity: Complexity;
     inputTokens: number;
+    /** The verdict of the classifier mode that is not in effect. */
+    classifierOther: NonNullable<ShadowRecord['classifierOther']>;
   } {
     const cfg = this.deps.config.routing.dynamic;
     const snapshot = this.deps.pricing?.current();
@@ -804,8 +814,25 @@ export class RoutePlanner {
           Date.now(),
         )
       : { factor: 0 };
-    const complexity = classifyComplexity(messages).complexity;
+    const signals = requestSignals(body, estimateInputTokens);
+    const classifier = this.deps.config.routing.classifier;
+    const complexity = classifyComplexity(messages, {
+      settings: classifier,
+      signals,
+    }).complexity;
+    // Task 111: the other mode's verdict, for the shadow log only.
+    const otherMode =
+      classifier.mode === 'structural' ? 'keywords' : 'structural';
+    const other = classifyComplexity(messages, {
+      settings: { ...classifier, mode: otherMode },
+      signals,
+    });
     const inputTokens = estimateInputTokens(body);
+    // The answer needs room in the window too: what the client allows the
+    // model to write, or the expected size when it names no cap.
+    const outputCap = Number(
+      body.max_tokens ?? body.max_output_tokens ?? body.max_completion_tokens,
+    );
     const decision = chooseDynamic(
       {
         complexity,
@@ -814,6 +841,10 @@ export class RoutePlanner {
         needsTools: features.tools,
         needsVision: features.vision,
         inputTokens,
+        reservedOutputTokens:
+          Number.isFinite(outputCap) && outputCap > 0
+            ? outputCap
+            : cfg.expectedOutputTokens,
         outputTokens: cfg.expectedOutputTokens,
         cachedShare: cfg.cachedShare,
         sessionTurns: cfg.sessionTurns,
@@ -823,7 +854,16 @@ export class RoutePlanner {
       pressure,
       cfg.preferSameModel,
     );
-    return { decision, complexity, inputTokens };
+    return {
+      decision,
+      complexity,
+      inputTokens,
+      classifierOther: {
+        mode: otherMode,
+        complexity: other.complexity,
+        score: other.score,
+      },
+    };
   }
 
   /**
@@ -847,12 +887,8 @@ export class RoutePlanner {
     }
     try {
       const cfg = this.deps.config.routing.dynamic;
-      const { decision, complexity, inputTokens } = this.decideDynamic(
-        raw,
-        headers,
-        requested,
-        subscription,
-      );
+      const { decision, complexity, inputTokens, classifierOther } =
+        this.decideDynamic(raw, headers, requested, subscription);
       recorder.record({
         ts: new Date().toISOString(),
         sessionId,
@@ -872,6 +908,7 @@ export class RoutePlanner {
           .slice(0, 5)
           .map((o) => ({ id: o.id, usd: finiteOrNull(o.usd) })),
         inputTokens,
+        classifierOther,
         ...downshiftOf(cfg.downshift, requested, subscription, complexity),
       });
     } catch {

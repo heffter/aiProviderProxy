@@ -52,6 +52,11 @@ export interface CatalogueStats {
   problems: readonly string[];
   /** Models the routing tables name that the catalogue does not hold. */
   unknownNames: readonly string[];
+  /**
+   * Difficulties whose quality tier no model is rated at (Task 111), as
+   * sentences. Absent: not looked at.
+   */
+  floorGaps?: readonly string[];
 }
 
 /** The catalogue lines shared by `aipp doctor` and `aipp models status`. */
@@ -78,6 +83,9 @@ export function catalogueLines(
     lines.push(
       `  not in the catalogue, so never chosen for a request that needs a capability: ${stats.unknownNames.join(', ')}`,
     );
+  }
+  for (const gap of stats.floorGaps ?? []) {
+    lines.push(`  ${gap}`);
   }
   return lines;
 }

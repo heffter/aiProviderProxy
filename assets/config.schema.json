@@ -1987,6 +1987,273 @@
           "properties": {},
           "additionalProperties": {}
         },
+        "classifier": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "mode": {
+              "default": "keywords",
+              "type": "string",
+              "enum": [
+                "keywords",
+                "structural"
+              ]
+            },
+            "thresholds": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "moderate": {
+                  "default": 2,
+                  "type": "number"
+                },
+                "complex": {
+                  "default": 4,
+                  "type": "number"
+                }
+              },
+              "additionalProperties": false
+            },
+            "keywords": {
+              "default": [
+                {
+                  "name": "code",
+                  "pattern": "```|function |class |const |let |import ",
+                  "score": 2
+                },
+                {
+                  "name": "analysis",
+                  "pattern": "analyze|compare|evaluate|assess|review|audit",
+                  "score": 2
+                },
+                {
+                  "name": "math and logic",
+                  "pattern": "calculate|compute|solve|equation|prove|derive",
+                  "score": 2
+                },
+                {
+                  "name": "several steps",
+                  "pattern": "first.*then|step \\d|1\\).*2\\)|phase \\d",
+                  "score": 2
+                },
+                {
+                  "name": "architecture",
+                  "pattern": "architect|infrastructure|distributed|microservice|system design|scalab",
+                  "score": 3
+                },
+                {
+                  "name": "writing and building",
+                  "pattern": "write a (story|essay|article|report)|create a|design a|build a",
+                  "score": 2
+                },
+                {
+                  "name": "implementation",
+                  "pattern": "implement|refactor|debug|optimize|migrate",
+                  "score": 2
+                },
+                {
+                  "name": "planning",
+                  "pattern": "strategy|roadmap|plan for|how (would|should|can) (we|i|you)",
+                  "score": 1
+                }
+              ],
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "pattern": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 400
+                  },
+                  "score": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "name",
+                  "pattern",
+                  "score"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "promptTokenSteps": {
+              "default": [
+                {
+                  "above": 500,
+                  "score": 1
+                },
+                {
+                  "above": 2000,
+                  "score": 2
+                },
+                {
+                  "above": 5000,
+                  "score": 2
+                }
+              ],
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "above": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "score": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "above",
+                  "score"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "contextTokenSteps": {
+              "default": [
+                {
+                  "above": 20000,
+                  "score": 2
+                },
+                {
+                  "above": 50000,
+                  "score": 3
+                },
+                {
+                  "above": 100000,
+                  "score": 5
+                }
+              ],
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "above": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "score": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "above",
+                  "score"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "messageCountSteps": {
+              "default": [
+                {
+                  "above": 20,
+                  "score": 1
+                },
+                {
+                  "above": 50,
+                  "score": 2
+                }
+              ],
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "above": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "score": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "above",
+                  "score"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "structural": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "reasoning": {
+                  "default": 2,
+                  "type": "number"
+                },
+                "attachments": {
+                  "default": 1,
+                  "type": "number"
+                },
+                "toolCountSteps": {
+                  "default": [
+                    {
+                      "above": 0,
+                      "score": 1
+                    }
+                  ],
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "above": {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      "score": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "above",
+                      "score"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "toolResultSteps": {
+                  "default": [
+                    {
+                      "above": 2,
+                      "score": 1
+                    },
+                    {
+                      "above": 9,
+                      "score": 2
+                    }
+                  ],
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "above": {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      "score": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "above",
+                      "score"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
         "cascade": {
           "default": {},
           "type": "object",

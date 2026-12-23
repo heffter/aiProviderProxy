@@ -12,6 +12,7 @@
 
 import { z } from 'zod';
 import { catalogueModelSchema } from '../models/catalogue.js';
+import { DEFAULT_CLASSIFIER_SETTINGS } from '../routing/complexity.js';
 
 /** Config schema version. */
 export const CONFIG_VERSION = 1 as const;
@@ -370,6 +371,110 @@ export const modelsSchema = z
   })
   .passthrough();
 
+/** A step of a score that grows with a count. */
+const scoreStepSchema = z
+  .object({ above: z.number().min(0), score: z.number() })
+  .strict();
+
+/** The longest keyword pattern accepted; a guard against a pasted novel. */
+const MAX_KEYWORD_PATTERN = 400;
+
+/** Whether `pattern` is a regular expression JavaScript accepts. */
+function compiles(pattern: string): boolean {
+  try {
+    new RegExp(pattern);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * How the difficulty of a request is scored (Task 111). The defaults score
+ * exactly as before that task. See `docs/classifier.md`.
+ */
+const classifierSchema = z
+  .object({
+    /**
+     * `keywords`: word groups in the last user message, its length and the
+     * text size of the conversation. `structural`: adds signals that do
+     * not depend on the language (tools, tool results, reasoning asked
+     * for, attachments) and sizes the conversation with its tool calls
+     * and results. Switch only after `aipp classifier-eval` and the shadow
+     * log (`classifierOther`) show what it would change.
+     */
+    mode: z.enum(['keywords', 'structural']).default('keywords'),
+    /** The score from which a request is `moderate`, and `complex`. */
+    thresholds: z
+      .object({
+        moderate: z
+          .number()
+          .default(DEFAULT_CLASSIFIER_SETTINGS.thresholds.moderate),
+        complex: z
+          .number()
+          .default(DEFAULT_CLASSIFIER_SETTINGS.thresholds.complex),
+      })
+      .strict()
+      .prefault({})
+      .refine((t) => t.complex >= t.moderate, {
+        message: 'thresholds.complex must not be below thresholds.moderate',
+      }),
+    /**
+     * Word groups, each a regular expression matched against the
+     * lower-cased last user message. The built-in groups are English;
+     * replace them for another language, or set `[]` to score by
+     * structure and size alone. A pattern is run on every routed request:
+     * keep it simple.
+     */
+    keywords: z
+      .array(
+        z
+          .object({
+            name: z.string().min(1),
+            pattern: z
+              .string()
+              .min(1)
+              .max(MAX_KEYWORD_PATTERN)
+              .refine(compiles, { message: 'not a valid regular expression' }),
+            score: z.number(),
+          })
+          .strict(),
+      )
+      .default(DEFAULT_CLASSIFIER_SETTINGS.keywords),
+    /** Steps on the tokens of the scored user message; each passed step adds. */
+    promptTokenSteps: z
+      .array(scoreStepSchema)
+      .default(DEFAULT_CLASSIFIER_SETTINGS.promptTokenSteps),
+    /** Steps on the conversation's tokens; the highest passed step counts. */
+    contextTokenSteps: z
+      .array(scoreStepSchema)
+      .default(DEFAULT_CLASSIFIER_SETTINGS.contextTokenSteps),
+    /** Steps on the number of messages; the highest passed step counts. */
+    messageCountSteps: z
+      .array(scoreStepSchema)
+      .default(DEFAULT_CLASSIFIER_SETTINGS.messageCountSteps),
+    /** Weights used in `structural` mode only. */
+    structural: z
+      .object({
+        reasoning: z
+          .number()
+          .default(DEFAULT_CLASSIFIER_SETTINGS.structural.reasoning),
+        attachments: z
+          .number()
+          .default(DEFAULT_CLASSIFIER_SETTINGS.structural.attachments),
+        toolCountSteps: z
+          .array(scoreStepSchema)
+          .default(DEFAULT_CLASSIFIER_SETTINGS.structural.toolCountSteps),
+        toolResultSteps: z
+          .array(scoreStepSchema)
+          .default(DEFAULT_CLASSIFIER_SETTINGS.structural.toolResultSteps),
+      })
+      .strict()
+      .prefault({}),
+  })
+  .strict()
+  .prefault({});
+
 export const routingSchema = z
   .object({
     mode: z.enum(ROUTING_MODES).default('standard'),
@@ -380,6 +485,7 @@ export const routingSchema = z
      * draws a load warning (Task 83).
      */
     complexity: z.object({}).passthrough().prefault({}),
+    classifier: classifierSchema,
     /**
      * `cascade` mode's escalation chain: `{models: [...]}`, the first model
      * primary and the rest fallbacks in order. Switched by `routing.mode`

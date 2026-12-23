@@ -85,6 +85,7 @@ aipp disconnect claude|codex   Put back what the tool used before
 aipp proxy init|status         The Claude Code proxy's authority and token
 aipp mcp                       Serve the council tool over MCP stdio
 aipp replay-eval               Replay real turns against candidate models
+aipp classifier-eval           Compare the two difficulty classifier modes on the content log
 aipp service install|uninstall Start the gateway at logon (no elevation)
 aipp service template          Print a run-at-boot service definition
 aipp migrate-from-relayplane   Import an existing ~/.relayplane install
