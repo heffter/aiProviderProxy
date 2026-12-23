@@ -60,6 +60,7 @@ Ground rules kept overnight:
 | 137  | Done. `tools.clients.<label>`: a tool policy per local key, which a client header cannot change. | `83e2041` |
 | 135  | Codex part done: `aipp connect codex --key-env NAME`. The Claude Code part waits for the owner. | `6283060` |
 | 131  | Done. Canonical response model: one reader per upstream, one writer per client. No behaviour change; the translation matrix is byte-identical. | `4c23740` |
+| 92   | Code done in the Tokemetry repository, on branch `feat/provider-aliases`; not merged or deployed. Prices for five more providers. Two steps on the live server wait for the owner. | Tokemetry `761fdb2` |
 
 ## Decisions taken
 
@@ -1704,7 +1705,26 @@ Committed in parts, each with the gate green.
   because usage accounting and the client writers read that form. Task 132
   (streams) touches the same seam and is the place to change it.
 
+### Task 92: Tokemetry prices for gateway providers
+
+- **No alias map and no migration.** Tokemetry already maps LiteLLM's
+  provider names to its own in one table; it lacked five rows and refused
+  model ids with a slash. Past costs are recalculated by its own
+  `POST /reprice`, which is audited and can be reverted.
+- **Checked against LiteLLM's current file:** 1,793 rate rows, no
+  duplicates. Together 92 models, Perplexity 95, xAI 45, OpenRouter 21,
+  DeepSeek 10.
+- **No cache price is guessed.** Where LiteLLM states none (56 of 92
+  Together models), cached tokens stay unpriced.
+- **Not done:** the Settings page still lists only the old price rows (item
+  8 of the task).
+
 ## Waiting for the owner
+
+- Task 92: merge `feat/provider-aliases` in Tokemetry, deploy, run the
+  rate-card import, then reprice the five providers. Separately, decide on
+  the one `gpt-5-nano` event filed under `anthropic`: correcting it edits
+  recorded data on the live server.
 
 - Task 133, four more exports used only by their tests since Task 131:
   `openAIFinishToAnthropicStop`, `anthropicUsageToChat`,
