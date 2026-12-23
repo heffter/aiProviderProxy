@@ -6,6 +6,27 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Claude on Amazon Bedrock and on Google Vertex AI (Task 107), with the
+  Anthropic Messages body and no translation. Ask for a Bedrock inference
+  profile id (`us.anthropic.claude-sonnet-5-5`) or `vertex/<model>`. Bedrock
+  is authenticated with a Bedrock API key or a SigV4 signature (keys from
+  the environment or a shared-credentials profile), Vertex with a Google
+  token obtained from a credentials file; no key is held in the config and
+  the client's own credential never travels to either. Bedrock's binary
+  event stream is converted to Anthropic server-sent events. Errors come
+  back in the Anthropic format. New settings: `providers.bedrock.profile`,
+  `inferenceProfile`, `models`, `dropBetas`; `providers.vertex.project`,
+  `location`, `credentialsFile`, `models`, `dropBetas`. See
+  `docs/integrations/claude-platforms.md`. Not run against a live account.
+- Overflow prefers the same model on another platform
+  (`routing.dynamic.preferSameModel`, default on; owner decision
+  2026-12-22): a session that leaves the subscription goes to Claude on
+  Bedrock or Vertex when one is set up and costs less than staying, before
+  a cheaper different model. Platform hops are priced from the Anthropic
+  price, plus 10 percent on a geographic Bedrock profile. Overflow stays in
+  shadow mode. **Visible change:** with an AWS or Google credential
+  present, shadow records and `aipp savings` name the platform as the
+  choice.
 - Provider health is tracked per provider, per model and per account, and
   the provider's own rate-limit headers are honoured (Task 106). See
   `docs/provider-health.md`. A 429 now skips that account and model at

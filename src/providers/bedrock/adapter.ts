@@ -1,5 +1,15 @@
 /**
- * Amazon Bedrock OpenAI-compatible adapter (Task 39).
+ * Amazon Bedrock adapter: the OpenAI-compatible endpoint (Task 39) and
+ * Claude with the Anthropic Messages body (Task 107).
+ *
+ * Which of the two a request uses is the caller's choice
+ * (`upstreamProtocol`): `anthropic` for a Claude model, sent to
+ * `InvokeModel` (see claude.ts); anything else as described below.
+ *
+ * The credential is added by {@link ProviderAdapter.authorize}, after the
+ * gateway has fixed the body: a Bedrock API key as a bearer token, or AWS
+ * keys from the environment or a shared profile as a SigV4 signature (see
+ * credentials.ts). The client's own credential is never sent.
  *
  * Bedrock serves the OpenAI Responses and Chat Completions APIs at
  * `https://bedrock-runtime.{region}.amazonaws.com/openai/v1`. Amazon Ergo
@@ -9,8 +19,8 @@
  * extraction and error classification, and differs in four ways:
  *
  * - Auth is a Bedrock API key sent as a Bearer token, read from
- *   `AWS_BEARER_TOKEN_BEDROCK` (or `providers.bedrock.credential`). SigV4
- *   signing is not implemented (DF7).
+ *   `AWS_BEARER_TOKEN_BEDROCK` (or `providers.bedrock.credential`), or a
+ *   SigV4 signature when there is no such key.
  * - The client's own credential is never sent: it is an OpenAI or gateway
  *   credential, and must not travel to AWS.
  * - Responses requests are sent with `store: false`. Bedrock's default is
@@ -24,7 +34,18 @@
  * input count, and pricing subtracts them (`priceUsage`).
  */
 
+import { createAnthropicAdapter } from '../anthropic/adapter.js';
 import { createOpenAIAdapter } from '../openai/index.js';
+import {
+  AWS_EVENT_STREAM,
+  bedrockClaudeSse,
+  serializeBedrockClaude,
+} from './claude.js';
+import {
+  BEDROCK_KEY_ENV,
+  createBedrockCredentialSource,
+} from './credentials.js';
+import { signSigV4 } from './sigv4.js';
 import type {
   CanonicalProviderRequest,
   ProviderAdapter,
@@ -33,8 +54,7 @@ import type {
   TransportResponse,
 } from '../types.js';
 
-/** The env var holding the Bedrock API key (the AWS SDK's own name). */
-export const BEDROCK_KEY_ENV = 'AWS_BEARER_TOKEN_BEDROCK';
+export { BEDROCK_KEY_ENV };
 
 /** Fallback Region when neither config nor the AWS env vars name one. */
 export const DEFAULT_BEDROCK_REGION = 'us-east-1';
@@ -55,6 +75,20 @@ export interface BedrockAdapterDeps {
   env?: NodeJS.ProcessEnv;
   /** `providers.bedrock.region`; else AWS_REGION, AWS_DEFAULT_REGION. */
   region?: string;
+  /** `providers.bedrock.profile`: the shared-credentials profile to sign with. */
+  profile?: string;
+  /** `providers.bedrock.dropBetas`: beta-flag prefixes not sent to Bedrock. */
+  dropBetas?: readonly string[];
+  /** The user's home directory; injectable for tests. */
+  home?: string;
+  now?: () => number;
+}
+
+/** The Region in a Bedrock Runtime host name, if it is one. */
+function regionOfHost(url: string): string | undefined {
+  return /^bedrock-runtime(?:-fips)?\.([a-z0-9-]+)\./.exec(
+    new URL(url).host,
+  )?.[1];
 }
 
 function headerValue(
@@ -70,7 +104,20 @@ function headerValue(
   return undefined;
 }
 
-/** Build the Bedrock OpenAI-compatible adapter. */
+/**
+ * Whether a response body is an Anthropic message: its top level says so.
+ * (A Responses answer has `"type":"message"` too, but on its output items.)
+ */
+function isAnthropicMessage(body: string): boolean {
+  try {
+    const parsed = JSON.parse(body) as { type?: unknown; role?: unknown };
+    return parsed.type === 'message' && parsed.role === 'assistant';
+  } catch {
+    return false;
+  }
+}
+
+/** Build the Bedrock adapter. */
 export function createBedrockAdapter(
   deps: BedrockAdapterDeps = {},
 ): ProviderAdapter {
@@ -87,11 +134,25 @@ export function createBedrockAdapter(
   // The OpenAI adapter does the protocol work; it reads no key here, because
   // the Authorization header is replaced below.
   const openai = createOpenAIAdapter({ env: {} });
+  // Parses Claude's answers; it never serializes, so it reads no key.
+  const anthropic = createAnthropicAdapter({ env: {} });
+  const credentials = createBedrockCredentialSource({
+    env,
+    profile: deps.profile,
+    home: deps.home,
+  });
 
   const serializeRequest = (
     request: CanonicalProviderRequest,
     config?: ProviderAdapterConfig,
   ): TransportRequest => {
+    if (request.upstreamProtocol === 'anthropic') {
+      return serializeBedrockClaude(
+        request,
+        config?.baseUrl ?? defaultBaseUrl,
+        deps.dropBetas,
+      );
+    }
     const body =
       request.upstreamProtocol === 'openai_responses'
         ? { ...request.body, store: false }
@@ -101,20 +162,41 @@ export function createBedrockAdapter(
       { ...request, body, headers: {} },
       { baseUrl: config?.baseUrl ?? defaultBaseUrl },
     );
-    const key = env[BEDROCK_KEY_ENV];
-    return {
-      ...out,
-      headers: {
-        ...out.headers,
-        ...(key ? { authorization: `Bearer ${key}` } : {}),
-      },
-    };
+    // The OpenAI serializer writes no credential here (it was given no
+    // key); authorize() adds the Bedrock one.
+    const { authorization: _none, ...headers } = out.headers;
+    return { ...out, headers };
+  };
+
+  const authorize = (request: TransportRequest): Promise<TransportRequest> => {
+    // Synchronous work in a promise: a missing credential rejects.
+    return Promise.resolve().then(() => {
+      const credential = credentials.resolve();
+      if (credential.kind === 'bearer') {
+        return {
+          ...request,
+          headers: {
+            ...request.headers,
+            authorization: `Bearer ${credential.token}`,
+          },
+        };
+      }
+      return {
+        ...request,
+        headers: signSigV4(request, credential.credentials, {
+          region: regionOfHost(request.url) ?? region,
+          service: 'bedrock',
+          now: deps.now?.(),
+        }),
+      };
+    });
   };
 
   return {
     ...openai,
     id: 'bedrock',
     displayName: 'Amazon Bedrock',
+    upstreamProtocols: [...openai.upstreamProtocols, 'anthropic'],
     authModes: ['env'],
     capabilities: {
       streaming: true,
@@ -126,8 +208,15 @@ export function createBedrockAdapter(
     resolveBaseUrl: (config?: ProviderAdapterConfig) =>
       config?.baseUrl ?? defaultBaseUrl,
     serializeRequest,
+    authorize,
+    byteStreamType: AWS_EVENT_STREAM,
+    decodeByteStream: bedrockClaudeSse,
     parseResponse: (response: TransportResponse) => {
-      const parsed = openai.parseResponse(response);
+      // A Claude answer is an Anthropic message; its usage and stop reason
+      // are read the Anthropic way. Everything else is OpenAI-shaped.
+      const parsed = isAnthropicMessage(response.body)
+        ? anthropic.parseResponse(response)
+        : openai.parseResponse(response);
       return {
         ...parsed,
         providerRequestId:
@@ -135,6 +224,12 @@ export function createBedrockAdapter(
           headerValue(response.headers, 'x-amzn-requestid'),
       };
     },
+    // 424: the model failed while answering (ModelErrorException), which
+    // AWS documents as retryable; it is a server error, not the caller's.
+    classifyError: (input) =>
+      openai.classifyError(
+        input.status === 424 ? { ...input, status: 500 } : input,
+      ),
     // Reachability only: an unauthenticated GET, so a probe never spends.
     healthCheck: (transport, config) =>
       openai.healthCheck(transport, {

@@ -4,6 +4,8 @@
  * request ids, usage normalization and Ergo model resolution.
  */
 
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import {
   bedrockBaseUrl,
@@ -88,25 +90,45 @@ describe('Bedrock request serialization', () => {
     expect(JSON.parse(out.body ?? '{}')).toEqual(body);
   });
 
-  it('authenticates with the Bedrock key, never the client credential', () => {
-    const out = adapter.serializeRequest(request());
+  const send = {
+    transport: async () => ({ status: 200, headers: {}, body: '' }),
+  };
+
+  it('authenticates with the Bedrock key, never the client credential', async () => {
+    // The serializer writes no credential; authorize() adds the key.
+    const serialized = adapter.serializeRequest(request());
+    expect(serialized.headers.authorization).toBeUndefined();
+    const out = await adapter.authorize!(serialized, send);
     expect(out.headers.authorization).toBe('Bearer ABSK-test-key');
-    expect(JSON.stringify(out.headers)).not.toContain('sk-openai-client-key');
-    const keyless = createBedrockAdapter({ env: {} }).serializeRequest(
-      request(),
+    expect(Object.values(out.headers).join(' ')).not.toContain(
+      'sk-openai-client-key',
     );
-    expect(keyless.headers.authorization).toBeUndefined();
   });
 
-  it('takes the key from providers.bedrock.credential', () => {
+  it('refuses to send when no AWS credential can be found', async () => {
+    const keyless = createBedrockAdapter({
+      env: {},
+      home: join(tmpdir(), 'aipp-no-such-home'),
+    });
+    await expect(
+      keyless.authorize!(keyless.serializeRequest(request()), send),
+    ).rejects.toMatchObject({ code: 'AIPP_CREDENTIAL_UNAVAILABLE' });
+  });
+
+  it('takes the key from providers.bedrock.credential', async () => {
     const registry = buildProviderRegistry({
       env: { MY_BEDROCK: 'ABSK-from-ref' },
       providers: {
         bedrock: { credential: { type: 'env', name: 'MY_BEDROCK' } },
       },
     });
-    const out = registry.get('bedrock').serializeRequest(request());
+    const bedrock = registry.get('bedrock');
+    const out = await bedrock.authorize!(
+      bedrock.serializeRequest(request()),
+      send,
+    );
     expect(out.headers.authorization).toBe('Bearer ABSK-from-ref');
+    expect(registry.hasKey('bedrock')).toBe(true);
   });
 });
 

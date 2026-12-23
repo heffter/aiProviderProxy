@@ -13,6 +13,10 @@
  * model.
  */
 
+import {
+  anthropicModelOf,
+  platformPriceFactor,
+} from '../../models/claude-platforms.js';
 import { uncachedInputTokens } from '../../lifecycle/usage-event.js';
 
 /** Bumped when the persisted snapshot shape changes. */
@@ -206,10 +210,31 @@ export function ratesFor(
   provider: string,
   model: string,
 ): TokenRates | undefined {
-  return (
+  const direct =
     snapshot.models[`${provider}/${model}`] ??
-    snapshot.models[`${provider}/${model.replace(/-\d{8}$/, '')}`]
-  );
+    snapshot.models[`${provider}/${model.replace(/-\d{8}$/, '')}`];
+  if (direct) {
+    return direct;
+  }
+  // Task 107: Claude on Bedrock or Vertex has no rate card of its own in
+  // the snapshot. It is priced from the Anthropic card of the same model,
+  // with the platform's premium for a regional endpoint. A card for the
+  // platform id itself, when the snapshot has one, wins above.
+  const anthropicModel = anthropicModelOf(provider, model);
+  if (anthropicModel === undefined) {
+    return undefined;
+  }
+  const base = ratesFor(snapshot, 'anthropic', anthropicModel);
+  const factor = platformPriceFactor(provider, model);
+  if (!base || factor === 1) {
+    return base;
+  }
+  return Object.fromEntries(
+    Object.entries(base).map(([k, v]) => [
+      k,
+      typeof v === 'number' ? v * factor : v,
+    ]),
+  ) as TokenRates;
 }
 
 /** Token counts to price, as the usage event carries them. */

@@ -156,6 +156,8 @@ const VALID_SLASH_PROVIDERS = new Set([
   'ollama',
   'zai',
   'bedrock',
+  // Claude on Google Vertex AI (Task 107): `vertex/claude-...`.
+  'vertex',
   // Built-in OpenAI-compatible providers with no prefix rule of their own;
   // reachable only by name (Task 75.2).
   'together',

@@ -51,9 +51,17 @@ import type {
   ProviderAdapter,
   ProviderUsage,
   Transport,
+  TransportOptions,
+  TransportRequest,
+  TransportResponse,
   UpstreamProtocol,
 } from '../providers/types.js';
-import { resolveModel } from '../models/index.js';
+import {
+  CLAUDE_PLATFORMS,
+  platformModelId,
+  resolveModel,
+  speaksAnthropicMessages,
+} from '../models/index.js';
 import { buildModelRegistry } from '../models/builtin.js';
 import type { ModelRegistry } from '../models/registry.js';
 import {
@@ -233,6 +241,7 @@ import {
   qualityTable,
   windowPressure,
   type Candidate,
+  type QualityEntry,
   type DynamicDecision,
 } from '../routing/dynamic.js';
 import {
@@ -1835,9 +1844,25 @@ export class Gateway {
         : undefined;
     };
     const candidates: Candidate[] = [];
-    for (const [id, quality] of Object.entries(
-      qualityTable(cfg.qualityTiers),
-    )) {
+    const table = qualityTable(cfg.qualityTiers);
+    // Task 107: the requested Claude model on Bedrock and on Vertex. It is
+    // the same model, so it takes the rating of the requested one.
+    const twins = new Map<string, QualityEntry>();
+    const requestedQuality = table[requested];
+    if (requested.startsWith('anthropic/') && requestedQuality) {
+      const model = requested.slice('anthropic/'.length);
+      for (const platform of CLAUDE_PLATFORMS) {
+        const entry = this.deps.config.providers[platform];
+        const id = `${platform}/${platformModelId(platform, model, {
+          bedrockProfile: this.deps.config.providers.bedrock?.inferenceProfile,
+          models: entry?.models,
+        })}`;
+        if (!(id in table)) {
+          twins.set(id, requestedQuality);
+        }
+      }
+    }
+    for (const [id, quality] of [...Object.entries(table), ...twins]) {
       const provider = id.slice(0, id.indexOf('/'));
       const rates = priced(id);
       // Task 69/70: never propose a model outside the project's regions.
@@ -1866,7 +1891,12 @@ export class Gateway {
         !this.deps.registry.disabledIds?.().has(provider) &&
         (this.deps.registry.hasKey?.(provider) ?? false)
       ) {
-        candidates.push({ id, quality, rates });
+        candidates.push({
+          id,
+          quality,
+          rates,
+          ...(twins.has(id) ? { sameModel: true } : {}),
+        });
       }
     }
     const account = subscriptionAccount(headers);
@@ -1902,6 +1932,7 @@ export class Gateway {
       priced(requested),
       candidates,
       pressure,
+      cfg.preferSameModel,
     );
     return { decision, complexity, inputTokens };
   }
@@ -2181,9 +2212,11 @@ export class Gateway {
       : route.primary;
     const clientProtocol =
       input.surface === 'anthropic_messages' ? 'anthropic' : input.surface;
-    const native = (provider: string): boolean =>
+    // Task 107: on the Messages surface the model decides too (Claude on
+    // Bedrock is native, Ergo on Bedrock is not), as in the request path.
+    const native = (provider: string, model: string): boolean =>
       input.surface === 'anthropic_messages'
-        ? provider === 'anthropic'
+        ? speaksAnthropicMessages(provider, model)
         : this.speaks(provider, input.surface);
     const guard =
       input.surface === 'openai_responses'
@@ -2196,7 +2229,7 @@ export class Gateway {
       if (accounts.length > 0) {
         hop.accountLabel = accounts[0];
       }
-      const isNative = native(c.provider);
+      const isNative = native(c.provider, c.model);
       const auth = this.hopHeaders(headers, kind, {
         provider: c.provider,
         native: isNative,
@@ -2222,7 +2255,10 @@ export class Gateway {
       let nativeChanges: string[] = [];
       try {
         const adapter = this.deps.registry.get(c.provider);
-        upstream = adapter.upstreamProtocols[0];
+        upstream =
+          isNative && input.surface === 'anthropic_messages'
+            ? 'anthropic'
+            : adapter.upstreamProtocols[0];
         if (isNative) {
           const serialized = adapter.serializeRequest({
             model: c.model,
@@ -2945,6 +2981,35 @@ export class Gateway {
       : withHeader(response, 'retry-after', retryAfterHeader(wait));
   }
 
+  /**
+   * One upstream call (Task 107): let the adapter add a credential that
+   * depends on the final request (a signature, a fetched token), send it,
+   * and turn a provider's binary stream into the event text the stream
+   * pipelines read. For every other adapter this is the transport, as it
+   * was.
+   */
+  private async send(
+    adapter: ProviderAdapter,
+    request: TransportRequest,
+    options: TransportOptions,
+  ): Promise<TransportResponse> {
+    const authorized = adapter.authorize
+      ? await adapter.authorize(request, {
+          transport: this.transport,
+          signal: options.signal,
+        })
+      : request;
+    const response = await this.transport(
+      authorized,
+      adapter.byteStreamType
+        ? { ...options, byteStreamType: adapter.byteStreamType }
+        : options,
+    );
+    return response.bytes && adapter.decodeByteStream
+      ? { ...response, stream: adapter.decodeByteStream(response.bytes) }
+      : response;
+  }
+
   /** The breaker key of a hop: provider, model and which credential. */
   private cooldownTarget(
     hop: RoutingHop,
@@ -3159,7 +3224,7 @@ export class Gateway {
         this.continuationCheck(
           guard,
           h,
-          h.provider === 'anthropic',
+          speaksAnthropicMessages(h.provider, h.model),
           'configured',
         ).action === 'allow',
     );
@@ -3237,7 +3302,7 @@ export class Gateway {
       const d = this.continuationCheck(
         guard,
         h,
-        h.provider === 'anthropic',
+        speaksAnthropicMessages(h.provider, h.model),
         credentialOf(h, false),
       );
       if (d.action === 'reject') {
@@ -3307,8 +3372,12 @@ export class Gateway {
       if (decision.action === 'reject') {
         const attempt = ctx.startAttempt({
           provider: primaryHop.provider,
-          upstreamProtocol:
-            primaryHop.provider === 'anthropic' ? 'anthropic' : 'openai_chat',
+          upstreamProtocol: speaksAnthropicMessages(
+            primaryHop.provider,
+            primaryHop.model,
+          )
+            ? 'anthropic'
+            : 'openai_chat',
           routedModel: primaryHop.model,
           nativeModel: primaryHop.model,
           routing: this.hopRouting(route, primaryHop),
@@ -3353,8 +3422,12 @@ export class Gateway {
       if (cached !== undefined) {
         const attempt = ctx.startAttempt({
           provider: primaryHop.provider,
-          upstreamProtocol:
-            primaryHop.provider === 'anthropic' ? 'anthropic' : 'openai_chat',
+          upstreamProtocol: speaksAnthropicMessages(
+            primaryHop.provider,
+            primaryHop.model,
+          )
+            ? 'anthropic'
+            : 'openai_chat',
           routedModel: primaryHop.model,
           nativeModel: primaryHop.model,
           routing: this.hopRouting(route, primaryHop),
@@ -3549,7 +3622,14 @@ export class Gateway {
         throw err;
       }
 
-      const verbatim = hop.provider === 'anthropic';
+      // Task 107: Claude on Bedrock or Vertex takes the Messages body and
+      // answers in the Messages format too, so it runs the native path:
+      // nothing is translated. What differs from Anthropic itself is the
+      // envelope (URL, credential, version field), which the adapter
+      // writes, and the provider's own errors and headers, which only a
+      // first-party hop relays as they are.
+      const verbatim = speaksAnthropicMessages(hop.provider, hop.model);
+      const firstParty = hop.provider === 'anthropic';
       // Task 75.4: OpenAI models that take tools only through the Responses
       // API get the translated chat body re-shaped for it, and their reply
       // re-shaped back into chat before the usual Anthropic translation.
@@ -3701,7 +3781,8 @@ export class Gateway {
 
       let transportResponse;
       try {
-        transportResponse = await this.transport(
+        transportResponse = await this.send(
+          adapter,
           { ...serialized, body: outbound.body },
           // Both paths stream: a verbatim Anthropic upstream passes through,
           // a chat upstream is translated chunk by chunk (subtasks 17.3/17.5).
@@ -3790,7 +3871,7 @@ export class Gateway {
           { headers: transportResponse.headers },
         );
         // Task 35: a native route relays the provider's own error.
-        const failure = verbatim
+        const failure = firstParty
           ? relayUpstreamError(transportResponse, transforms)
           : this.withUpstreamRetryAfter(
               errorResponse(
@@ -3880,7 +3961,7 @@ export class Gateway {
       // (subtask 17.5). Neither buffers a transcript, and both report usage only
       // once the stream ends (subtask 17.6).
       if (transportResponse.stream) {
-        const outHeaders: Record<string, string> = verbatim
+        const outHeaders: Record<string, string> = firstParty
           ? relayedHeaders(transportResponse.headers)
           : {};
         applySseHeaders(outHeaders);
@@ -3945,7 +4026,7 @@ export class Gateway {
         }
       }
       const outHeaders: Record<string, string> = {
-        ...(verbatim ? relayedHeaders(transportResponse.headers) : {}),
+        ...(firstParty ? relayedHeaders(transportResponse.headers) : {}),
         'content-type': 'application/json',
       };
       if (parsedResponse.providerRequestId) {
@@ -4095,7 +4176,8 @@ export class Gateway {
     });
     let transportResponse;
     try {
-      transportResponse = await this.transport(
+      transportResponse = await this.send(
+        adapter,
         {
           ...serialized,
           url: `${serialized.url}/count_tokens`,
@@ -4653,7 +4735,8 @@ export class Gateway {
 
       let transportResponse;
       try {
-        transportResponse = await this.transport(
+        transportResponse = await this.send(
+          adapter,
           { ...serialized, body: outbound.body },
           // Both upstream protocols stream: a native one passes through, a chat
           // one is translated chunk by chunk (subtask 17.4).
@@ -5355,7 +5438,8 @@ export class Gateway {
 
       let transportResponse;
       try {
-        transportResponse = await this.transport(
+        transportResponse = await this.send(
+          adapter,
           { ...serialized, body: outbound.body },
           // Verbatim streams through; an Anthropic upstream is translated chunk by
           // chunk. Everything else is reconstructed from a completed body.

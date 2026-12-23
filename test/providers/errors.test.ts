@@ -13,6 +13,8 @@ import {
   classifyOpenAIError,
   isRetryable,
   RETRYABLE_CATEGORIES,
+  CredentialUnavailableError,
+  requestNeverSent,
 } from '../../src/providers/errors.js';
 import type { ErrorCategory } from '../../src/providers/types.js';
 
@@ -187,5 +189,24 @@ describe('transport timeouts (Task 104)', () => {
         wrapped('UND_ERR_HEADERS_TIMEOUT'),
       ),
     ).toBe(false);
+  });
+});
+
+describe('a credential that cannot be produced (Task 107)', () => {
+  it('is an auth error that proves nothing was sent', () => {
+    const cause = new CredentialUnavailableError('No AWS credential');
+    expect(cause.code).toBe('AIPP_CREDENTIAL_UNAVAILABLE');
+    expect(classifyConnectionError(cause)).toBe('provider_auth_error');
+    expect(requestNeverSent(cause)).toBe(true);
+    // Also when another error wraps it.
+    expect(requestNeverSent(new Error('wrapped', { cause }))).toBe(true);
+    expect(timedOutAfterSend('provider_auth_error', cause)).toBe(false);
+  });
+
+  it('keeps the reason it was raised for', () => {
+    const inner = new Error('ENOENT');
+    expect(new CredentialUnavailableError('x', { cause: inner }).cause).toBe(
+      inner,
+    );
   });
 });

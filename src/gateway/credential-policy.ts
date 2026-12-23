@@ -129,7 +129,9 @@ export function mayForwardClientCredential(
     default:
       // Bedrock takes only the configured Bedrock API key: a client's OpenAI
       // or gateway credential must never travel to AWS (Task 39).
-      if (hop.provider === 'bedrock') {
+      // The same holds for Claude on Vertex (Task 107): only the
+      // configured Google credential is sent.
+      if (hop.provider === 'bedrock' || hop.provider === 'vertex') {
         return false;
       }
       // The key was meant for the vendor of the model the client named. When

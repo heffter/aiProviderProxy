@@ -15,7 +15,9 @@ import { createZaiAdapter } from '../providers/zai/index.js';
 import {
   BEDROCK_KEY_ENV,
   createBedrockAdapter,
+  createBedrockCredentialSource,
 } from '../providers/bedrock/index.js';
+import { createVertexAdapter } from '../providers/vertex/index.js';
 import {
   OPENAI_COMPATIBLE_PROVIDERS,
   registerOpenAICompatibleProviders,
@@ -36,6 +38,14 @@ export interface ProviderEntryConfig {
   credential?: CredentialRef;
   /** `providers.bedrock.region` (Task 39). */
   region?: string;
+  /** `providers.bedrock.profile` (Task 107). */
+  profile?: string;
+  /** `providers.<bedrock|vertex>.dropBetas` (Task 107). */
+  dropBetas?: readonly string[];
+  /** `providers.vertex.*` (Task 107). */
+  project?: string;
+  location?: string;
+  credentialsFile?: string;
   /** `providers.<id>.limits` (Task 77); enforced by the gateway, not here. */
   limits?: ProviderLimits;
 }
@@ -154,13 +164,40 @@ export function buildProviderRegistry(
   registry.register(createOllamaAdapter());
   registry.register(createZaiAdapter({ env }));
   registry.register(
-    createBedrockAdapter({ env, region: providers.bedrock?.region }),
+    createBedrockAdapter({
+      env,
+      region: providers.bedrock?.region,
+      profile: providers.bedrock?.profile,
+      dropBetas: providers.bedrock?.dropBetas,
+    }),
   );
+  const vertex = createVertexAdapter({
+    env,
+    project: providers.vertex?.project,
+    location: providers.vertex?.location,
+    credentialsFile: providers.vertex?.credentialsFile,
+    dropBetas: providers.vertex?.dropBetas,
+  });
+  registry.register(vertex);
   registerOpenAICompatibleProviders(registry, { env });
   for (const [id, keyEnv] of Object.entries(PROVIDER_KEY_ENV)) {
     if (env[keyEnv]) {
       registry.markKeyed(id);
     }
+  }
+  // Task 107: these two have no single key variable. "Keyed" means a
+  // credential can be found by reference, checked once at startup, so
+  // overflow never proposes a platform that is not set up.
+  if (
+    createBedrockCredentialSource({
+      env,
+      profile: providers.bedrock?.profile,
+    }).available()
+  ) {
+    registry.markKeyed('bedrock');
+  }
+  if (vertex.hasCredential()) {
+    registry.markKeyed('vertex');
   }
 
   for (const [id, entry] of Object.entries(providers)) {

@@ -64,6 +64,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 function setup(
   windowHeaders: Record<string, string> = {},
   tweak: (c: ReturnType<typeof defaultConfig>) => void = () => undefined,
+  extraEnv: Record<string, string> = {},
 ) {
   const config = attestNoTraining(defaultConfig());
   config.routing.dynamic.mode = 'shadow';
@@ -84,6 +85,7 @@ function setup(
       env: {
         OPENAI_API_KEY: 'sk-openai',
         DEEPSEEK_API_KEY: 'sk-deepseek',
+        ...extraEnv,
       } as NodeJS.ProcessEnv,
       providers: config.providers as Record<string, never>,
     }),
@@ -163,6 +165,78 @@ describe('dynamic routing shadow mode', () => {
     expect(rec?.options.at(-1)).toEqual({
       id: 'anthropic/claude-opus-5-5',
       usd: null,
+    });
+  });
+
+  describe('the same model on another platform (Task 107)', () => {
+    const exhausted = {
+      'anthropic-ratelimit-unified-5h-utilization': '1.0',
+      'anthropic-ratelimit-unified-5h-status': 'rejected',
+    };
+    const bedrockKey = { AWS_BEARER_TOKEN_BEDROCK: 'ABSK-key' };
+
+    it('is preferred over a cheaper model once Bedrock is set up', async () => {
+      const { send, sent, records } = setup(exhausted, undefined, bedrockKey);
+      await send('warm');
+      await send('next');
+      const rec = records().find((r) => r.sessionId === 'next');
+      expect(rec).toMatchObject({
+        choice: 'bedrock/us.anthropic.claude-opus-5-5',
+        stay: false,
+      });
+      expect(rec?.reason).toContain('same model on bedrock is preferred');
+      // Priced from the Anthropic card plus the regional 10 percent, so it
+      // is listed after the cheaper models it was preferred to.
+      const ids = rec?.options.map((o) => o.id) ?? [];
+      expect(ids.indexOf('openai/gpt-5-mini')).toBeLessThan(
+        ids.indexOf('bedrock/us.anthropic.claude-opus-5-5'),
+      );
+      // Shadow mode: nothing was sent to AWS.
+      expect(sent.every((r) => r.url.includes('anthropic.com'))).toBe(true);
+    });
+
+    it('follows the configured inference profile and model map', async () => {
+      const { send, records } = setup(
+        exhausted,
+        (c) => {
+          c.providers.bedrock = {
+            ...c.providers.bedrock,
+            inferenceProfile: 'eu',
+            models: { 'claude-opus-5-5': 'eu.anthropic.claude-opus-5-5-v9' },
+          } as never;
+        },
+        bedrockKey,
+      );
+      await send('warm');
+      await send('next');
+      expect(records().find((r) => r.sessionId === 'next')?.choice).toBe(
+        'bedrock/eu.anthropic.claude-opus-5-5-v9',
+      );
+    });
+
+    it('is not offered without an AWS credential', async () => {
+      const { send, records } = setup(exhausted);
+      await send('warm');
+      await send('next');
+      const rec = records().find((r) => r.sessionId === 'next');
+      expect(rec?.choice).toBe('openai/gpt-5-mini');
+      expect(rec?.options.some((o) => o.id.startsWith('bedrock/'))).toBe(false);
+      expect(rec?.options.some((o) => o.id.startsWith('vertex/'))).toBe(false);
+    });
+
+    it('gives way to the cheaper model when the preference is off', async () => {
+      const { send, records } = setup(
+        exhausted,
+        (c) => {
+          c.routing.dynamic.preferSameModel = false;
+        },
+        bedrockKey,
+      );
+      await send('warm');
+      await send('next');
+      expect(records().find((r) => r.sessionId === 'next')?.choice).toBe(
+        'openai/gpt-5-mini',
+      );
     });
   });
 

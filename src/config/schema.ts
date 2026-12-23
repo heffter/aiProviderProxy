@@ -265,6 +265,55 @@ export const bedrockProviderSchema = providerSchema.extend({
     .string()
     .regex(/^[a-z]{2}(-gov)?-[a-z]+-\d+$/, 'must be an AWS Region name')
     .optional(),
+  /**
+   * Task 107: the profile of the shared AWS credentials file to sign with
+   * when no Bedrock API key and no AWS keys are in the environment. A
+   * name, never a key. Default: `AWS_PROFILE`, else `default`.
+   */
+  profile: z.string().min(1).optional(),
+  /**
+   * Task 107: the cross-Region inference profile Claude models are called
+   * through, which decides where the data is processed: `us`, `eu`,
+   * `jp`, `au` keep it in that geography, `global` does not. Default
+   * `us`.
+   */
+  inferenceProfile: z
+    .enum(['us', 'eu', 'jp', 'au', 'apac', 'ca', 'us-gov', 'global'])
+    .optional(),
+  /**
+   * Task 107: Anthropic model id to Bedrock model id, for ids the naming
+   * rule does not produce (models older than Claude 4.6, an ARN).
+   */
+  models: z.record(z.string(), z.string().min(1)).optional(),
+  /** Task 107: beta-flag prefixes not forwarded; replaces the default list. */
+  dropBetas: z.array(z.string().min(1)).optional(),
+});
+
+/** Claude on Google Vertex AI (Task 107). No key is ever held here. */
+export const vertexProviderSchema = providerSchema.extend({
+  /** Google Cloud project id. Default: the env, else the credentials file. */
+  project: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/, 'must be a project id')
+    .optional(),
+  /**
+   * `global` (default), the multi-regions `us` and `eu`, or a region.
+   * Decides where the data is processed; anything but `global` costs 10
+   * percent more for current models.
+   */
+  location: z
+    .string()
+    .regex(/^(global|us|eu|[a-z]+-[a-z]+\d+)$/, 'must be a Vertex location')
+    .optional(),
+  /**
+   * Path of a Google credentials file (service account or gcloud user).
+   * Default: `GOOGLE_APPLICATION_CREDENTIALS`, else gcloud's own file.
+   */
+  credentialsFile: z.string().min(1).optional(),
+  /** Anthropic model id to Vertex model id, where the rule does not fit. */
+  models: z.record(z.string(), z.string().min(1)).optional(),
+  /** Beta-flag prefixes not forwarded; replaces the default list. */
+  dropBetas: z.array(z.string().min(1)).optional(),
 });
 
 export const zaiProviderSchema = providerSchema.extend({
@@ -279,6 +328,7 @@ export const providersSchema = z
     google: providerSchema.optional(),
     ollama: providerSchema.optional(),
     bedrock: bedrockProviderSchema.optional(),
+    vertex: vertexProviderSchema.optional(),
   })
   // openai-compatible custom providers are validated like any provider entry.
   .catchall(providerSchema);
@@ -351,6 +401,13 @@ export const routingSchema = z
         hardLimit: z.number().gt(0).max(1).default(1.0),
         /** Output tokens assumed per request when estimating cost. */
         expectedOutputTokens: z.number().int().positive().default(1000),
+        /**
+         * Task 107 (owner decision 2026-12-22): a session that leaves the
+         * subscription goes to the same Claude model on Bedrock or Vertex
+         * when one is set up and beats staying, before a cheaper
+         * different model. False restores plain cheapest-adequate.
+         */
+        preferSameModel: z.boolean().default(true),
         /**
          * Share of input a warm model reads from its prompt cache (Task 70);
          * the owner's week of 2026-12-04..11 measured 0.978.

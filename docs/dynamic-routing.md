@@ -69,6 +69,39 @@ aipp's own keys when the subscription window is under pressure; see
 Readings of the subscription windows come from the gateway's own
 subscription responses ([subscription-windows.md](subscription-windows.md)).
 
+## Same model first (Task 107)
+
+Owner decision of 2026-12-22: a session that leaves the subscription goes
+to **Claude on another platform first, a cheaper different model second**.
+
+The requested Claude model on Amazon Bedrock and on Google Vertex AI joins
+the candidates when that platform has a credential, an allowed data region
+and a `no-training` record
+([integrations/claude-platforms.md](integrations/claude-platforms.md)). It
+takes the rating of the requested model, because it is that model, and the
+Anthropic price (10 percent more on a geographic Bedrock profile).
+
+The rule, applied after the comparison above:
+
+1. If staying is the cheapest option, the session stays. Nothing changes
+   while the subscription window has room.
+2. Otherwise, if the same model on a platform costs less than staying (the
+   subscription's shadow price has passed the platform's real price), it is
+   chosen, even when a different model is cheaper still. With both
+   platforms set up, the cheaper one.
+3. Otherwise the cheapest adequate model is chosen, as before. This is the
+   case at moderate window pressure: paying full price for the same model
+   is not yet worth it, moving easy work to a small model is.
+
+So with a platform set up, a complex session on an exhausted window has
+somewhere to go for the first time: no other model is rated for it. Every
+option is still recorded, cheapest first, and the reason says when the
+same model was preferred over a cheaper one.
+
+`routing.dynamic.preferSameModel: false` restores the plain
+cheapest-adequate choice. The overflow cap, the canary and "decided once
+per session" apply unchanged.
+
 ## Quality ratings
 
 The built-in ratings come from Terminal-Bench 4.1

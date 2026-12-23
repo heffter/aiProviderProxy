@@ -206,6 +206,12 @@ export interface Candidate {
   id: string;
   quality: QualityEntry;
   rates: TokenRates;
+  /**
+   * The requested model itself, served by another platform (Claude on
+   * Bedrock or Vertex; Task 107). Preferred over a different model when
+   * the session leaves the subscription.
+   */
+  sameModel?: boolean;
 }
 
 /** What the request needs and how big it is. */
@@ -238,6 +244,8 @@ export interface PricedOption {
   tier?: QualityTier;
   /** Estimated cost of this request on it, USD (shadow cost for the subscription). */
   usd: number;
+  /** The requested model on another platform. */
+  sameModel?: boolean;
 }
 
 /** The outcome of a dynamic decision. */
@@ -295,6 +303,16 @@ function requestUsd(
  * request's tool and vision needs, and fit its input. A tie keeps the
  * requested model, since moving costs the prompt cache.
  *
+ * Owner decision of 2026-12-22 (Task 107): when the session leaves, the
+ * same model on another platform comes first, a cheaper different model
+ * second. So once some option beats staying, a `sameModel` candidate that
+ * also beats staying is chosen even if a different model is cheaper still;
+ * the model's behaviour is kept and nothing is translated. A same-model
+ * candidate that costs more than staying is not chosen: then only a
+ * cheaper model is worth leaving for.
+ *
+ * @param preferSameModel `routing.dynamic.preferSameModel`; false restores
+ *   the plain cheapest-adequate choice.
  * @param requestedRates List prices of the requested model; undefined when
  *   unpriced, which keeps the request where it is.
  */
@@ -303,6 +321,7 @@ export function chooseDynamic(
   requestedRates: TokenRates | undefined,
   candidates: readonly Candidate[],
   pressure: WindowPressure,
+  preferSameModel = true,
 ): DynamicDecision {
   const floor = QUALITY_FLOOR[req.complexity];
   const listUsd = requestedRates
@@ -339,12 +358,24 @@ export function chooseDynamic(
     }
     const usd = requestUsd(c.rates, req, false);
     if (usd !== undefined) {
-      options.push({ id: c.id, tier: q.tier, usd });
+      options.push({
+        id: c.id,
+        tier: q.tier,
+        usd,
+        ...(c.sameModel ? { sameModel: true } : {}),
+      });
     }
   }
   // Stable sort: the requested model is first, so it wins a tie.
   options.sort((a, b) => a.usd - b.usd);
-  const best = options[0];
+  const cheapest = options[0];
+  // The cheapest same-model option that beats staying, if leaving is on
+  // the table at all (the sort is stable, so the first one is it).
+  const twin =
+    preferSameModel && cheapest.id !== req.requested
+      ? options.find((o) => o.sameModel && o.usd < stayUsd)
+      : undefined;
+  const best = twin ?? cheapest;
   const stay = best.id === req.requested;
   let reason: string;
   if (best.usd === Infinity) {
@@ -356,6 +387,13 @@ export function chooseDynamic(
         : `subscription is still cheapest at window pressure ${pressure.factor.toFixed(2)}`;
   } else if (stay) {
     reason = `no cheaper model meets the ${floor} floor`;
+  } else if (twin) {
+    const where = req.subscription
+      ? `${pressure.window ?? 'subscription'} window projected at ${Math.round((pressure.projected ?? 0) * 100)}%`
+      : 'leaving the requested route';
+    reason =
+      `${where}: the same model on ${twin.id.slice(0, twin.id.indexOf('/'))} is preferred` +
+      (cheapest.id === twin.id ? '' : ` over the cheaper ${cheapest.id}`);
   } else {
     reason = req.subscription
       ? `${pressure.window ?? 'subscription'} window projected at ${Math.round((pressure.projected ?? 0) * 100)}%: ${best.id} meets the ${floor} floor for less`

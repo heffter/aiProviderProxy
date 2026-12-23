@@ -20,22 +20,23 @@ Ground rules kept overnight:
 
 ## Task log
 
-| Task | Result                                                                                                                                                                                                                            | Commit               |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
-| 93   | Done. Host, Origin and Content-Type guard on the listener; dashboard escaping and CSP; 400 on a malformed run id.                                                                                                                 | `e2fff14`            |
-| 94   | Done. Proxy cancels upstream on hang-up; server certificate renewal; IP exclusion on new authorities; Codex path strips the gateway token; optional private-tunnel refusal.                                                       | `79dcb75`            |
-| 95   | Done. Invalid JSON config is fatal; state directory and files private on Windows; doctor check; atomic, link-safe writes of other tools' settings.                                                                                | `4b38806`, `c4f2375` |
-| 96   | Done. CI actions pinned, build + audit + Windows job added, lint and typecheck cover all of src, fork leftovers out of configs, semver advisory fixed. File removals wait for the owner.                                          | `7710655`            |
-| 97   | Done. Tool results before user text; flattened tool results, images moved and declared; parallel Responses calls merged; Anthropic-defined tools kept off translated routes.                                                      | `c406b3b`            |
-| 98   | Done. Gemini function responses paired and grouped, thinking tokens counted, refused and malformed answers visible; Ollama streams keep tool calls and usage; shared error classification. Not checked against the live APIs.     | `f1e7237`            |
-| 99   | Done. Chat to Anthropic: token cap, images, stop and tool-choice controls, usage totals; declared drops on all three surfaces; lenient Responses parsing for native routes; error envelopes per surface.                          | `b60e81b`            |
-| 100  | Done. Responses requests no longer route to Claude (they were sent in chat form and answered empty); unsigned thinking is removed on every hop and declared.                                                                      | `bbeb36f`            |
-| 101  | Done. Conformance suite over nine translated routes and a generated coverage matrix; it found and fixed silent losses on the Gemini, Ollama and Messages translators.                                                             | `faf7ebd`            |
-| 102  | Done. Unpriced models are priced at a fallback, streamed chat reports usage, cache writes are estimated, the overflow cap reserves, the unused reset is gone, and totals follow other processes.                                  | `0d0c5d9`            |
-| 103  | Done. Tokemetry export retries by age instead of five attempts, dead events can be redriven, the outbox is purged, and claims are leased.                                                                                         | `6e91f4e`            |
-| 104  | Done. Upstream timeouts are enforced and configurable, a timed-out request is not sent twice, a stream that fails ends with an error event and a cut connection, and success is recorded when the stream ends.                    | `0ccdb0e`            |
-| 105  | Done. A stop waits for running requests (30 s by default), then cuts them, and closes the stores only afterwards; the proxy drains too; a second signal ends the wait.                                                            | `7e354c0`            |
-| 106  | Done. Provider health is tracked per provider, model and account; a 429 is believed at once for the time the provider names; one probe after the wait; `retry-after` on translated errors; the unused token pool seam is removed. | this commit          |
+| Task | Result                                                                                                                                                                                                                                              | Commit               |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| 93   | Done. Host, Origin and Content-Type guard on the listener; dashboard escaping and CSP; 400 on a malformed run id.                                                                                                                                   | `e2fff14`            |
+| 94   | Done. Proxy cancels upstream on hang-up; server certificate renewal; IP exclusion on new authorities; Codex path strips the gateway token; optional private-tunnel refusal.                                                                         | `79dcb75`            |
+| 95   | Done. Invalid JSON config is fatal; state directory and files private on Windows; doctor check; atomic, link-safe writes of other tools' settings.                                                                                                  | `4b38806`, `c4f2375` |
+| 96   | Done. CI actions pinned, build + audit + Windows job added, lint and typecheck cover all of src, fork leftovers out of configs, semver advisory fixed. File removals wait for the owner.                                                            | `7710655`            |
+| 97   | Done. Tool results before user text; flattened tool results, images moved and declared; parallel Responses calls merged; Anthropic-defined tools kept off translated routes.                                                                        | `c406b3b`            |
+| 98   | Done. Gemini function responses paired and grouped, thinking tokens counted, refused and malformed answers visible; Ollama streams keep tool calls and usage; shared error classification. Not checked against the live APIs.                       | `f1e7237`            |
+| 99   | Done. Chat to Anthropic: token cap, images, stop and tool-choice controls, usage totals; declared drops on all three surfaces; lenient Responses parsing for native routes; error envelopes per surface.                                            | `b60e81b`            |
+| 100  | Done. Responses requests no longer route to Claude (they were sent in chat form and answered empty); unsigned thinking is removed on every hop and declared.                                                                                        | `bbeb36f`            |
+| 101  | Done. Conformance suite over nine translated routes and a generated coverage matrix; it found and fixed silent losses on the Gemini, Ollama and Messages translators.                                                                               | `faf7ebd`            |
+| 102  | Done. Unpriced models are priced at a fallback, streamed chat reports usage, cache writes are estimated, the overflow cap reserves, the unused reset is gone, and totals follow other processes.                                                    | `0d0c5d9`            |
+| 103  | Done. Tokemetry export retries by age instead of five attempts, dead events can be redriven, the outbox is purged, and claims are leased.                                                                                                           | `6e91f4e`            |
+| 104  | Done. Upstream timeouts are enforced and configurable, a timed-out request is not sent twice, a stream that fails ends with an error event and a cut connection, and success is recorded when the stream ends.                                      | `0ccdb0e`            |
+| 105  | Done. A stop waits for running requests (30 s by default), then cuts them, and closes the stores only afterwards; the proxy drains too; a second signal ends the wait.                                                                              | `7e354c0`            |
+| 106  | Done. Provider health is tracked per provider, model and account; a 429 is believed at once for the time the provider names; one probe after the wait; `retry-after` on translated errors; the unused token pool seam is removed.                   | `ff4d865`            |
+| 107  | Done, not run live. Claude on Bedrock (API key or SigV4, binary stream decoded) and on Vertex (Google token from a credentials file) with the Messages body; overflow prefers the same model on a platform; no client credential leaves for either. | this commit          |
 
 ## Decisions taken
 
@@ -556,7 +557,79 @@ Described for operators in `docs/provider-health.md`.
   was not asked for and a stale breaker after a restart is worse than a
   few failed calls.
 
+### Task 107: Claude on Bedrock and Vertex
+
+For operators: `docs/integrations/claude-platforms.md`. Decision record:
+`docs/architecture/decisions/D-023-overflow-same-model-first.md`.
+
+- **Research first.** One research pass over Anthropic's, AWS's and
+  Google's current pages and the official SDK sources (2026-12-23). What it
+  could not confirm is listed in the integration page and not relied on.
+- **Bedrock stays one provider (`bedrock`), Vertex is a new one
+  (`vertex`).** On Bedrock the model decides the protocol: a Claude id goes
+  to `InvokeModel` with the Messages body, anything else to the
+  OpenAI-compatible endpoint as before. One provider means one credential,
+  one Region setting and one entry in every policy table.
+- **`InvokeModel`, not the newer Messages-compatible AWS endpoints.**
+  Research found two (`bedrock-mantle`, and Anthropic's own platform on
+  AWS). The first does not list the newest models, the second needs a
+  workspace id and a separate contract. `InvokeModel` serves every model
+  and both credential kinds. The cost is the binary event stream, which is
+  decoded here (with both checksums verified).
+- **No AWS or Google SDK.** SigV4, the event-stream format and the Google
+  token exchange are written by hand, about 500 lines, each tested against
+  a published example or with a real generated key. The alternative was
+  two large dependency trees in a gateway that holds credentials.
+- **Credentials by reference, and two kinds only per cloud.** AWS: a
+  Bedrock API key, or keys from the environment or the shared credentials
+  file. Google: a service-account file or a gcloud user login. SSO, role
+  assumption, metadata servers and workload identity are not read; the
+  error says so and how to export keys instead.
+- **The Google token endpoint is fixed.** A `token_uri` inside the
+  credentials file is not followed, so a tampered file cannot send a
+  signed assertion or a refresh token elsewhere.
+- **Signing happens after the body is final.** A new adapter step
+  (`authorize`) runs right before the call. Signing in the serializer
+  would have signed a body the gateway may still replace with the client's
+  original bytes.
+- **Vertex has no built-in "does not train" record.** I first wrote one
+  from memory and removed it: the research did not confirm it, and found a
+  model that needs data sharing switched on. Vertex is refused until you
+  record the policy yourself.
+- **Preference rule:** the same model on a platform wins when it costs
+  less than staying; otherwise the cheapest adequate model, as before. I
+  did not make the same model win unconditionally: at moderate pressure
+  that would move easy sessions to a full-price platform when the plan
+  still has room. Switch: `routing.dynamic.preferSameModel`.
+- **Prices are derived, not listed.** A platform hop uses the Anthropic
+  rate card of the same model, times 1.1 on a geographic Bedrock profile.
+  A Vertex id does not say its location, so Vertex is priced as `global`;
+  with a regional location the estimate is 10 percent low unless the
+  snapshot has a card for the Vertex id.
+- **Model ids are derived from the requested id**, with an override map.
+  No table of ids in the code.
+- **Default Bedrock profile `us`**, like the Ergo default: data stays in
+  US Regions, at 10 percent more than `global`.
+- **Signed thinking: nothing new was needed.** The continuation guard
+  already refuses to replay it to another provider or account. A test now
+  pins that for a platform hop under both policies.
+- **Errors from a platform are rewritten into the Anthropic format.** The
+  native path relayed the provider's own error body, which for AWS and
+  Google is not something a Messages client can read.
+- **Beta flags are filtered.** The subscription marker and the flags of
+  features the platforms lack are not forwarded (list taken from another
+  gateway's documentation; configurable).
+- **Credential lookup in tests never reads the real home directory**: with
+  an injected environment the home comes from that environment.
+
 ## Waiting for the owner
+
+- **Live run for Bedrock and Vertex (Task 107).** Needs cloud accounts and
+  spends money. The checklist is at the end of
+  `docs/integrations/claude-platforms.md`.
+- **Vertex content-use record (Task 107).** Check Google's terms for
+  Claude on Vertex and add a `routing.contentUse` record; until then
+  Vertex is never used.
 
 - **Delete `src/providers/anthropic/token-pool.ts`** and the `TokenPool`
   tests in `test/providers/anthropic/anthropic.test.ts` (Task 106). Nothing
@@ -597,6 +670,19 @@ Described for operators in `docs/provider-health.md`.
   `content-type: application/json` gets 415 (Task 93).
 
 ## Open concerns
+
+- **Bedrock and Vertex were never called** (Task 107). Wire details come
+  from documentation. Most likely to need a correction after the live run:
+  which beta flags each platform refuses, and whether the newest models
+  accept `anthropic_version: bedrock-2023-05-31` (Anthropic's examples say
+  yes).
+- **Requests that declare Anthropic's own tools are not sent to a
+  platform** (Task 107), although client-side ones (bash, text editor)
+  would work there. If Claude Code declares one on every request, a
+  session cannot overflow to a platform. To check in the live run.
+- **Only the Messages surface uses the platforms natively** (Task 107). A
+  Chat Completions or Responses client asking for a Bedrock Claude id
+  still goes to Bedrock's OpenAI-compatible endpoint.
 
 - **Rate-limit header formats are taken from the providers' documentation
   and not checked against a live 429** (Task 106): Anthropic's

@@ -242,3 +242,110 @@ describe('releasing the upstream body (Task 104)', () => {
     expect(cancelled()).toBe(true);
   });
 });
+
+describe('a binary stream (Task 107)', () => {
+  const EVENT_STREAM = 'application/vnd.amazon.eventstream';
+  async function bytesOf(stream: AsyncIterable<Uint8Array>): Promise<number[]> {
+    const out: number[] = [];
+    for await (const chunk of stream) {
+      out.push(...chunk);
+    }
+    return out;
+  }
+
+  it('is delivered as raw bytes when the caller named its content type', async () => {
+    stubFetch(
+      new Response(
+        byteStream([new Uint8Array([0, 255, 128]), new Uint8Array([7])]),
+        { status: 200, headers: { 'content-type': EVENT_STREAM } },
+      ),
+    );
+    const res = await httpTransport(REQUEST, {
+      stream: true,
+      byteStreamType: EVENT_STREAM,
+    });
+    expect(res.body).toBe('');
+    expect(res.stream).toBeUndefined();
+    // Bytes that are not valid UTF-8 arrive unchanged.
+    expect(await bytesOf(res.bytes ?? (async function* () {})())).toEqual([
+      0, 255, 128, 7,
+    ]);
+  });
+
+  it('is buffered as text when the caller did not ask for it', async () => {
+    const response = () =>
+      new Response(byteStream([new TextEncoder().encode('abc')]), {
+        status: 200,
+        headers: { 'content-type': EVENT_STREAM },
+      });
+    stubFetch(response());
+    const plain = await httpTransport(REQUEST, { stream: true });
+    expect(plain.bytes).toBeUndefined();
+    expect(plain.body).toBe('abc');
+    stubFetch(response());
+    const notStreaming = await httpTransport(REQUEST, {
+      byteStreamType: EVENT_STREAM,
+    });
+    expect(notStreaming.bytes).toBeUndefined();
+    expect(notStreaming.body).toBe('abc');
+  });
+
+  it('never streams an error status, so the error can be classified', async () => {
+    stubFetch(
+      new Response('{"message":"Too many requests"}', {
+        status: 429,
+        headers: { 'content-type': EVENT_STREAM },
+      }),
+    );
+    const res = await httpTransport(REQUEST, {
+      stream: true,
+      byteStreamType: EVENT_STREAM,
+    });
+    expect(res.bytes).toBeUndefined();
+    expect(res.body).toBe('{"message":"Too many requests"}');
+  });
+
+  it('still streams server-sent events as text', async () => {
+    stubFetch(
+      new Response(textStream('data: one\n\n'), {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+    const res = await httpTransport(REQUEST, {
+      stream: true,
+      byteStreamType: EVENT_STREAM,
+    });
+    expect(res.bytes).toBeUndefined();
+    expect(await collect(res.stream ?? (async function* () {})())).toEqual([
+      'data: one\n\n',
+    ]);
+  });
+
+  it('cancels the upstream when the reader stops early', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array([1]));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    stubFetch(
+      new Response(body, {
+        status: 200,
+        headers: { 'content-type': EVENT_STREAM },
+      }),
+    );
+    const res = await httpTransport(REQUEST, {
+      stream: true,
+      byteStreamType: EVENT_STREAM,
+    });
+    for await (const chunk of res.bytes ?? []) {
+      expect(chunk).toEqual(new Uint8Array([1]));
+      break;
+    }
+    expect(cancelled).toBe(true);
+  });
+});

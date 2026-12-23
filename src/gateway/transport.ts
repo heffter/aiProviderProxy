@@ -31,6 +31,35 @@ import { defaultEgressFetch, type EgressFetch } from '../net/egress.js';
 const EVENT_STREAM = 'text/event-stream';
 
 /**
+ * Yield a response body's chunks as they arrive, undecoded (Task 107), for
+ * a provider whose stream is binary. Cancels the upstream on an early exit,
+ * like {@link decodeTextChunks}.
+ */
+async function* readByteChunks(
+  body: ReadableStream<Uint8Array>,
+): AsyncIterable<Uint8Array> {
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (value.length > 0) {
+        yield value;
+      }
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // Already errored or closed; nothing left to cancel.
+    }
+    reader.releaseLock();
+  }
+}
+
+/**
  * Decode a byte stream into text chunks, yielding each chunk as it arrives.
  *
  * Uses a streaming {@link TextDecoder} so a multi-byte UTF-8 character split
@@ -124,7 +153,11 @@ export function createHttpTransport(egressFetch: EgressFetch): Transport {
         body: redirectRefused(response.status),
       };
     }
-    return readResponse(response, options?.stream === true);
+    return readResponse(
+      response,
+      options?.stream === true,
+      options?.byteStreamType,
+    );
   };
 }
 
@@ -136,6 +169,7 @@ export const httpTransport: Transport = (request, options) =>
 async function readResponse(
   response: Response,
   wantStream: boolean,
+  byteStreamType?: string,
 ): Promise<Awaited<ReturnType<Transport>>> {
   const headers: Record<string, string> = {};
   response.headers.forEach((value, key) => {
@@ -152,6 +186,20 @@ async function readResponse(
       headers,
       body: '',
       stream: decodeTextChunks(response.body as ReadableStream<Uint8Array>),
+    };
+  }
+  if (
+    wantStream &&
+    byteStreamType !== undefined &&
+    response.ok &&
+    response.body !== null &&
+    (headers['content-type'] ?? '').includes(byteStreamType)
+  ) {
+    return {
+      status: response.status,
+      headers,
+      body: '',
+      bytes: readByteChunks(response.body as ReadableStream<Uint8Array>),
     };
   }
   const body = await response.text();

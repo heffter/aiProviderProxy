@@ -39,6 +39,24 @@ function asErrorLike(cause: unknown): ErrorLike {
   return {};
 }
 
+/** The `code` of a {@link CredentialUnavailableError}. */
+export const CREDENTIAL_UNAVAILABLE_CODE = 'AIPP_CREDENTIAL_UNAVAILABLE';
+
+/**
+ * A provider's credential could not be produced (Task 107): no AWS keys in
+ * the environment or the named profile, a Google key file that cannot be
+ * read, a token endpoint that refused. Raised before anything is sent to
+ * the provider, so the request cannot have been billed. The message names
+ * where the credential was looked for, never its value.
+ */
+export class CredentialUnavailableError extends Error {
+  readonly code = CREDENTIAL_UNAVAILABLE_CODE;
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'CredentialUnavailableError';
+  }
+}
+
 /** Classify a thrown transport error, or undefined if it is not a connection failure. */
 export function classifyConnectionError(
   cause: unknown,
@@ -49,6 +67,9 @@ export function classifyConnectionError(
   const err = asErrorLike(cause);
   const code = (err.code ?? '').toUpperCase();
   const name = err.name ?? '';
+  if (code === CREDENTIAL_UNAVAILABLE_CODE) {
+    return 'provider_auth_error';
+  }
   if (
     name === 'AbortError' ||
     code === 'ETIMEDOUT' ||
@@ -131,6 +152,7 @@ const NEVER_SENT_CODES: ReadonlySet<string> = new Set([
   'SELF_SIGNED_CERT_IN_CHAIN',
   'DEPTH_ZERO_SELF_SIGNED_CERT',
   'AIPP_EGRESS_BLOCKED',
+  CREDENTIAL_UNAVAILABLE_CODE,
 ]);
 
 /**

@@ -148,6 +148,15 @@ Fields specific to one provider:
 | `providers.openai.responsesModels`            | unset (`["gpt-6*"]`) | Models whose Messages requests are sent to OpenAI's Responses API instead of Chat Completions; a trailing `*` matches any rest.                               |
 | `providers.zai.codingPlan.enabled`            | `false`              | Z.ai Coding Plan gate. There is no implementation behind it and startup validation rejects enabling it.                                                       |
 | `providers.bedrock.region`                    | unset                | The AWS Region (for example `us-east-1`) whose Bedrock Runtime endpoint is used.                                                                              |
+| `providers.bedrock.profile` | unset | Profile of the shared AWS credentials file to sign with when no key is in the environment. A name, never a key. Default: `AWS_PROFILE`, else `default`. |
+| `providers.bedrock.inferenceProfile` | `us` | Cross-Region inference profile Claude models are called through (`us`, `eu`, `jp`, `au`, `apac`, `ca`, `us-gov`, `global`). Decides where the data is processed. |
+| `providers.bedrock.models` | `{}` | Anthropic model id to Bedrock model id, where the naming rule does not fit. See [integrations/claude-platforms.md](integrations/claude-platforms.md). |
+| `providers.bedrock.dropBetas` | built-in list | Beta-flag prefixes not forwarded to Bedrock; replaces the built-in list. |
+| `providers.vertex.project` | unset | Google Cloud project id. Default: `ANTHROPIC_VERTEX_PROJECT_ID`, `GOOGLE_CLOUD_PROJECT`, `GCLOUD_PROJECT`, else the credentials file. |
+| `providers.vertex.location` | `global` | `global`, `us`, `eu` or a region. Default: `CLOUD_ML_REGION`, else `global`. |
+| `providers.vertex.credentialsFile` | unset | Path of a Google credentials file. Default: `GOOGLE_APPLICATION_CREDENTIALS`, else gcloud's own file. |
+| `providers.vertex.models` | `{}` | Anthropic model id to Vertex model id, where the naming rule does not fit. |
+| `providers.vertex.dropBetas` | built-in list | Beta-flag prefixes not forwarded to Vertex; replaces the built-in list. |
 
 See [subscription-credentials.md](subscription-credentials.md),
 [provider-limits.md](provider-limits.md), [balance.md](balance.md),
@@ -262,6 +271,7 @@ Tokemetry snapshot. `softLimit` must be below `hardLimit`.
 | `routing.dynamic.softLimit`            | `0.8`                                 | Projected end-of-window use (0..1) where the shadow price starts.                                                                                                                                 |
 | `routing.dynamic.hardLimit`            | `1`                                   | Projected use (above 0, up to 1) where the subscription costs its full list price.                                                                                                                |
 | `routing.dynamic.expectedOutputTokens` | `1000`                                | Output tokens assumed per request when estimating cost.                                                                                                                                           |
+| `routing.dynamic.preferSameModel` | `true` | A session that leaves the subscription goes to the same Claude model on Bedrock or Vertex, when one is set up and beats staying, before a cheaper different model. |
 | `routing.dynamic.cachedShare`          | `0.95`                                | Share of input a warm model reads from its prompt cache (0..1).                                                                                                                                   |
 | `routing.dynamic.sessionTurns`         | `14`                                  | Expected turns per session, over which a switch's one-time cache rewrite is spread.                                                                                                               |
 | `routing.dynamic.downshift.mode`       | `"shadow"`                            | `off` or `shadow`. Subscription downshift is shadow only: a live move rewrites subscription traffic on your own token, which D-012 forbids (its amendment covers only overflow onto aipp's keys). |

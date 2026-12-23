@@ -1360,6 +1360,259 @@
             "region": {
               "type": "string",
               "pattern": "^[a-z]{2}(-gov)?-[a-z]+-\\d+$"
+            },
+            "profile": {
+              "type": "string",
+              "minLength": 1
+            },
+            "inferenceProfile": {
+              "type": "string",
+              "enum": [
+                "us",
+                "eu",
+                "jp",
+                "au",
+                "apac",
+                "ca",
+                "us-gov",
+                "global"
+              ]
+            },
+            "models": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "dropBetas": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "additionalProperties": {}
+        },
+        "vertex": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            },
+            "baseUrl": {
+              "type": "string",
+              "format": "uri"
+            },
+            "credential": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "env"
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "name"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "file"
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "path"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "dotenv"
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "name": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "path",
+                    "name"
+                  ]
+                }
+              ]
+            },
+            "allowPrivateNetwork": {
+              "default": false,
+              "type": "boolean"
+            },
+            "credentialMode": {
+              "type": "string",
+              "enum": [
+                "configured",
+                "client-passthrough"
+              ]
+            },
+            "limits": {
+              "type": "object",
+              "properties": {
+                "budgetUsd": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "period": {
+                  "default": "1mo",
+                  "type": "string",
+                  "enum": [
+                    "1d",
+                    "7d",
+                    "30d",
+                    "1mo"
+                  ]
+                },
+                "rpm": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "tpm": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "models": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "alertThresholds": {
+                  "default": [
+                    50,
+                    80,
+                    95
+                  ],
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 100
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "timeouts": {
+              "type": "object",
+              "properties": {
+                "connectMs": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "firstByteMs": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "requestMs": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "streamIdleMs": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "additionalProperties": false
+            },
+            "prepaid": {
+              "type": "object",
+              "properties": {
+                "amountUsd": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "asOf": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                    },
+                    {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "amountUsd",
+                "asOf"
+              ],
+              "additionalProperties": false
+            },
+            "project": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
+            },
+            "location": {
+              "type": "string",
+              "pattern": "^(global|us|eu|[a-z]+-[a-z]+\\d+)$"
+            },
+            "credentialsFile": {
+              "type": "string",
+              "minLength": 1
+            },
+            "models": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "dropBetas": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           },
           "additionalProperties": {}
@@ -1694,6 +1947,10 @@
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
+            },
+            "preferSameModel": {
+              "default": true,
+              "type": "boolean"
             },
             "cachedShare": {
               "default": 0.95,

@@ -47,6 +47,10 @@ export const BUILTIN_PROVIDER_REGIONS: Readonly<Record<string, DataRegion>> = {
   openai: 'us',
   google: 'us',
   bedrock: 'us',
+  // Task 107: the default Vertex location is `global`, which may process
+  // anywhere; `routing.dataRegion` can state a narrower one when
+  // `providers.vertex.location` is set to it.
+  vertex: 'global',
   xai: 'us',
   openrouter: 'us',
   groq: 'us',
@@ -77,6 +81,9 @@ export const BUILTIN_MODEL_REGIONS: readonly ModelRegionRule[] = [
   { provider: 'openrouter', modelPrefix: 'baidu/', region: 'cn' },
   { provider: 'openrouter', modelPrefix: 'bytedance/', region: 'cn' },
   { provider: 'bedrock', modelPrefix: 'global.', region: 'global' },
+  // Task 107: a geographic inference profile keeps processing in that
+  // geography (AWS "cross-Region inference").
+  { provider: 'bedrock', modelPrefix: 'eu.', region: 'eu' },
 ];
 
 /** The longest-prefix rule for a provider and model, if any. */

@@ -27,7 +27,7 @@ Responses API and Chat Completions, and the Ergo product page.
 | Endpoint       | `https://bedrock-runtime.{region}.amazonaws.com/openai/v1`, marked "recommended". Ergo is listed on `bedrock-runtime` only.                |
 | APIs           | Responses, Chat Completions (also Converse and InvokeModel, which aipp does not use).                                                      |
 | Model ids      | `us.amazon.ergo-1.0` (US Regions only), `global.amazon.ergo-1.0`. In-Region inference (`amazon.ergo-1.0`) is not supported.                |
-| Auth           | A Bedrock API key as `Authorization: Bearer`, from `AWS_BEARER_TOKEN_BEDROCK`. SigV4 also works; aipp does not sign (DF7).                 |
+| Auth           | A Bedrock API key as `Authorization: Bearer`, from `AWS_BEARER_TOKEN_BEDROCK`. SigV4 also works, and aipp signs with it when no API key is set (Task 107). |
 | `store`        | Defaults to `true`, which keeps input and output for 30 days in the serving Region. A global profile may store in any Region it routes to. |
 | Data retention | The model card says Ergo runs with zero data retention. It does not say whether that overrides `store: true`.                              |
 | Limits         | 1M-token context, 131,072 output tokens. Reasoning cannot be turned off: `reasoning_effort: "none"` returns 400.                           |
@@ -145,7 +145,7 @@ model. aipp translates Messages to Bedrock's Chat Completions:
 
 ## Deferred
 
-- SigV4 request signing and `previous_response_id` binding (DF7).
+- `previous_response_id` binding (DF7). SigV4 signing was added in Task 107; see [claude-platforms.md](claude-platforms.md) for Claude models on Bedrock.
 - Pricing comes from the Tokemetry rate-card snapshot. Tokemetry's curated
   official prices list `bedrock/us.amazon.ergo-1.0` and
   `bedrock/global.amazon.ergo-1.0` (input, output and cache read) since

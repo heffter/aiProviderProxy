@@ -114,6 +114,14 @@ export interface TransportResponse {
    * keep working against a fully buffered {@link body}.
    */
   stream?: AsyncIterable<string>;
+  /**
+   * The body as raw bytes, present only when the caller named a
+   * {@link TransportOptions.byteStreamType} and the upstream answered
+   * successfully with that content type (Task 107). For providers whose
+   * stream is not server-sent events; the adapter's
+   * {@link ProviderAdapter.decodeByteStream} turns it into {@link stream}.
+   */
+  bytes?: AsyncIterable<Uint8Array>;
 }
 
 /** Per-call transport options. */
@@ -128,6 +136,12 @@ export interface TransportOptions {
    * else (including every error status) is still buffered.
    */
   stream?: boolean;
+  /**
+   * With {@link stream}: a second content type to deliver incrementally,
+   * as raw bytes in {@link TransportResponse.bytes} (Task 107). Bedrock
+   * streams `application/vnd.amazon.eventstream`.
+   */
+  byteStreamType?: string;
 }
 
 /** Injectable transport used by adapters. */
@@ -224,6 +238,26 @@ export interface ProviderAdapter {
   classifyError(input: ErrorClassifierInput): ErrorCategory;
   /** Extract usage from a parsed response body, if present. */
   extractUsage(body: unknown): ProviderUsage | undefined;
+  /**
+   * Add the credential to a request that is otherwise final (Task 107).
+   * For providers whose credential cannot be a constant header written by
+   * {@link serializeRequest}: a signature over the exact body bytes (AWS
+   * SigV4), or a short-lived token that has to be fetched (Google OAuth).
+   * Called once per upstream call, after the gateway has fixed the body.
+   * Throws `CredentialUnavailableError` (errors.ts) when there is no usable
+   * credential; nothing is sent then.
+   */
+  authorize?(
+    request: TransportRequest,
+    context: { transport: Transport; signal?: AbortSignal },
+  ): Promise<TransportRequest>;
+  /**
+   * The content type of this provider's streamed answers when it is not
+   * server-sent events, and the decoder that turns those bytes into the
+   * event text the rest of the gateway reads (Task 107).
+   */
+  readonly byteStreamType?: string;
+  decodeByteStream?(bytes: AsyncIterable<Uint8Array>): AsyncIterable<string>;
   /** Lightweight health check using the injected transport. */
   healthCheck(
     transport: Transport,
