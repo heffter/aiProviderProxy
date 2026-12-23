@@ -176,6 +176,8 @@ export class LocalKeySpend implements KeySpendView {
     }
   }
 
+  private restricted = false;
+
   /** Drop days older than {@link KEY_SPEND_KEEP_DAYS}. */
   private prune(now: number): void {
     const oldest = utcDay(now - KEY_SPEND_KEEP_DAYS * 86_400_000);
@@ -210,7 +212,14 @@ export class LocalKeySpend implements KeySpendView {
         `${JSON.stringify({ version: 1, days: this.days })}\n`,
         { mode: 0o600 },
       );
-      restrictToUser(temp);
+      // Once per run: it blocks for tens of milliseconds on Windows, and this
+      // file is written every few seconds. Later copies take the access of
+      // the state directory, which the gateway restricts when it starts.
+      if (!this.restricted) {
+        restrictToUser(this.home, process.platform, true);
+        restrictToUser(temp);
+        this.restricted = true;
+      }
       renameSync(temp, path);
       this.dirty = false;
     } catch (err) {

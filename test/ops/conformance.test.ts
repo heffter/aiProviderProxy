@@ -474,7 +474,8 @@ describe('the store', () => {
     });
     // No temporary file is left behind.
     expect(existsSync(`${file}.${process.pid}.tmp`)).toBe(false);
-  });
+    // Each write restricts its file, which takes about 0.1 s on Windows.
+  }, 30_000);
 
   it('reads a damaged file as no runs and skips what is not a run', () => {
     const file = join(home, CONFORMANCE_FILE);

@@ -25,7 +25,7 @@ export const HOME_DIR_NAME = '.aiproviderproxy';
  * The oldest Node.js this version runs on. Kept equal to `engines.node`
  * in package.json by a test.
  */
-export const MIN_NODE_VERSION = '20.18.1';
+export const MIN_NODE_VERSION = '20.19.0';
 
 /**
  * Product version. Must be kept in sync with `package.json` "version"; it is

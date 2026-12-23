@@ -39,8 +39,11 @@ function windowsUser(): string {
  * Restrict a file or directory to the current user.
  *
  * POSIX: mode 0600 (0700 for a directory). Windows: POSIX modes do nothing
- * there, so the access-control list is replaced through `icacls`: inherited
- * entries are dropped and one grant, full control for this user, is left. For
+ * there, so the access-control list is replaced through `icacls`: it is
+ * reset first, because dropping inheritance leaves entries that name another
+ * account explicitly (a sandbox tool adds such entries, and files made by an
+ * administrator start with them). Then the inherited entries are dropped and
+ * one grant, full control for this user, is left. For
  * a directory the grant is inheritable, so files created in it later (SQLite
  * sidecars, logs, backups) are restricted without a call per file.
  *
@@ -64,12 +67,17 @@ export function restrictToUser(
   }
   // icacls with an argument list, no shell.
   const grant = directory ? '(OI)(CI)F' : 'F';
-  const r = spawnSync(
-    'icacls',
-    [path, '/inheritance:r', '/grant:r', `${windowsUser()}:${grant}`],
-    { encoding: 'utf8', windowsHide: true },
+  const icacls = (...args: string[]): boolean =>
+    spawnSync('icacls', [path, ...args], {
+      encoding: 'utf8',
+      windowsHide: true,
+    }).status === 0;
+  // The grant is made even when the reset failed: less access is left then
+  // than before, but the caller is told that it is not confirmed.
+  const reset = icacls('/reset');
+  return (
+    icacls('/inheritance:r', '/grant:r', `${windowsUser()}:${grant}`) && reset
   );
-  return r.status === 0;
 }
 
 /**

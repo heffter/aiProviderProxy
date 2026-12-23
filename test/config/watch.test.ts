@@ -229,7 +229,9 @@ describe('ConfigWatcher with a real file and the real loader', () => {
 
   it('applies a valid edit', () => {
     const { watcher, applied } = real();
-    writeFileSync(file, JSON.stringify({ routing: { mode: 'cascade' } }) + ' ');
+    // Of another length than before: a file written twice in one
+    // millisecond is told apart by its size only.
+    writeFileSync(file, JSON.stringify({ routing: { mode: 'cascade' } }));
     watcher.check();
     watcher.check();
     expect(applied).toHaveLength(1);

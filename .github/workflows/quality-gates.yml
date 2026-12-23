@@ -28,7 +28,7 @@ jobs:
         include:
           # The lowest Node the package supports (package.json engines).
           - os: ubuntu-latest
-            node: '20.18.1'
+            node: '20.19.0'
           # What the owner runs: the Windows permission, service and proxy
           # paths are exercised only here.
           - os: windows-latest

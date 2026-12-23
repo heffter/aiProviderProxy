@@ -6,6 +6,9 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Private files on Windows also lose access that names another account
+  explicitly. Dropping inheritance alone left such entries in place, for
+  example those a sandbox tool adds to the state directory.
 - A routing preset per local key (Task 136): `aipp key create LABEL --preset
   NAME` routes that client's requests with its own preset, and
   `aipp policy explain --key LABEL` shows the result.
@@ -423,7 +426,8 @@ Work that landed after the `v2.1.0` tag.
   runs the production build, `npm audit` and a Windows job, and tests the
   lowest supported Node. ESLint and the strict typecheck cover `src/net`,
   `src/runtime`, `src/council` and `src/proxy`, which were skipped.
-  `engines.node` is `>=20.18.1` (what undici 7 needs; it said `>=18`).
+  `engines.node` is `>=20.19.0` (it said `>=18`): the build and test tools
+  need it, so no older version can be tested.
   Leftovers of the upstream fork are gone from `package.json`, the Vitest
   and TypeScript configs. The transitive `semver` advisory
   (GHSA-rfgr-cjwv-66j6, moderate) is fixed in the lockfile. The README

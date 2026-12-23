@@ -3,6 +3,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   mkdirSync,
@@ -17,6 +18,7 @@ import {
   timingSafeEqualStr,
   existingStateFiles,
   isRestrictedToUser,
+  restrictToUser,
   secureFile,
   secureStateFiles,
   unrestrictedStateFiles,
@@ -55,6 +57,26 @@ describe('secureFile / secureStateFiles', () => {
     expect(secured.some((p) => p.endsWith('history.jsonl'))).toBe(true);
     expect(secured.every((p) => !p.endsWith('budget.db'))).toBe(true);
   });
+
+  it.runIf(process.platform === 'win32')(
+    'takes away access that names another account explicitly',
+    () => {
+      const path = join(dir, 'history.jsonl');
+      writeFileSync(path, 'private', 'utf8');
+      // The built-in Users group, by its SID: names are localized.
+      const share = (target: string, rights: string) =>
+        execFileSync('icacls', [target, '/grant', `*S-1-5-32-545:${rights}`]);
+      share(path, 'R');
+      expect(secureFile(path)).toBe(true);
+      expect(isRestrictedToUser(path)).toBe(true);
+      // The same for a directory, and what is created in it afterwards.
+      share(dir, '(OI)(CI)R');
+      expect(restrictToUser(dir, process.platform, true)).toBe(true);
+      const later = join(dir, 'later.json');
+      writeFileSync(later, '{}');
+      expect(isRestrictedToUser(later)).toBe(true);
+    },
+  );
 
   it('restricts a state file so that only this user is on its access list', () => {
     const path = join(dir, 'history.jsonl');

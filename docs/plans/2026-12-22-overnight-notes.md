@@ -162,7 +162,8 @@ Ground rules kept overnight:
   their v4 line, pinned to today's v4 commit. `trivy-action` is pinned to
   release v0.36.0 (2026-04-22, after the March incident). Newer majors of the
   first two exist (v7); upgrading is a separate, untested step.
-- **CI matrix: Ubuntu on Node 20.18.1 (the declared minimum) and Windows on
+- **CI matrix (corrected 2026-12-23: the minimum is 20.19.0, because the
+  build tools do not install on 20.18.1): Ubuntu on Node 20.18.1 (the then declared minimum) and Windows on
   Node 22.** Two jobs, not a full matrix, to keep CI minutes low.
   **Not verified:** the Windows job has never run. Nothing was pushed, so the
   first push will show whether it passes.

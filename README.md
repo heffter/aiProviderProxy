@@ -38,7 +38,7 @@ The CLI is `aipp`.
 ## Quick start
 
 aipp is a private package and is not published to npm. Install it from a
-checkout (Node.js 20.18.1 or later):
+checkout (Node.js 20.19.0 or later):
 
 ```bash
 git clone https://github.com/heffter/aiProviderProxy && cd aiProviderProxy

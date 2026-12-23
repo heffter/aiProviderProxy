@@ -800,6 +800,20 @@ describe('the routing preset of a local key (Task 136)', () => {
   });
 });
 
+describe('the spend file', () => {
+  it('stays private however often it is written', () => {
+    const spend = new LocalKeySpend(home);
+    for (const usd of [1, 2, 3]) {
+      spend.record('codex', { usd, subscription: false }, T0);
+      spend.flush();
+      expect(isRestrictedToUser(join(home, 'local-key-spend.json'))).not.toBe(
+        false,
+      );
+    }
+    spend.close();
+  });
+});
+
 describe('the tool policy of a local key (Task 137)', () => {
   const bodies: Array<[string, Record<string, unknown>]> = [
     [
