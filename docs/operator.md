@@ -2,7 +2,9 @@
 
 Task 41 (PRD s16) adds three read-only commands. They read the local config
 and data directory (`AIPP_HOME`), send nothing upstream, and never print a
-secret. Each one states what aipp does not guarantee.
+secret. Each one states what aipp does not guarantee. The one exception is
+`aipp doctor --check-providers`, which you ask for and which is described
+below.
 
 ## `aipp doctor`
 
@@ -21,6 +23,49 @@ is on (Task 54.9). It reports:
 | Spend        | Guarantee scope; budget limits; price snapshot age                                                                    | No snapshot or an expired one, while budgets or cost anomaly detection use prices  |
 | Models       | Size and age of the model catalogue; names the routing tables use that it lacks ([model-catalogue.md](model-catalogue.md)) | The facts are older than `models.catalogue.maxAgeDays`, or the refreshed file failed its checks |
 | Routing      | Mode and session pinning; provider-bound-state policy; eligibility records; policy file                               | Policy enforcement is on but no valid file exists                                  |
+
+It also reports (Task 115):
+
+- **Node.js**: warns when the running Node.js is older than the version in
+  `engines.node` of the package.
+- **Configuration**: the file that was read and that it is valid. Warnings
+  from the file (an unknown key, for example) are printed above the report
+  and mentioned here; they do not change the exit code. A file that is not
+  valid ends the command with the error and exit code 1.
+- **Claude Code proxy** (when `proxy.enabled`): how many days the authority
+  certificate is still valid. Warns when it has ended, when it ends within
+  `server.readiness.certificateWarnDays`, or when the file is not a
+  certificate. Before the gateway's first start there is no certificate
+  yet, which is not a warning. Only the certificate is read, never its key.
+- **Spend**: the age of the price snapshot, and a warning that names the
+  models in the newest 2000 history entries that the snapshot has no price
+  for.
+- **Tokemetry** (when an outbox exists): events waiting and dead-lettered.
+  Warns on any dead-lettered event and on a backlog over
+  `server.readiness.outboxPendingWarn`.
+
+### `aipp doctor --check-providers`
+
+A plain `aipp doctor` only says where each key comes from. It does not try
+the keys. With `--check-providers` it asks each enabled provider one
+question that costs nothing:
+
+```bash
+aipp doctor --check-providers
+aipp doctor --check-providers --timeout 20
+```
+
+- For most providers this is a request for the model list, sent with the
+  gateway's own key for that provider.
+- A provider the gateway has no key of its own for is not asked, and the
+  report says so. In particular, a subscription that clients bring
+  themselves is never tried: aipp does not hold that credential.
+- For Bedrock and Vertex nothing is sent. No free request exists there, so
+  the check says whether credentials are configured on this machine.
+- A provider that does not answer within `--timeout` seconds (default 10)
+  counts as failed. Every failure is a warning and makes the exit code 1.
+
+The requests go through the same egress guard as the gateway's own.
 
 ## `aipp quota status`
 

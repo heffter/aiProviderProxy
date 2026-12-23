@@ -79,7 +79,7 @@ Details:
 - The log names the settings that changed. It never shows their values.
 - `server.configReload.enabled: false` turns the watching off. That
   setting itself needs a restart.
-- The policy file (`policy.json`) is not watched.
+- The policy file (`policy.yaml`) is not watched.
 
 ## Credential references
 

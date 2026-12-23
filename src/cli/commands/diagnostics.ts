@@ -14,19 +14,36 @@ import {
 import { dataFile, DATA_FILES } from '../../ops/index.js';
 import type { Config } from '../../config/index.js';
 import { readPolicyFile } from '../../routing/index.js';
-import { createReadStream, existsSync, writeFileSync } from 'node:fs';
+import {
+  createReadStream,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PriceSnapshotStore } from '../../ops/pricing/store.js';
 import {
   buildProviderRegistry,
+  envWithCredentials,
   providerKeyEnv,
   type ProviderEntryConfig,
 } from '../../gateway/providers.js';
-import { PRODUCT_VERSION } from '../../identity.js';
+import { MIN_NODE_VERSION, PRODUCT_VERSION } from '../../identity.js';
+import { TokemetryOutbox } from '../../integrations/tokemetry/index.js';
+import { proxyFiles } from '../../proxy/state.js';
+import { readHistory } from '../../ops/dashboard/data.js';
+import { buildSavingsReport } from '../../ops/savings/report.js';
+import { resolveModel } from '../../models/aliases.js';
+import { createHttpTransport } from '../../gateway/transport.js';
+import { createEgressFetch } from '../../net/egress.js';
+import { egressPolicyForConfig } from '../../runtime/composition.js';
+import { checkProviders, type ProviderCheck } from '../provider-check.js';
 import {
   doctorReport,
   catalogueLines,
   type CatalogueStats,
+  type DoctorContext,
 } from '../operator.js';
 import {
   CATALOGUE_FILE,
@@ -45,8 +62,13 @@ import {
 import { estimateInputTokens } from '../../ops/budget/liability.js';
 import { floorGaps, qualityTable } from '../../routing/dynamic.js';
 import { defaultEgressFetch } from '../../net/egress.js';
-import { type CliIO, type CliDeps, printReport } from '../shared.js';
-import { flagValue, hasFlag } from '../args.js';
+import {
+  type CliIO,
+  type CliDeps,
+  positiveInt,
+  printReport,
+} from '../shared.js';
+import { flagValue, hasFlag, lastValue, parseOptions } from '../args.js';
 
 /** The model catalogue in effect, summarised for the operator (Task 109). */
 function catalogueStats(config: Config, now: Date): CatalogueStats {
@@ -235,19 +257,59 @@ export async function cmdModels(
  * guard, credential modes and the spend guarantee scope. Exits 1 when it
  * finds something to fix. Prints whether secrets are configured, never them.
  */
-export function cmdDoctor(io: CliIO, file: string): number {
+const DOCTOR_USAGE =
+  'usage: aipp doctor [--check-providers [--timeout <seconds>]]';
+
+/** How long one provider may take to answer `--check-providers`. */
+export const DEFAULT_PROVIDER_CHECK_SECONDS = 10;
+
+/**
+ * How many of the newest history entries `aipp doctor` looks at for
+ * models without a price. The history can be gigabytes; this keeps the
+ * check to its tail.
+ */
+export const DOCTOR_HISTORY_REQUESTS = 2000;
+
+/**
+ * `aipp doctor [--check-providers]`. Without the flag nothing is sent
+ * anywhere and no key is used; with it, each enabled provider is asked one
+ * free question with the gateway's own key (see provider-check.ts).
+ */
+export async function cmdDoctor(
+  args: string[],
+  io: CliIO,
+  file: string,
+  deps: CliDeps = {},
+): Promise<number> {
+  const options = parseOptions(args, {
+    flags: ['--check-providers'],
+    values: { '--timeout': (raw) => positiveInt(raw) !== undefined },
+  });
+  if (!options) {
+    io.err(DOCTOR_USAGE);
+    return 2;
+  }
+  const checkProvidersAsked = options.flags.has('--check-providers');
+  const timeoutSeconds =
+    positiveInt(lastValue(options, '--timeout')) ??
+    DEFAULT_PROVIDER_CHECK_SECONDS;
   try {
     const { config, warnings } = loadConfig(file);
     for (const w of warnings) {
       io.err(`warning: ${w}`);
     }
+    const entries = config.providers as Record<
+      string,
+      ProviderEntryConfig | undefined
+    >;
     // Only the provider list is needed here. Credentials are left out so an
     // unresolved credentialRef is reported as a warning below instead of
     // aborting the whole check.
     const providers = Object.fromEntries(
-      Object.entries(
-        config.providers as Record<string, ProviderEntryConfig | undefined>,
-      ).map(([id, e]) => [id, e ? { ...e, credential: undefined } : e]),
+      Object.entries(entries).map(([id, e]) => [
+        id,
+        e ? { ...e, credential: undefined } : e,
+      ]),
     );
     const registry = buildProviderRegistry({
       env: process.env,
@@ -255,30 +317,121 @@ export function cmdDoctor(io: CliIO, file: string): number {
       warn: (m) => io.err(`warning: ${m}`),
     });
     const disabled = registry.disabledIds();
+    const providerList = registry
+      .ids()
+      .sort()
+      .map((id) => ({ id, disabled: disabled.has(id) }));
+    const keyEnv = providerKeyEnv(config.providers);
     const pricing = new PriceSnapshotStore({
       path: dataFile('pricing-snapshot.json'),
     });
     pricing.load();
+    const home = configHome();
+    const now = deps.now?.() ?? new Date();
+
+    // Models used lately that the snapshot has no price for. Without a
+    // snapshot every model is unpriced, and the report says that instead.
+    const snapshot = pricing.current();
+    let unpricedSeen: DoctorContext['unpricedSeen'];
+    if (snapshot) {
+      const history = await readHistory(
+        dataFile(DATA_FILES.history),
+        DOCTOR_HISTORY_REQUESTS,
+        { dropContent: true },
+      );
+      unpricedSeen = {
+        models: buildSavingsReport(history, snapshot, {
+          resolveRequested: (model) =>
+            resolveModel(model, { overrides: config.models.overrides }) ??
+            undefined,
+        }).unpricedModels,
+        requests: history.length,
+      };
+    }
+
+    // The outbox is opened only when it exists: doctor creates nothing.
+    let outbox: DoctorContext['outbox'];
+    const outboxFile = join(home, 'tokemetry-outbox.db');
+    if (deps.openTokemetryOutbox || existsSync(outboxFile)) {
+      const box =
+        deps.openTokemetryOutbox?.() ??
+        new TokemetryOutbox({ path: outboxFile });
+      try {
+        const counts = box.counts();
+        outbox = { pending: counts.pending, dead: counts.dead };
+      } finally {
+        box.close();
+      }
+    }
+
+    // Only the certificate is read; the key and the token stay untouched.
+    const caCert = proxyFiles(home).caCert;
+    const proxyCert = config.proxy.enabled
+      ? {
+          certPem: existsSync(caCert)
+            ? readFileSync(caCert, 'utf8')
+            : undefined,
+        }
+      : undefined;
+
+    let providerChecks: ProviderCheck[] | undefined;
+    if (checkProvidersAsked) {
+      // Credentials are resolved one provider at a time, so one reference
+      // that resolves to nothing does not stop the others being checked.
+      const unresolved = new Set<string>();
+      let env: NodeJS.ProcessEnv = process.env;
+      for (const [id, entry] of Object.entries(entries)) {
+        try {
+          env = envWithCredentials(env, { [id]: entry }, () => undefined);
+        } catch {
+          unresolved.add(id);
+        }
+      }
+      const withKeys = buildProviderRegistry({
+        env,
+        providers,
+        warn: () => undefined,
+      });
+      const transport =
+        deps.providerTransport ??
+        createHttpTransport(
+          createEgressFetch(egressPolicyForConfig(config, withKeys)),
+        );
+      providerChecks = await checkProviders({
+        providers: providerList,
+        adapter: (id) => withKeys.get(id),
+        keyEnv,
+        env,
+        unresolved,
+        transport,
+        timeoutMs: timeoutSeconds * 1000,
+      });
+    }
+
     return printReport(
       io,
       doctorReport(config, {
         version: PRODUCT_VERSION,
         nodeVersion: process.version,
+        minNodeVersion: MIN_NODE_VERSION,
         platform: `${process.platform}/${process.arch}`,
         env: process.env,
-        providers: registry
-          .ids()
-          .sort()
-          .map((id) => ({ id, disabled: disabled.has(id) })),
-        keyEnv: providerKeyEnv(config.providers),
+        providers: providerList,
+        keyEnv,
         pricing: pricing.stats(),
-        catalogue: catalogueStats(config, new Date()),
+        catalogue: catalogueStats(config, now),
         ...((policy) => ({
           policyLoaded: config.routing.policy.enforce && policy.policy !== null,
           policyProblems: policy.problems,
           policyNotes: policy.notes,
         }))(readPolicyFile()),
-        stateFiles: unrestrictedStateFiles(configHome()),
+        stateFiles: unrestrictedStateFiles(home),
+        now,
+        configFile: { path: file, warnings: warnings.length },
+        ...(proxyCert ? { proxyCert } : {}),
+        ...(outbox ? { outbox } : {}),
+        ...(unpricedSeen ? { unpricedSeen } : {}),
+        ...(providerChecks ? { providerChecks } : {}),
       }),
     );
   } catch (err) {

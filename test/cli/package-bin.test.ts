@@ -10,6 +10,7 @@ import {
   BIN_ALIAS,
   BIN_NAME,
   PRODUCT_NAME,
+  MIN_NODE_VERSION,
   PRODUCT_VERSION,
 } from '../../src/identity.js';
 
@@ -21,6 +22,7 @@ const pkg = JSON.parse(
   private?: boolean;
   bin: Record<string, string>;
   scripts: Record<string, string>;
+  engines: { node: string };
 };
 
 describe('package identity', () => {
@@ -44,6 +46,12 @@ describe('package identity', () => {
   it('no longer exposes the RelayPlane binaries', () => {
     expect(pkg.bin).not.toHaveProperty('relayplane');
     expect(pkg.bin).not.toHaveProperty('relayplane-proxy');
+  });
+
+  it('keeps MIN_NODE_VERSION in sync with the manifest', () => {
+    // aipp doctor compares the running Node with this; npm compares it
+    // with engines.node. They must be the same number.
+    expect(pkg.engines.node).toBe(`>=${MIN_NODE_VERSION}`);
   });
 
   it('keeps PRODUCT_VERSION in sync with the manifest', () => {

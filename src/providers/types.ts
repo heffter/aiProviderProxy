@@ -265,6 +265,12 @@ export interface ProviderAdapter {
    */
   readonly byteStreamType?: string;
   decodeByteStream?(bytes: AsyncIterable<Uint8Array>): AsyncIterable<string>;
+  /**
+   * True when {@link healthCheck} looks only at credentials on this
+   * machine and sends nothing. Such a check is meaningful without an API
+   * key of the gateway's own.
+   */
+  readonly healthCheckIsLocal?: boolean;
   /** Lightweight health check using the injected transport. */
   healthCheck(
     transport: Transport,

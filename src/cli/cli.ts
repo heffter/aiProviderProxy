@@ -104,7 +104,8 @@ function helpText(): string {
     '  council-eval              Council vs single models on hard questions (dry run unless --approve-usd)',
     '  savings [--days n]        Naive routing savings, overall and per session',
     '  overflow [--json]         Live overflow: sessions moved, requests, spend vs cap',
-    '  doctor                    Check versions, exposure, durability and credentials',
+    '  doctor [--check-providers]  Check versions, exposure, durability and credentials;',
+    '                            with the flag, also ask each provider whether its key works',
     '  models status|refresh     The model catalogue: what is known, or fetch it anew (--dry-run)',
     '  mesh status|on|off        Toggle the local mesh learning store',
     '  connect claude|codex      Point Claude Code or Codex at aipp (--status, --project, --base-url)',
@@ -190,7 +191,7 @@ export async function runCli(
     case 'council-eval':
       return cmdCouncilEval(args, io, file, deps);
     case 'doctor':
-      return cmdDoctor(io, file);
+      return cmdDoctor(args, io, file, deps);
     case 'models':
       return cmdModels(args, io, file, deps);
     case 'classifier-eval':

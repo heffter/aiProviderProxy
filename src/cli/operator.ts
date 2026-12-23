@@ -23,6 +23,8 @@ import {
 } from '../ops/budget/ledger.js';
 import type { PricingStats } from '../ops/pricing/store.js';
 import { PINNING_MODES } from '../routing/session.js';
+import { certificateCheck } from '../ops/readiness/readiness.js';
+import type { ProviderCheck } from './provider-check.js';
 import { ToolAuthorizer } from '../tools/index.js';
 import type { SavingsReport, ShadowReport } from '../ops/savings/report.js';
 
@@ -114,6 +116,56 @@ export interface DoctorContext {
    * checked (Task 95). Absent when the caller did not look.
    */
   stateFiles?: { open: readonly string[]; unknown: number };
+  /** The time of the report (Task 115). Absent: ages are not shown. */
+  now?: Date;
+  /** The oldest Node.js this version runs on. Absent: not compared. */
+  minNodeVersion?: string;
+  /** The configuration file that was read, and how many warnings it gave. */
+  configFile?: { path: string; warnings: number };
+  /**
+   * The proxy's authority certificate (PEM), undefined inside when there
+   * is none. Absent: the caller did not look.
+   */
+  proxyCert?: { certPem?: string };
+  /** Rows in the Tokemetry outbox. Absent: no outbox, or not looked at. */
+  outbox?: { pending: number; dead: number };
+  /**
+   * Models in the newest `requests` history entries that the price
+   * snapshot has no price for. Absent: not looked at.
+   */
+  unpricedSeen?: { models: readonly string[]; requests: number };
+  /** The outcome of `--check-providers`. Absent: not asked for. */
+  providerChecks?: readonly ProviderCheck[];
+}
+
+/** Numeric parts of a version such as `v22.4.0`; missing parts are 0. */
+function versionParts(version: string): number[] {
+  return version
+    .replace(/^v/, '')
+    .split('.')
+    .slice(0, 3)
+    .map((part) => Number.parseInt(part, 10) || 0);
+}
+
+/** Whether `version` is `minimum` or newer (major.minor.patch). */
+export function versionAtLeast(version: string, minimum: string): boolean {
+  const a = versionParts(version);
+  const b = versionParts(minimum);
+  for (let i = 0; i < 3; i += 1) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    if (diff !== 0) {
+      return diff > 0;
+    }
+  }
+  return true;
+}
+
+/** An age in words: hours below two days, days from there. */
+function ageText(ms: number): string {
+  const hours = Math.max(0, ms) / 3_600_000;
+  return hours < 48
+    ? `${Math.floor(hours)} h ago`
+    : `${Math.floor(hours / 24)} days ago`;
 }
 
 /**
@@ -129,11 +181,24 @@ export function doctorReport(config: Config, ctx: DoctorContext): Report {
     lines.push(`  WARN ${text}`);
   };
 
-  lines.push(
-    `aipp ${ctx.version}  node ${ctx.nodeVersion}  ${ctx.platform}`,
-    '',
-    'Network',
-  );
+  lines.push(`aipp ${ctx.version}  node ${ctx.nodeVersion}  ${ctx.platform}`);
+  if (
+    ctx.minNodeVersion &&
+    !versionAtLeast(ctx.nodeVersion, ctx.minNodeVersion)
+  ) {
+    warn(
+      `Node.js ${ctx.nodeVersion} is older than ${ctx.minNodeVersion}, the oldest this version runs on`,
+    );
+  }
+  if (ctx.configFile) {
+    const n = ctx.configFile.warnings;
+    lines.push(
+      '',
+      'Configuration',
+      `  ${ctx.configFile.path}: valid${n > 0 ? `, with ${n} warning(s) (printed above this report)` : ''}`,
+    );
+  }
+  lines.push('', 'Network');
   const { host, port, accessToken } = config.server;
   lines.push(`  listening on ${host}:${port}`);
   if (!isLoopbackHost(host) && accessToken === null) {
@@ -203,7 +268,41 @@ export function doctorReport(config: Config, ctx: DoctorContext): Report {
     warn('alerts.webhookAllowPrivateNetwork is on');
   }
 
+  if (config.proxy.enabled && ctx.proxyCert) {
+    lines.push('', 'Claude Code proxy');
+    const { certPem } = ctx.proxyCert;
+    if (certPem === undefined) {
+      // Not a problem: the gateway makes one when it first starts.
+      lines.push(
+        '  no authority certificate yet; the gateway creates it at its first start',
+      );
+    } else {
+      let check: { status: string; detail: string };
+      try {
+        check = certificateCheck(
+          certPem,
+          config.server.readiness.certificateWarnDays,
+          (ctx.now ?? new Date()).getTime(),
+        );
+      } catch {
+        check = {
+          status: 'fail',
+          detail:
+            'the authority certificate cannot be read: run "aipp proxy init --rotate"',
+        };
+      }
+      if (check.status === 'pass') {
+        lines.push(`  ${check.detail}`);
+      } else {
+        warn(`proxy: ${check.detail}`);
+      }
+    }
+  }
+
   lines.push('', 'Providers');
+  const checked = new Map(
+    (ctx.providerChecks ?? []).map((check) => [check.id, check]),
+  );
   for (const { id, disabled } of ctx.providers) {
     const entry = providerEntries[id];
     const keyVar = ctx.keyEnv[id];
@@ -232,6 +331,19 @@ export function doctorReport(config: Config, ctx: DoctorContext): Report {
     if (key.endsWith('UNRESOLVED')) {
       warn(`providers.${id}.credential resolves to nothing`);
     }
+    const check = checked.get(id);
+    if (check?.status === 'ok') {
+      lines.push(`    check: ok (${check.detail})`);
+    } else if (check?.status === 'failed') {
+      warn(`${id} check failed: ${check.detail}`);
+    } else if (check && !disabled) {
+      lines.push(`    check: not done: ${check.detail}`);
+    }
+  }
+  if (!ctx.providerChecks) {
+    lines.push(
+      '  (keys are not tried; "aipp doctor --check-providers" asks each provider)',
+    );
   }
 
   const budget = config.budget;
@@ -260,11 +372,21 @@ export function doctorReport(config: Config, ctx: DoctorContext): Report {
       );
     }
   } else {
+    const fetched = Date.parse(ctx.pricing.fetchedAt);
+    const age =
+      ctx.now && Number.isFinite(fetched)
+        ? `, ${ageText(ctx.now.getTime() - fetched)}`
+        : '';
     lines.push(
-      `  prices: ${ctx.pricing.knownModels} model(s), fetched ${ctx.pricing.fetchedAt}${ctx.pricing.stale ? ' (expired)' : ''}`,
+      `  prices: ${ctx.pricing.knownModels} model(s), fetched ${ctx.pricing.fetchedAt}${age}${ctx.pricing.stale ? ' (expired)' : ''}`,
     );
     if (ctx.pricing.stale) {
       warn('the price snapshot has expired');
+    }
+    if (ctx.unpricedSeen && ctx.unpricedSeen.models.length > 0) {
+      warn(
+        `no price for ${ctx.unpricedSeen.models.length} model(s) used in the last ${ctx.unpricedSeen.requests} request(s): ${ctx.unpricedSeen.models.join(', ')}`,
+      );
     }
   }
   if (ctx.catalogue) {
@@ -275,6 +397,25 @@ export function doctorReport(config: Config, ctx: DoctorContext): Report {
       collected.push(`  WARN ${text}`);
     });
     lines.push(rest[0], ...collected, ...rest.slice(1));
+  }
+
+  if (ctx.outbox) {
+    const { pending, dead } = ctx.outbox;
+    lines.push(
+      '',
+      'Tokemetry',
+      `  outbox: ${pending} waiting, ${dead} dead-lettered`,
+    );
+    if (dead > 0) {
+      warn(
+        `${dead} usage event(s) could not be delivered to Tokemetry: see "aipp tokemetry dlq", then "aipp tokemetry redrive"`,
+      );
+    }
+    if (pending > config.server.readiness.outboxPendingWarn) {
+      warn(
+        `${pending} usage event(s) wait for Tokemetry, more than server.readiness.outboxPendingWarn (${config.server.readiness.outboxPendingWarn})`,
+      );
+    }
   }
 
   const routing = config.routing;

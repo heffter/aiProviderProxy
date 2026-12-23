@@ -6,7 +6,7 @@
  * -- and must never hand a downstream parser a partial block.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   DEFAULT_MAX_FRAME_CHARS,
   SseFrameSplitter,
@@ -137,6 +137,9 @@ describe('sseFrames', () => {
   });
 });
 
+// The engine's own search, kept so a spy can count and still call it.
+const realExec = RegExp.prototype.exec;
+
 describe('SseFrameSplitter scanning and size cap (Task 104)', () => {
   it('finds a separator split across chunks at every position', () => {
     for (const separator of ['\n\n', '\r\n\r\n', '\n\r\n', '\r\n\n']) {
@@ -172,35 +175,42 @@ describe('SseFrameSplitter scanning and size cap (Task 104)', () => {
   });
 
   it('does not rescan a long frame for every chunk', () => {
-    // One frame that arrives in n chunks of 1000 characters. Resuming the
-    // search costs time in proportion to n; searching from the start on
-    // every chunk, as the old code did, costs n * n. So four times the
-    // chunks must take about four times as long, not sixteen. The test
-    // compares the two instead of a time limit, which failed on a busy
-    // machine (1064 ms against 1000 in a full run, Task 115).
+    // One frame that arrives in 2000 chunks of 1000 characters. Resuming
+    // the search looks at each character once, plus the few before each
+    // chunk; searching from the start on every chunk, as the old code
+    // did, looks at n * n / 2 chunks' worth. The characters handed to the
+    // search are counted, so the result does not depend on how busy the
+    // machine is: this was a timing test, and it failed twice in full
+    // runs under load (Task 115).
+    const chunks = 2000;
     const chunk = 'x'.repeat(1000);
-    const cost = (chunks: number): number => {
-      const splitter = new SseFrameSplitter();
-      let early = 0;
-      const started = performance.now();
+    const splitter = new SseFrameSplitter();
+    let searched = 0;
+    const exec = vi
+      .spyOn(RegExp.prototype, 'exec')
+      .mockImplementation(function (this: RegExp, text: string) {
+        searched += text.length;
+        return Reflect.apply(realExec, this, [text]) as RegExpExecArray | null;
+      });
+    let early = 0;
+    let frames: string[];
+    try {
       splitter.push('data: ');
       for (let i = 0; i < chunks; i += 1) {
         early += splitter.push(chunk).length;
       }
-      const frames = splitter.push('\n\n');
-      const elapsed = performance.now() - started;
-      expect(early).toBe(0);
-      expect(frames).toHaveLength(1);
-      expect(frames[0]).toHaveLength(6 + chunks * 1000);
-      return elapsed;
-    };
-    cost(500); // warm-up, so the first measured run is not the slow one
-    // The fastest of three is the least disturbed by other work.
-    const small = Math.min(cost(1000), cost(1000), cost(1000));
-    const large = Math.min(cost(4000), cost(4000), cost(4000));
-    // Half a millisecond as a floor: below that the clock is the noise.
-    expect(large / Math.max(small, 0.5)).toBeLessThan(10);
-  }, 60_000);
+      frames = splitter.push('\n\n');
+    } finally {
+      exec.mockRestore();
+    }
+    expect(early).toBe(0);
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toHaveLength(6 + chunks * 1000);
+    const received = 6 + chunks * 1000 + 2;
+    // Each character once, and a little for the overlap between chunks.
+    expect(searched).toBeGreaterThanOrEqual(received);
+    expect(searched).toBeLessThan(received * 1.1);
+  });
 
   it('refuses a frame that grows past the cap', () => {
     const splitter = new SseFrameSplitter(100);

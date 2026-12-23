@@ -151,33 +151,41 @@ export function proxyProbe(
     if (certPem === undefined) {
       return { name, status: 'fail', detail: 'no authority certificate' };
     }
-    const cert = new X509Certificate(certPem);
-    const end = Date.parse(cert.validTo);
-    const start = Date.parse(cert.validFrom);
-    const days = (end - now()) / 86_400_000;
-    if (now() < start) {
-      return {
-        name,
-        status: 'fail',
-        detail: `certificate not valid before ${cert.validFrom}`,
-      };
-    }
-    if (days <= 0) {
-      return {
-        name,
-        status: 'fail',
-        detail: `certificate expired on ${cert.validTo}; run aipp proxy init --rotate`,
-      };
-    }
-    const left = `certificate valid for ${Math.floor(days)} more days`;
-    return days <= warnDays
-      ? {
-          name,
-          status: 'warn',
-          detail: `${left}; run aipp proxy init --rotate`,
-        }
-      : { name, status: 'pass', detail: left };
+    return { name, ...certificateCheck(certPem, warnDays, now()) };
   };
+}
+
+/**
+ * Whether a certificate is valid now, and for how long. Not yet valid or
+ * expired is a failure; within `warnDays` of its end is a warning. Used by
+ * the readiness check and by `aipp doctor`, so both say the same.
+ * @throws when `certPem` is not a certificate.
+ */
+export function certificateCheck(
+  certPem: string,
+  warnDays: number,
+  nowMs: number,
+): { status: CheckStatus; detail: string } {
+  const cert = new X509Certificate(certPem);
+  const end = Date.parse(cert.validTo);
+  const start = Date.parse(cert.validFrom);
+  const days = (end - nowMs) / 86_400_000;
+  if (nowMs < start) {
+    return {
+      status: 'fail',
+      detail: `certificate not valid before ${cert.validFrom}`,
+    };
+  }
+  if (days <= 0) {
+    return {
+      status: 'fail',
+      detail: `certificate expired on ${cert.validTo}; run aipp proxy init --rotate`,
+    };
+  }
+  const left = `certificate valid for ${Math.floor(days)} more days`;
+  return days <= warnDays
+    ? { status: 'warn', detail: `${left}; run aipp proxy init --rotate` }
+    : { status: 'pass', detail: left };
 }
 
 /** What the outbox probe needs to know. */

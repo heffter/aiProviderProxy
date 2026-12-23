@@ -222,6 +222,7 @@ export function createBedrockAdapter(
     // so, as for Vertex, "credentials are configured" is the honest answer
     // a probe can give (Task 114: an unsigned GET answered 403 and counted
     // as healthy).
+    healthCheckIsLocal: true,
     healthCheck: () => Promise.resolve(credentials.available()),
   };
 }

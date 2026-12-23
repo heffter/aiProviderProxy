@@ -10,6 +10,7 @@ import { userInfo } from 'node:os';
 import { type Report } from './operator.js';
 import { type ServiceHost } from '../ops/service/install.js';
 import type { Readable, Writable } from 'node:stream';
+import type { Transport } from '../providers/types.js';
 import { type CatalogueFetch } from '../models/catalogue-store.js';
 
 /** Output sink; defaults to stdout/stderr. */
@@ -43,6 +44,8 @@ export interface CliDeps {
   now?: () => Date;
   /** HTTP to the running gateway for `aipp replay-eval`; injected in tests. */
   fetchImpl?: typeof fetch;
+  /** Transport for `aipp doctor --check-providers`; injected in tests. */
+  providerTransport?: Transport;
   /** Streams and fetch for `aipp mcp`; injected in tests (Task 74.3). */
   mcp?: {
     input: Readable;

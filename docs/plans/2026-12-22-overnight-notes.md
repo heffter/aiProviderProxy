@@ -44,6 +44,7 @@ Ground rules kept overnight:
 | 112  | Done. Tool authorization (still off by default, now marked experimental): the policy is chosen by the config (`tools.activePacks`, `tools.agent`, `tools.surfaces`), not by request headers; a pack's `defaultPolicy: allow` works; the built-in packs know Claude Code and Codex tool names; names match without regard to case and with a trailing `*`. The routing policy file is validated and a file that is not applied says why at startup, in `aipp doctor` and in `aipp policy replay`. | `48fcb62` |
 | 113  | Done. One retention (`logs.retentionDays` 90, `logs.maxBytes` 256 MiB) for the routing, window-burn and shadow logs, pruned by the running gateway with the history log's streamed rewrite. History, routing, burn and shadow logs and the window readings file are written by a buffered asynchronous writer and flushed on stop. Anomaly repetition check counts cached tokens; buffer size, alert retention and the window write interval are config. | `215966b` |
 | 114  | Done, in five commits. One SQLite migration mechanism on `user_version` for all seven stores. Provider adapters share one header lookup, SSE splitter and health probe, and a health check needs a 2xx answer to a request that carries the key. A provider can be defined in config (`providers.<id>.kind: "openai-compatible"`); the routing policy still applies to it. `cli.ts` is split into ten command modules with one option reader; behaviour pinned by 61 argument lists written against the old code first. Dead code decided case by case: one getter removed, `updateConfig` and `healthCheck` kept for Task 115, sixteen test-only exports listed for the owner. Found and fixed a build failure I introduced in Task 109 (`npm run build` exited 2); the gate now checks the production compiler settings. | `ed47478`, `dc4fabf`, `704b0d0`, `73dd178`, `b424ca1` |
+| 115  | Done, in four commits. `GET /readyz` reports whether the gateway can do its work (stores, price snapshot, proxy certificate, outbox). `GET /metrics` gives local metrics in the Prometheus text format, with a cap on the number of series. The running gateway takes valid changes from its configuration file for an allow-list of settings and names the rest as waiting for a restart; an invalid file changes nothing. `aipp doctor` checks the Node.js version, the configuration file, the proxy certificate, the price snapshot's age, unpriced models seen and the outbox, and `--check-providers` asks each provider whether the gateway's own key works. Not tried against the live gateway or real providers: see the Task 115 section. | `3614475`, `ff35aed`, `ca79115`, (this commit) |
 
 ## Decisions taken
 
@@ -1125,6 +1126,42 @@ Committed in parts, each with the gate green.
     worth knowing if you are used to editing it ahead of a restart.
   - This gave the five `updateConfig` methods their caller (Task 114's
     dead-code list).
+- **`aipp doctor` additions.** Of the eight checks the task lists,
+  three existed (state-file access, catalogue age, an invalid config ends
+  the command). Added: Node.js version, the config file's status, the
+  proxy certificate, the price snapshot's age, unpriced models seen, and
+  the outbox. Decisions:
+  - **Loader warnings do not change the exit code.** An unknown key in
+    the file is printed and mentioned, as before; making it exit 1 would
+    break scripts that pass today.
+  - **A missing proxy certificate is not a warning**: the gateway makes
+    one at its first start, and a default install must still pass.
+  - **Unpriced models come from the newest 2000 history entries**, not
+    the whole log, which can be gigabytes. The number is a constant in
+    the code (`DOCTOR_HISTORY_REQUESTS`), not a setting.
+  - **The outbox is opened only if its file exists**; doctor creates
+    nothing. Only the certificate file of the proxy is read, never its
+    key or token.
+- **`aipp doctor --check-providers`** gives the adapters' `healthCheck`
+  its caller (Task 114's dead-code list). It is opt-in because it is the
+  only doctor path that sends a key anywhere. A provider the gateway has
+  no key of its own for is not asked, so the subscription path is never
+  probed. Bedrock and Vertex send nothing: their check says whether
+  credentials are configured. **I did not run it against real
+  providers** (it would use your keys, and my rule tonight was to touch
+  no credentials); it is tested with a recorded transport only. Worth
+  one run by you: `aipp doctor --check-providers`.
+- **Not verified live.** `/readyz`, `/metrics`, the reload and the new
+  doctor checks are tested in-process (including a real listener and a
+  real file for the reload). None was tried against the running gateway,
+  because that needs a rebuild and a restart, which would cut this
+  session.
+- **The timing test failed a second time**, in the full run for the
+  doctor commit (ratio 15.7 against a limit of 10, file untouched). My
+  first repair, comparing two run times, was still a timing test. It now
+  counts the characters handed to the search, which does not depend on
+  load: 2,000,008 received, under 2.2 million searched. A simulated
+  rescan searches 2 billion and fails it.
 - **A timing test that failed under load.** The full gate failed once on
   `test/gateway/sse.test.ts` ("does not rescan a long frame"): 1064 ms
   against a limit of 1000 ms, in a file I had not touched; it passed

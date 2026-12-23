@@ -174,6 +174,7 @@ export function createVertexAdapter(
       ),
     // No call that costs nothing exists without a token; "configured" is
     // the honest answer a probe can give.
+    healthCheckIsLocal: true,
     healthCheck: () =>
       Promise.resolve(tokens.available() && project() !== undefined),
     hasCredential: () => tokens.available() && project() !== undefined,

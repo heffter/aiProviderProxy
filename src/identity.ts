@@ -22,6 +22,12 @@ export const DISPLAY_NAME = 'AI Provider Proxy';
 export const HOME_DIR_NAME = '.aiproviderproxy';
 
 /**
+ * The oldest Node.js this version runs on. Kept equal to `engines.node`
+ * in package.json by a test.
+ */
+export const MIN_NODE_VERSION = '20.18.1';
+
+/**
  * Product version. Must be kept in sync with `package.json` "version"; it is
  * declared here because `tsc` (rootDir `./src`) cannot import the manifest.
  * Reported to Tokemetry as the source version of exported usage events.

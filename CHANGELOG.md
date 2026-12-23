@@ -6,6 +6,15 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- `aipp doctor` checks more (Task 115): the Node.js version against the
+  one the package needs, the configuration file's status, the days left on
+  the proxy's authority certificate, the age of the price snapshot, models
+  used lately that have no price, and events waiting or dead-lettered in
+  the Tokemetry outbox.
+- `aipp doctor --check-providers` (Task 115) asks each enabled provider
+  one free question with the gateway's own key and reports which keys
+  work. Opt-in; a plain `aipp doctor` still sends nothing. A provider the
+  gateway holds no key for (a client's own subscription) is never tried.
 - The running gateway takes changes from its configuration file (Task 115).
   The file is checked every `server.configReload.pollSeconds` (5), fully
   validated, and the settings that can change under a running process are
