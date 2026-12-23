@@ -205,6 +205,54 @@ describe('createGatewayRuntime composition', () => {
     );
   });
 
+  it('says at startup why the policy file and the tool policy do not apply (Task 112)', async () => {
+    writeFileSync(join(home, 'policy.yaml'), 'version: 7\n');
+    const config = fullConfig(home);
+    config.routing.policy.enforce = true;
+    config.tools.enabled = true;
+    config.tools.activePacks = ['nope'];
+    const warnings: string[] = [];
+    const runtime = createGatewayRuntime(config, {
+      home,
+      transport: recordingTransport().transport,
+      warn: (m) => warnings.push(m),
+    });
+    await runtime.stop();
+    expect(
+      warnings.some(
+        (w) =>
+          w.startsWith('routing policy not applied: ') &&
+          w.endsWith('has version 7; this aipp reads version 1'),
+      ),
+      warnings.join(' | '),
+    ).toBe(true);
+    expect(warnings).toContain('tools: there is no tool pack "nope"');
+  });
+
+  it('warns when the policy is to be enforced and there is no file (Task 112)', async () => {
+    const config = fullConfig(home);
+    config.routing.policy.enforce = true;
+    const warnings: string[] = [];
+    const runtime = createGatewayRuntime(config, {
+      home,
+      transport: recordingTransport().transport,
+      warn: (m) => warnings.push(m),
+    });
+    await runtime.stop();
+    expect(
+      warnings.some((w) => w.includes('does not exist; no policy is applied')),
+    ).toBe(true);
+    // With enforcement off nothing is read and nothing is said.
+    const quiet: string[] = [];
+    const off = createGatewayRuntime(fullConfig(home), {
+      home,
+      transport: recordingTransport().transport,
+      warn: (m) => quiet.push(m),
+    });
+    await off.stop();
+    expect(quiet.some((w) => w.includes('routing policy'))).toBe(false);
+  });
+
   it('queues durably but does not export when enabled with no credential', async () => {
     // No AIPP_TEST_TOKEMETRY_TOKEN set -> credential unresolvable.
     const { transport, requests } = recordingTransport();

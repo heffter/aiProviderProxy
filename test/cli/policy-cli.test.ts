@@ -81,7 +81,21 @@ describe('aipp policy replay', () => {
       { io },
     );
     expect(code).toBe(1);
-    expect(err.join('\n')).toContain('no valid policy');
+    expect(err.join('\n')).toContain('no policy file at');
+  });
+
+  it('says why a policy file cannot be applied (Task 112)', async () => {
+    const bad = join(dir, 'bad.yaml');
+    writeFileSync(bad, 'version: 3\n', 'utf8');
+    const { io, err } = capture();
+    const code = await runCli(
+      ['policy', 'replay', '--policy', bad, '--log', logPath],
+      { io },
+    );
+    expect(code).toBe(1);
+    const text = err.join('\n');
+    expect(text).toContain('cannot be applied:');
+    expect(text).toContain('has version 3; this aipp reads version 1');
   });
 
   it('prints usage for an unknown subcommand', async () => {

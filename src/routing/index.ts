@@ -105,6 +105,8 @@ export {
   resolvePolicy,
   replayPolicy,
   loadPolicyFile,
+  readPolicyFile,
+  type PolicyFileResult,
   policyFilePath,
   POLICY_VERSION,
   type RoutingPolicy,

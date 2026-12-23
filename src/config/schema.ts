@@ -1019,10 +1019,49 @@ export const agentAuthConfigSchema = z
   })
   .passthrough();
 
-/** Tool authorization (deny-by-default when enabled; FR-TOOLS-008). */
+/** Which packs and agent entry apply to one client surface. */
+const toolSelectionSchema = z
+  .object({
+    packs: z.array(z.string()).optional(),
+    agent: z.string().optional(),
+  })
+  .strict();
+
+/**
+ * Tool authorization (deny-by-default when enabled; FR-TOOLS-008).
+ * Experimental: see `docs/configuration.md`.
+ */
 export const toolsSchema = z
   .object({
     enabled: z.boolean().default(false),
+    /**
+     * The packs that are active for every request (Task 112): built-in
+     * (`code`, `read-only`, `search`, `file-ops`) or your own. With
+     * enforcement on and none active, a request that offers tools is
+     * refused.
+     */
+    activePacks: z.array(z.string()).default([]),
+    /** The `agents` entry that applies to every request. */
+    agent: z.string().optional(),
+    /**
+     * A selection per client surface, which replaces `activePacks` and
+     * `agent` for requests on it. The surface is the one thing the gateway
+     * knows about a client without trusting what the client says.
+     */
+    surfaces: z
+      .object({
+        anthropic_messages: toolSelectionSchema.optional(),
+        openai_responses: toolSelectionSchema.optional(),
+        openai_chat: toolSelectionSchema.optional(),
+      })
+      .strict()
+      .prefault({}),
+    /**
+     * Also let the request choose: `X-Task-Type` names a pack to add and
+     * `X-Agent-Id` an `agents` entry. Off by default, because the client
+     * the policy restricts writes those headers.
+     */
+    trustClientHeaders: z.boolean().default(false),
     /** Custom packs; overlay (and may override) the built-in packs by name. */
     packs: z.array(toolPackSchema).default([]),
     /** Agent auth configs keyed by agent id. */

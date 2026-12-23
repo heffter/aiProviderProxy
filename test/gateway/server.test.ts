@@ -308,7 +308,10 @@ describe('tool authorization', () => {
         body: JSON.stringify(anthropicOk),
       };
     };
-    const authorizer = new ToolAuthorizer({ enabled: true });
+    const authorizer = new ToolAuthorizer({
+      enabled: true,
+      trustClientHeaders: true,
+    });
     const { gateway } = harness(transport, authorizer);
     const req = toolPost(['bash', 'web_search']);
     req.headers['x-task-type'] = 'code'; // allows bash, denies web_search
@@ -322,8 +325,50 @@ describe('tool authorization', () => {
     expect(names).toEqual(['bash']); // web_search stripped from upstream body
   });
 
+  it('applies the configured pack to Claude Code tool names, whatever the headers say (Task 112)', async () => {
+    let forwarded: unknown;
+    const transport: Transport = async (req) => {
+      forwarded = JSON.parse(req.body ?? '{}');
+      return {
+        status: 200,
+        headers: { 'request-id': 'req_t' },
+        body: JSON.stringify(anthropicOk),
+      };
+    };
+    const authorizer = new ToolAuthorizer({
+      enabled: true,
+      activePacks: ['code'],
+    });
+    const { gateway } = harness(transport, authorizer);
+    const req = toolPost(['Bash', 'Edit', 'WebSearch']);
+    // The client asks for the pack that would allow WebSearch.
+    req.headers['x-task-type'] = 'search';
+    const res = await gateway.handle(req);
+
+    expect(res.status).toBe(200);
+    expect(res.headers['x-aipp-tools-denied']).toBe('WebSearch');
+    expect(
+      (forwarded as { tools: { name: string }[] }).tools.map((t) => t.name),
+    ).toEqual(['Bash', 'Edit']);
+  });
+
+  it('refuses every tool when no pack is configured, whatever the headers say (Task 112)', async () => {
+    const { gateway } = harness(
+      async () => {
+        throw new Error('transport must not be called');
+      },
+      new ToolAuthorizer({ enabled: true }),
+    );
+    const req = toolPost(['Bash']);
+    req.headers['x-task-type'] = 'code';
+    expect((await gateway.handle(req)).status).toBe(403);
+  });
+
   it('rejects with 403 and a policy_rejected event when all tools denied', async () => {
-    const authorizer = new ToolAuthorizer({ enabled: true });
+    const authorizer = new ToolAuthorizer({
+      enabled: true,
+      trustClientHeaders: true,
+    });
     const { gateway, events } = harness(async () => {
       throw new Error('transport must not be called');
     }, authorizer);

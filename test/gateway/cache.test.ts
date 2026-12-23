@@ -171,7 +171,7 @@ describe('response cache and the tool policy (Task 54.10)', () => {
   it('never serves a cached answer to a request the tool policy refuses', async () => {
     const { gateway, calls } = harness(
       cache(),
-      new ToolAuthorizer({ enabled: true }),
+      new ToolAuthorizer({ enabled: true, trustClientHeaders: true }),
     );
     // The search pack allows web_search; the answer is cached.
     const a = await gateway.handle(
@@ -190,7 +190,7 @@ describe('response cache and the tool policy (Task 54.10)', () => {
   it('keys the cache on the tool decision', async () => {
     const { gateway, calls } = harness(
       cache(),
-      new ToolAuthorizer({ enabled: true }),
+      new ToolAuthorizer({ enabled: true, trustClientHeaders: true }),
     );
     // Same body; search strips bash, code strips web_search.
     await gateway.handle(

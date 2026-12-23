@@ -66,6 +66,8 @@ import {
   type ProviderLimits,
 } from '../ops/limits/provider-limits.js';
 import { SHADOW_FILE, ShadowRecorder } from '../routing/dynamic-shadow.js';
+import { POLICY_FILE, readPolicyFile } from '../routing/policy.js';
+import { ToolAuthorizer } from '../tools/index.js';
 import {
   OVERFLOW_DECISIONS_FILE,
   OVERFLOW_SPEND_FILE,
@@ -638,8 +640,29 @@ export function createGatewayRuntime(
   }
 
   // --- Compose the gateway ---------------------------------------------------
+  // Task 112: a tool policy that cannot work as written is said at startup.
+  for (const problem of new ToolAuthorizer(config.tools).configProblems()) {
+    warn(problem);
+  }
+  // Task 112: a policy file that cannot be applied is said so at startup.
+  const policyPath = join(home, POLICY_FILE);
+  const policyRead = config.routing.policy.enforce
+    ? readPolicyFile(policyPath)
+    : undefined;
+  if (policyRead?.missing) {
+    warn(
+      `routing policy: routing.policy.enforce is on but ${policyPath} does not exist; no policy is applied`,
+    );
+  }
+  for (const problem of policyRead?.problems ?? []) {
+    warn(`routing policy not applied: ${problem}`);
+  }
+  for (const note of policyRead?.notes ?? []) {
+    warn(`routing policy: ${note}`);
+  }
   const gateway = createGateway({
     config,
+    ...(policyRead ? { routingPolicy: policyRead.policy } : {}),
     registry,
     transport,
     sinks,

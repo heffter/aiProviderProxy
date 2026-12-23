@@ -134,6 +134,66 @@ describe('doctorReport', () => {
     ).toBe(0);
   });
 
+  it('says why the policy file is not applied (Task 112)', () => {
+    const config = defaultConfig();
+    config.routing.policy.enforce = true;
+    const report = doctorReport(
+      config,
+      ctx({
+        policyLoaded: false,
+        policyProblems: [
+          'policy.yaml has version 2; this aipp reads version 1',
+        ],
+      }),
+    );
+    expect(report.lines.join('\n')).toContain(
+      'WARN routing policy not applied: policy.yaml has version 2; this aipp reads version 1',
+    );
+    const noted = doctorReport(
+      config,
+      ctx({
+        policyLoaded: true,
+        policyNotes: ['agents.a.fallback has no effect and is ignored'],
+      }),
+    );
+    expect(noted.warnings).toBe(1);
+    expect(noted.lines.join('\n')).toContain(
+      'WARN routing policy: agents.a.fallback has no effect and is ignored',
+    );
+    // Not enforced: the file is not looked at.
+    const off = doctorReport(
+      defaultConfig(),
+      ctx({ policyProblems: ['anything'] }),
+    );
+    expect(off.lines.join('\n')).not.toContain('anything');
+  });
+
+  it('shows tool authorization as experimental and what cannot work (Task 112)', () => {
+    expect(doctorReport(defaultConfig(), ctx()).lines.join('\n')).not.toContain(
+      'Tool authorization',
+    );
+    const config = defaultConfig();
+    config.tools.enabled = true;
+    const empty = doctorReport(config, ctx());
+    const text = empty.lines.join('\n');
+    expect(text).toContain('Tool authorization (experimental)');
+    expect(text).toContain('active packs: none');
+    expect(text).toContain(
+      'WARN tools.enabled is on but no tool is allowed on anthropic_messages, openai_responses, openai_chat',
+    );
+    config.tools.activePacks = ['code'];
+    config.tools.trustClientHeaders = true;
+    const trusting = doctorReport(config, ctx());
+    expect(trusting.lines.join('\n')).toContain('active packs: code');
+    expect(trusting.lines.join('\n')).toContain(
+      'WARN tools.trustClientHeaders is on: a client chooses its own tool policy',
+    );
+    config.tools.trustClientHeaders = false;
+    expect(doctorReport(config, ctx()).warnings).toBe(
+      doctorReport(defaultConfig(), ctx()).warnings,
+    );
+  });
+
   it('names a difficulty no model is rated for (Task 111)', () => {
     const report = doctorReport(
       defaultConfig(),

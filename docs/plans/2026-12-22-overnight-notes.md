@@ -40,7 +40,8 @@ Ground rules kept overnight:
 | 108  | Done. The Gateway class is split (HTTP front, management endpoints, route planner, telemetry, one attempt loop with a codec per surface); the response cache, budget downgrade and subscription gate now work on Responses and Chat too. Overhead unchanged within measurement spread. | `1dcfba4`, `9d49407`, `4d650a5`, `28a1844` |
 | 109  | Done. A model catalogue (about 880 models at 14 providers, a models.dev snapshot plus hand-checked records, refreshable with `aipp models refresh`, owner records in config). A model aipp chooses itself must be shown to support what the request carries; images, documents and JSON schemas count; overflow candidates must be in the catalogue; Responses-to-chat goes by the model record; `x-aipp-model-alias` on every surface. **`openai/gpt-5-mini` is no longer proposed by dynamic routing (see below).** Follow-up Task 130. | `90c808e` |
 | 110  | Done for the request side. Translation goes through aipp's own canonical request model (decision D-024): three readers, four writers, the five pairwise request translators rebuilt on them with their tests unchanged, and Gemini and Ollama handed the canonical request directly. One matrix cell changed, in its label only. The response and stream sides are Tasks 131 and 132. | `d56f383` |
-| 111  | Done, with live behaviour unchanged. The classifier's thresholds, word groups and size steps are config (`routing.classifier`); a second mode, `structural`, reads language-independent signals and sizes a conversation with its tool calls and results. It is off by default; `aipp classifier-eval` and `classifierOther` in the shadow log show what it would change. The context check of dynamic routing now reserves room for the answer. The missing `strong` tier is stated by `aipp doctor`; rating a model is yours. | (this commit) |
+| 111  | Done, with live behaviour unchanged. The classifier's thresholds, word groups and size steps are config (`routing.classifier`); a second mode, `structural`, reads language-independent signals and sizes a conversation with its tool calls and results. It is off by default; `aipp classifier-eval` and `classifierOther` in the shadow log show what it would change. The context check of dynamic routing now reserves room for the answer. The missing `strong` tier is stated by `aipp doctor`; rating a model is yours. | `946eb86` |
+| 112  | Done. Tool authorization (still off by default, now marked experimental): the policy is chosen by the config (`tools.activePacks`, `tools.agent`, `tools.surfaces`), not by request headers; a pack's `defaultPolicy: allow` works; the built-in packs know Claude Code and Codex tool names; names match without regard to case and with a trailing `*`. The routing policy file is validated and a file that is not applied says why at startup, in `aipp doctor` and in `aipp policy replay`. | (this commit) |
 
 ## Decisions taken
 
@@ -821,6 +822,70 @@ Structure and the per-surface table: `docs/architecture/gateway-structure.md`.
   three surfaces, the comparison, the CLI command with an egress guard,
   the shadow record, the engine, the doctor line); seven mutations, each
   failed at least one test; the existing classifier corpus unchanged.
+
+### Task 112: tool policy and the policy file
+
+- **Who chooses the tool policy.** The task says: from the gateway side,
+  per-tool local key when available, otherwise config. Local keys per tool
+  do not exist yet (the 2026-12-22 decision was header checks now, keys
+  later), so the selection is config: `tools.activePacks` and
+  `tools.agent` for every request, `tools.surfaces.<surface>` to replace
+  them for one surface. The surface is the only thing the gateway knows
+  about a client without believing the client. When local keys arrive, a
+  key can carry a selection of the same shape (`{ packs, agent }`).
+- **The old headers are kept behind an opt-in**, `tools.trustClientHeaders`
+  (default off), instead of being removed: a setup where every client is
+  the owner's own may still want a per-request pack. With it on, the
+  header pack is added to the configured ones. `aipp doctor` warns while
+  it is on. This is a behaviour change for anyone who had
+  `tools.enabled: true` and relied on the headers: every tool is refused
+  until `tools.activePacks` is set. Your config has `tools.enabled` off
+  (the default), so nothing changes for you. It is in the CHANGELOG.
+- **Enforcement on with nothing selected still refuses every tool.** I did
+  not make it fail startup: deny-by-default is the documented meaning, and
+  a refused start breaks the gateway for requests without tools too.
+  Startup and the doctor name the surfaces where every request with tools
+  would be refused, and a selected pack or agent entry that does not
+  exist.
+- **`defaultPolicy: allow`.** A tool no active pack names is allowed when
+  at least one active pack has `defaultPolicy: allow`. A pack entry that
+  denies a tool, an agent override and the deny lists still win. The
+  alternative (every active pack must allow) would make adding a second
+  pack take permissions away, which is not how packs combine elsewhere.
+- **Tool names.** Compared without regard to case, with a trailing `*`
+  for prefixes (MCP tools are `mcp__<server>__<tool>`). No full glob or
+  regex: a pattern in a security list should be easy to read. The built-in
+  `code` pack gained Claude Code's names and Codex's; a new `read-only`
+  pack has Read, Glob and Grep. Web tools stay in `search`.
+  **Not verified against live traffic:** `Read`, `Grep` and `apply_patch`
+  are in the repository's recorded requests; the other Claude Code names
+  are the client's documented ones; Codex's `shell` and `update_plan` are
+  from its published tool definitions and I have not seen them in a
+  request here. MCP tools, the subagent tool and task tools are in no
+  built-in pack on purpose. Before turning enforcement on, look at what
+  your clients send (the content log has the tool names) and add a custom
+  pack.
+- **Policy file: warning, not a refusal to start.** A file that cannot be
+  applied is not applied at all (never in part), and the gateway starts
+  without a policy and says why. Refusing to start would take the gateway
+  down for a routing preference; the request still gets a model, the one
+  routing would have chosen. The doctor shows the same reasons.
+- **Unknown keys are refused** (strict schema). A misspelt `preferred` or
+  `neverDowngrade` would otherwise switch a rule off silently, which is
+  the fault the task is about.
+- **`escalateOn` values that were never acted on** (`rate_limit`,
+  `error`) and the agent fields `fallback` and `budgetPerDay`: accepted
+  with a warning that names them, not implemented and not refused.
+  Implementing them would duplicate the fallback chain and the budget
+  with second, different rules; refusing them would stop older files from
+  loading for a setting that never did anything. Any other `escalateOn`
+  value is a mistake and the file is not applied.
+- **Checks:** 32 new tests (selection, names, default policy, config
+  problems, schema, the policy file, doctor, startup warnings, two
+  gateway requests); existing tests in six files changed because they
+  chose the pack by header (they now set the opt-in) or asserted the old
+  pack list or error text; seven mutations, each failed at least one
+  test.
 
 ## Waiting for the owner
 

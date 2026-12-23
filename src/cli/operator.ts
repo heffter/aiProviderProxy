@@ -23,6 +23,7 @@ import {
 } from '../ops/budget/ledger.js';
 import type { PricingStats } from '../ops/pricing/store.js';
 import { PINNING_MODES } from '../routing/session.js';
+import { ToolAuthorizer } from '../tools/index.js';
 import type { SavingsReport, ShadowReport } from '../ops/savings/report.js';
 
 /** The scope statement every spend-related report carries. */
@@ -104,6 +105,10 @@ export interface DoctorContext {
   /** The model catalogue in effect (Task 109). Absent: not looked at. */
   catalogue?: CatalogueStats;
   policyLoaded: boolean;
+  /** Why the policy file is not applied (Task 112). */
+  policyProblems?: readonly string[];
+  /** Parts of the applied policy file that have no effect. */
+  policyNotes?: readonly string[];
   /**
    * Private state files other users can read, and how many could not be
    * checked (Task 95). Absent when the caller did not look.
@@ -283,6 +288,34 @@ export function doctorReport(config: Config, ctx: DoctorContext): Report {
   );
   if (routing.policy.enforce && !ctx.policyLoaded) {
     warn('routing.policy.enforce is on but no valid policy file was found');
+  }
+  // Task 112: tool authorization is experimental; say when it is on, how
+  // the policy is chosen, and what in it cannot work as written.
+  if (config.tools.enabled) {
+    const authorizer = new ToolAuthorizer(config.tools);
+    const general = authorizer.selectionFor();
+    lines.push(
+      '',
+      'Tool authorization (experimental)',
+      `  active packs: ${general.packs.length > 0 ? general.packs.join(', ') : 'none'}${general.agent ? `; agent entry: ${general.agent}` : ''}`,
+    );
+    for (const problem of authorizer.configProblems()) {
+      warn(problem);
+    }
+    if (config.tools.trustClientHeaders) {
+      warn(
+        'tools.trustClientHeaders is on: a client chooses its own tool policy with the X-Task-Type and X-Agent-Id headers',
+      );
+    }
+  }
+
+  if (routing.policy.enforce) {
+    for (const problem of ctx.policyProblems ?? []) {
+      warn(`routing policy not applied: ${problem}`);
+    }
+    for (const note of ctx.policyNotes ?? []) {
+      warn(`routing policy: ${note}`);
+    }
   }
 
   lines.push(

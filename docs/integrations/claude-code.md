@@ -98,9 +98,12 @@ Checklist:
 - [ ] **Client disconnect** — cancel a long generation (Ctrl-C in Claude Code)
       and confirm the gateway aborts the upstream request and records a
       `client_cancelled` outcome (no orphaned upstream stream).
-- [ ] **Tool authorization** (only if `tools.enabled` is set) — with a task-type
-      header scoped to a pack, confirm out-of-pack tools are stripped, and a
-      request for only-denied tools returns `403 permission_error`.
+- [ ] **Tool authorization** (experimental; only if `tools.enabled` is set) —
+      with `tools.activePacks` set to a pack, confirm out-of-pack tools are
+      stripped (`x-aipp-tools-denied` names them), and a request for
+      only-denied tools returns `403 permission_error`. Claude Code's MCP
+      and subagent tools are in no built-in pack; add a custom pack for the
+      ones you use first.
 
 ### Run log
 

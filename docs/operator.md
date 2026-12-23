@@ -105,8 +105,44 @@ Simulates a routing policy over the routing-log v2 records and reports which
 routed models it would have changed. It reads only local files, makes no
 network calls and writes nothing. `--policy` defaults to the policy file in
 the home directory (`<home>/policy.yaml`) and `--log` to the routing log in
-the data directory. It exits 1 when there is no valid policy file (missing,
-unparseable or wrong version) or no routing log.
+the data directory. It exits 1 when there is no routing log or the policy
+file cannot be applied, and prints each reason.
+
+### The policy file
+
+`<home>/policy.yaml`, applied to live requests when
+`routing.policy.enforce` is on:
+
+```yaml
+version: 1
+tasks:
+  review:
+    preferred: anthropic/claude-opus-4-6
+    neverDowngrade: true
+agents:
+  claude-code:
+    fingerprint: <optional agent fingerprint>
+    preferred: anthropic/claude-sonnet-4-6
+    escalateTo: anthropic/claude-opus-4-6
+    escalateOn: [complexity_high]
+    tasks:
+      docs:
+        preferred: anthropic/claude-haiku-4-5
+```
+
+The file is applied whole or not at all. It is not applied when it is not
+valid YAML, when `version` is not `1`, when it has a key that is not
+shown above (a misspelt `preferred` would otherwise switch a rule off
+without a word), when `escalateOn` holds an unknown value, or when
+`escalateOn` is set without `escalateTo`. The gateway then starts without
+a policy and writes the reasons to its log; `aipp doctor` and
+`aipp policy replay` show them too.
+
+`complexity_high` is the one `escalateOn` value that is acted on. Older
+files may carry `rate_limit` and `error` there, and `fallback` and
+`budgetPerDay` on an agent: they are accepted, have never had an effect,
+and are named in a warning. Rate limits and errors are handled by the
+fallback chain (`routing.fallback`), and spending by `budget`.
 
 ## `aipp classifier-eval`
 

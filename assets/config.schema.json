@@ -3213,6 +3213,72 @@
           "default": false,
           "type": "boolean"
         },
+        "activePacks": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "agent": {
+          "type": "string"
+        },
+        "surfaces": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "anthropic_messages": {
+              "type": "object",
+              "properties": {
+                "packs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "agent": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "openai_responses": {
+              "type": "object",
+              "properties": {
+                "packs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "agent": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "openai_chat": {
+              "type": "object",
+              "properties": {
+                "packs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "agent": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "trustClientHeaders": {
+          "default": false,
+          "type": "boolean"
+        },
         "packs": {
           "default": [],
           "type": "array",

@@ -237,7 +237,10 @@ describe('tool-router authorization', () => {
         }),
       };
     };
-    const authorizer = new ToolAuthorizer({ enabled: true });
+    const authorizer = new ToolAuthorizer({
+      enabled: true,
+      trustClientHeaders: true,
+    });
     const { gateway } = harness(transport, { toolAuthorizer: authorizer });
     const req = toolPost(['bash', 'web_search']);
     req.headers['x-task-type'] = 'code'; // allows bash, denies web_search
@@ -252,7 +255,10 @@ describe('tool-router authorization', () => {
   });
 
   it('rejects with 403 when every requested tool is denied', async () => {
-    const authorizer = new ToolAuthorizer({ enabled: true });
+    const authorizer = new ToolAuthorizer({
+      enabled: true,
+      trustClientHeaders: true,
+    });
     const { gateway, events } = harness(
       async () => {
         throw new Error('transport must not be called');

@@ -12,6 +12,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { load as yamlLoad } from 'js-yaml';
+import { z } from 'zod';
 import { configHome } from '../config/index.js';
 import type { Complexity } from './complexity.js';
 
@@ -20,6 +21,7 @@ export interface TaskPolicy {
   preferred: string;
   neverDowngrade?: boolean;
   escalateTo?: string;
+  /** Only `complexity_high` is acted on. */
   escalateOn?: Array<'complexity_high' | 'rate_limit' | 'error'>;
 }
 
@@ -63,35 +65,203 @@ export interface PolicyResolution {
 /** The policy file version this engine understands. */
 export const POLICY_VERSION = 1 as const;
 
+/** The policy file's name in the aipp home directory. */
+export const POLICY_FILE = 'policy.yaml';
+
 /** Absolute path to the policy file (`<home>/policy.yaml`). */
 export function policyFilePath(): string {
-  return join(configHome(), 'policy.yaml');
+  return join(configHome(), POLICY_FILE);
+}
+
+/** The one `escalateOn` value the engine acts on. */
+const ESCALATE_ON_ACTED = 'complexity_high';
+/**
+ * Values older policy files carry that were accepted and never acted on
+ * (Task 112). Rate limits and errors are handled by the fallback chain.
+ */
+const ESCALATE_ON_IGNORED: ReadonlySet<string> = new Set([
+  'rate_limit',
+  'error',
+]);
+/** Agent fields that were accepted and never acted on. */
+const AGENT_FIELDS_IGNORED = ['fallback', 'budgetPerDay'] as const;
+
+const taskPolicySchema = z
+  .object({
+    preferred: z.string().min(1),
+    neverDowngrade: z.boolean().optional(),
+    escalateTo: z.string().min(1).optional(),
+    escalateOn: z.array(z.string()).optional(),
+  })
+  .strict();
+
+const agentPolicySchema = z
+  .object({
+    fingerprint: z.string().min(1).optional(),
+    preferred: z.string().min(1),
+    escalateTo: z.string().min(1).optional(),
+    escalateOn: z.array(z.string()).optional(),
+    fallback: z.string().optional(),
+    neverDowngrade: z.boolean().optional(),
+    budgetPerDay: z.number().optional(),
+    tasks: z.record(z.string(), taskPolicySchema).optional(),
+  })
+  .strict();
+
+const policySchema = z
+  .object({
+    version: z.number(),
+    agents: z.record(z.string(), agentPolicySchema).optional(),
+    tasks: z.record(z.string(), taskPolicySchema).optional(),
+  })
+  .strict();
+
+/** What reading the policy file found. */
+export interface PolicyFileResult {
+  /** The policy to apply; null when there is none or the file is not usable. */
+  policy: RoutingPolicy | null;
+  /** The file does not exist. Not a problem in itself. */
+  missing: boolean;
+  /**
+   * Why the file is not applied, in the owner's terms. Empty when it is
+   * applied or missing.
+   */
+  problems: string[];
+  /**
+   * Parts of an applied file that have no effect, so the owner does not
+   * rely on them.
+   */
+  notes: string[];
 }
 
 /**
- * Load and version-check the policy file. Returns null when the file is missing,
- * unparseable, or a version this engine does not understand -- enforcement then
- * simply does nothing rather than failing the request path.
+ * Check one rule's `escalateOn`: keep the value that is acted on, note the
+ * ones that never were, and report any other as a mistake.
+ */
+function checkEscalation(
+  where: string,
+  rule: { escalateOn?: string[]; escalateTo?: string },
+  problems: string[],
+  notes: string[],
+): void {
+  const kept: string[] = [];
+  for (const value of rule.escalateOn ?? []) {
+    if (value === ESCALATE_ON_ACTED) {
+      kept.push(value);
+    } else if (ESCALATE_ON_IGNORED.has(value)) {
+      notes.push(
+        `${where}.escalateOn: "${value}" has no effect and is ignored; rate limits and errors are handled by the fallback chain`,
+      );
+    } else {
+      problems.push(
+        `${where}.escalateOn: "${value}" is not a known value (use "${ESCALATE_ON_ACTED}")`,
+      );
+    }
+  }
+  if (rule.escalateOn) {
+    rule.escalateOn = kept;
+  }
+  if (kept.length > 0 && !rule.escalateTo) {
+    problems.push(`${where}: escalateOn is set but escalateTo is not`);
+  }
+}
+
+/**
+ * Read and check the policy file (Task 112). A file that cannot be applied
+ * is never applied in part, and the reasons are returned so that the
+ * caller can say them: before, a mistyped or wrong-version file switched
+ * the policy off without a word.
+ */
+export function readPolicyFile(
+  path: string = policyFilePath(),
+): PolicyFileResult {
+  const result: PolicyFileResult = {
+    policy: null,
+    missing: false,
+    problems: [],
+    notes: [],
+  };
+  if (!existsSync(path)) {
+    result.missing = true;
+    return result;
+  }
+  let parsed: unknown;
+  try {
+    parsed = yamlLoad(readFileSync(path, 'utf8'));
+  } catch (err) {
+    result.problems.push(
+      `${path} is not valid YAML: ${String((err as Error).message).split('\n')[0]}`,
+    );
+    return result;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    result.problems.push(
+      `${path} does not hold a policy (a mapping is expected)`,
+    );
+    return result;
+  }
+  const version = (parsed as { version?: unknown }).version;
+  if (version !== POLICY_VERSION) {
+    result.problems.push(
+      `${path} has version ${JSON.stringify(version) ?? 'none'}; this aipp reads version ${POLICY_VERSION}`,
+    );
+    return result;
+  }
+  const checked = policySchema.safeParse(parsed);
+  if (!checked.success) {
+    for (const issue of checked.error.issues) {
+      const where = issue.path.join('.');
+      result.problems.push(`${where || path}: ${issue.message}`);
+    }
+    return result;
+  }
+  const policy = checked.data as RoutingPolicy & {
+    agents?: Record<string, AgentPolicy & { escalateOn?: string[] }>;
+  };
+  for (const [name, task] of Object.entries(policy.tasks ?? {})) {
+    checkEscalation(
+      `tasks.${name}`,
+      task as { escalateOn?: string[]; escalateTo?: string },
+      result.problems,
+      result.notes,
+    );
+  }
+  for (const [name, agent] of Object.entries(policy.agents ?? {})) {
+    const where = `agents.${name}`;
+    checkEscalation(
+      where,
+      agent as { escalateOn?: string[]; escalateTo?: string },
+      result.problems,
+      result.notes,
+    );
+    for (const field of AGENT_FIELDS_IGNORED) {
+      if (agent[field] !== undefined) {
+        result.notes.push(`${where}.${field} has no effect and is ignored`);
+      }
+    }
+    for (const [taskName, task] of Object.entries(agent.tasks ?? {})) {
+      checkEscalation(
+        `${where}.tasks.${taskName}`,
+        task as { escalateOn?: string[]; escalateTo?: string },
+        result.problems,
+        result.notes,
+      );
+    }
+  }
+  if (result.problems.length === 0) {
+    result.policy = policy;
+  }
+  return result;
+}
+
+/**
+ * The policy to apply, or null when the file is missing or not usable. Use
+ * {@link readPolicyFile} where the reasons can be shown.
  */
 export function loadPolicyFile(
   path: string = policyFilePath(),
 ): RoutingPolicy | null {
-  if (!existsSync(path)) {
-    return null;
-  }
-  try {
-    const parsed = yamlLoad(readFileSync(path, 'utf8'));
-    if (!parsed || typeof parsed !== 'object') {
-      return null;
-    }
-    const policy = parsed as RoutingPolicy;
-    if (policy.version !== POLICY_VERSION) {
-      return null;
-    }
-    return policy;
-  } catch {
-    return null;
-  }
+  return readPolicyFile(path).policy;
 }
 
 function resolveEscalation(

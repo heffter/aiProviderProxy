@@ -45,7 +45,7 @@ import {
 } from '../ops/index.js';
 import type { Config } from '../config/index.js';
 import {
-  loadPolicyFile,
+  readPolicyFile,
   policyFilePath,
   replayPolicy,
   type Complexity,
@@ -651,12 +651,21 @@ function cmdPolicy(args: string[], io: CliIO): number {
   const policyPath = flagValue(args, '--policy') ?? policyFilePath();
   const logPath = flagValue(args, '--log') ?? dataFile(DATA_FILES.routingLog);
 
-  const policy = loadPolicyFile(policyPath);
+  const read = readPolicyFile(policyPath);
+  const policy = read.policy;
   if (!policy) {
     io.err(
-      `no valid policy at ${policyPath} (missing, unparseable, or wrong version)`,
+      read.missing
+        ? `no policy file at ${policyPath}`
+        : `the policy at ${policyPath} cannot be applied:`,
     );
+    for (const problem of read.problems) {
+      io.err(`  ${problem}`);
+    }
     return 1;
+  }
+  for (const note of read.notes) {
+    io.err(`note: ${note}`);
   }
   if (!existsSync(logPath)) {
     io.err(`no routing log at ${logPath}`);
@@ -1025,8 +1034,11 @@ function cmdDoctor(io: CliIO, file: string): number {
         keyEnv: PROVIDER_KEY_ENV,
         pricing: pricing.stats(),
         catalogue: catalogueStats(config, new Date()),
-        policyLoaded:
-          config.routing.policy.enforce && loadPolicyFile() !== null,
+        ...((policy) => ({
+          policyLoaded: config.routing.policy.enforce && policy.policy !== null,
+          policyProblems: policy.problems,
+          policyNotes: policy.notes,
+        }))(readPolicyFile()),
         stateFiles: unrestrictedStateFiles(configHome()),
       }),
     );

@@ -6,6 +6,31 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Tool authorization is chosen by the configuration and knows real tool
+  names (Task 112). It stays off by default and is marked experimental.
+  New keys: `tools.activePacks`, `tools.agent`,
+  `tools.surfaces.<surface>` and `tools.trustClientHeaders`; a new
+  built-in pack `read-only`. The `code` and `search` packs now list the
+  names Claude Code and Codex send; names are compared without regard to
+  case and an entry may end in `*`. A pack's `defaultPolicy: allow` now
+  allows the tools the pack does not list. `aipp doctor` and the startup
+  log name a selected pack or agent entry that does not exist, and a
+  surface on which every request with tools would be refused.
+  **Changed behaviour:** the `X-Task-Type` and `X-Agent-Id` request
+  headers no longer choose the policy unless `tools.trustClientHeaders`
+  is set. A setup that has `tools.enabled: true` and relied on those
+  headers refuses every tool until `tools.activePacks` is set.
+
+- The routing policy file is checked, and says why it is not applied
+  (Task 112). A `policy.yaml` that is not valid YAML, has another
+  version, an unknown key, an unknown `escalateOn` value, or
+  `escalateOn` without `escalateTo` is not applied; the gateway log at
+  startup, `aipp doctor` and `aipp policy replay` give each reason.
+  Before, such a file switched the policy off silently. `escalateOn`
+  values `rate_limit` and `error`, and an agent's `fallback` and
+  `budgetPerDay`, were accepted and never acted on: they still load, and
+  are now named in a warning. See `docs/operator.md`.
+
 - The difficulty classifier is configurable and has a second mode
   (Task 111). `routing.classifier` holds the thresholds, the word groups
   and the size steps that were fixed in code; the defaults rate every

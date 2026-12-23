@@ -208,7 +208,7 @@ How a request picks its provider and model, and what happens when a hop fails.
 | `routing.retry.baseDelayMs`                            | `250`                             | Base backoff delay, in ms (minimum 0).                                                                                                                                                                          |
 | `routing.retry.maxDelayMs`                             | `4000`                            | Maximum backoff delay, in ms (minimum 0).                                                                                                                                                                       |
 | `routing.retry.jitter`                                 | `true`                            | Add jitter to the backoff.                                                                                                                                                                                      |
-| `routing.policy.enforce`                               | `false`                           | Apply the agent-routing policy file (`<home>/policy.yaml`) to live requests. `aipp doctor` warns when this is on but no valid file exists.                                                                      |
+| `routing.policy.enforce`                               | `false`                           | Apply the agent-routing policy file (`<home>/policy.yaml`) to live requests. A file that is missing, unreadable, of another version or with an unknown key is not applied, and startup and `aipp doctor` say why (see [operator.md](operator.md#the-policy-file)).                                                                      |
 | `routing.session.ttlMinutes`                           | `120`                             | In `complexity`, `auto` and `cascade` modes a session keeps the model its first turn was routed to; this is how long a pin lasts. Sessions are identified by `x-aipp-session-id` or `x-claude-code-session-id`. |
 | `routing.session.maxSessions`                          | `2000`                            | Maximum pinned sessions.                                                                                                                                                                                        |
 | `routing.session.breakOnCompaction`                    | `false`                           | Re-route a pinned session after a context compaction.                                                                                                                                                           |
@@ -463,14 +463,47 @@ routes.
 
 ## `tools`
 
-Tool authorization. Deny-by-default when enabled. Order of precedence, highest
-last: deny all, active packs (resolved from the `X-Task-Type` and `X-Agent-Id`
-headers), agent-level tool overrides, the explicit deny list (which always
-wins).
+Tool authorization. **Experimental.** It limits which tools a request may
+offer the model. It is not a sandbox: it does not see what a tool does, and
+it knows a client only by the surface it uses (`/v1/messages`,
+`/v1/responses`, `/v1/chat/completions`) until per-tool local keys exist.
+
+Deny-by-default when enabled. Order of precedence, highest last: deny all;
+the active packs (a tool a pack names gets that entry's policy; a tool no
+active pack names is allowed only when an active pack has
+`defaultPolicy: allow`); the agent entry's tool overrides; the explicit deny
+list, which always wins.
+
+The gateway's configuration chooses the policy, not the request:
+`tools.activePacks` and `tools.agent` apply to every request, and
+`tools.surfaces.<surface>` replaces them for one surface. With enforcement
+on and no pack active, a request that offers tools is refused with
+`403`; `aipp doctor` and the startup log say so, and name a selected pack
+or agent entry that does not exist.
+
+Tool names are compared without regard to case, and an entry (in a pack, in
+`toolOverrides` or in `denyList`) may end in `*`: `mcp__github__*`.
+
+Built-in packs:
+
+| Pack        | Allows                                                                                                                                                                   |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `code`      | Claude Code's `Bash`, `Read`, `Edit`, `MultiEdit`, `Write`, `NotebookEdit`, `Glob`, `Grep`, `TodoWrite`; Codex's `shell`, `apply_patch`, `update_plan`; the older `bash`, `str_replace_editor`, `read_file`, `write_file`, `list_directory`. |
+| `read-only` | `Read`, `Glob`, `Grep`, `read_file`, `list_directory`.                                                                                                                  |
+| `search`    | `WebSearch`, `WebFetch`, `web_search`, `web_fetch`.                                                                                                                      |
+| `file-ops`  | `read_file`, `write_file`, `list_directory`; names `delete_file` as denied. |
+
+A client's other tools (an MCP server's, a subagent tool, a newer client's)
+are not in any built-in pack: add a custom pack for them, or the request
+loses them. Check what a client sends before turning enforcement on.
 
 | Field                             | Default | Meaning                                                                                  |
 | --------------------------------- | ------- | ---------------------------------------------------------------------------------------- |
 | `tools.enabled`                   | `false` | Enable tool authorization.                                                               |
+| `tools.activePacks`               | `[]`    | Packs active for every request (built-in or custom).                                     |
+| `tools.agent`                     | unset   | The `tools.agents` entry applied to every request.                                       |
+| `tools.surfaces.<surface>`        | `{}`    | `{ packs, agent }` for `anthropic_messages`, `openai_responses` or `openai_chat`; a field given here replaces the general one for that surface. |
+| `tools.trustClientHeaders`        | `false` | Also read `X-Task-Type` (a pack to add) and `X-Agent-Id` (an agent entry) from the request. This lets the client choose its own policy; leave it off unless every client is yours. |
 | `tools.packs`                     | `[]`    | Custom packs; overlay (and may override) the built-in packs by name. Entry fields below. |
 | `tools.agents`                    | `{}`    | Map from agent id to its auth config.                                                    |
 | `tools.agents.<id>.allowPacks`    | `[]`    | Packs added for this agent.                                                              |

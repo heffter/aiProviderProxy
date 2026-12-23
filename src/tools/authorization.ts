@@ -10,9 +10,24 @@
  *
  * Authorization order (highest priority last wins):
  *   1. deny all (default when enabled)
- *   2. active packs (resolved from the X-Task-Type / X-Agent-Id headers)
+ *   2. active packs: the tools they name, then, for a tool no active pack
+ *      names, `allow` when an active pack's `defaultPolicy` is `allow`
  *   3. agent-level tool overrides
  *   4. explicit deny list (always wins)
+ *
+ * Which packs and which agent entry apply is decided by the gateway's
+ * configuration (Task 112): `activePacks` and `agent`, or the entry for
+ * the client surface the request came in on. The `X-Task-Type` and
+ * `X-Agent-Id` request headers are read only when `trustClientHeaders` is
+ * set, because a header is written by the client the policy restricts.
+ *
+ * Tool names are compared without regard to case, and a pack entry may end
+ * in `*` (`mcp__github__*`).
+ *
+ * EXPERIMENTAL. This layer limits which tools a request may offer the
+ * model. It is not a sandbox: it cannot see what a tool does, and it
+ * knows the client only by the surface it uses until per-tool local keys
+ * exist.
  */
 
 /** Effective per-tool policy after resolution. */
@@ -66,9 +81,33 @@ export interface ToolAuthResult {
   requireConfirmation: string[];
 }
 
+/** The client surfaces a request can come in on. */
+export type ToolSurface =
+  'anthropic_messages' | 'openai_responses' | 'openai_chat';
+
+/** Which packs and agent entry apply to requests of one kind. */
+export interface ToolSelection {
+  /** Names of the packs that are active. */
+  packs?: string[];
+  /** Key of the `agents` entry that applies. */
+  agent?: string;
+}
+
 /** Construction config for {@link ToolAuthorizer}. */
 export interface ToolAuthorizerConfig {
   enabled: boolean;
+  /** Packs active for every request, unless its surface has its own list. */
+  activePacks?: string[];
+  /** The `agents` entry that applies, unless the surface names another. */
+  agent?: string;
+  /** A selection per client surface; replaces the two fields above for it. */
+  surfaces?: Partial<Record<ToolSurface, ToolSelection>>;
+  /**
+   * Also read `X-Task-Type` (a pack) and `X-Agent-Id` (an agent entry)
+   * from the request. Off by default: the client would choose its own
+   * policy.
+   */
+  trustClientHeaders?: boolean;
   /** Custom packs; overlay (and may override) the built-ins by name. */
   packs?: ToolPack[];
   /** Agent auth configs keyed by agent id. */
@@ -77,9 +116,39 @@ export interface ToolAuthorizerConfig {
   denyList?: string[];
 }
 
+const allowed = (name: string): ToolEntry => ({ name, policy: 'allow' });
+
 /**
- * The three built-in packs. Names double as X-Task-Type values.
- * (Ported verbatim from the legacy ToolRouter built-ins.)
+ * The file and shell tools Claude Code offers the model, by the names it
+ * sends. `Read` and `Grep` are in this repository's recorded requests;
+ * the others are the client's documented tool names, including two
+ * (`MultiEdit`, `TodoWrite`) that only older versions send. The legacy
+ * names in the `code` pack (`bash`, `str_replace_editor`) are Anthropic's
+ * own tool types, which Claude Code does not use; with those alone the
+ * pack refused every Claude Code request.
+ */
+const CLAUDE_CODE_TOOLS = [
+  'Bash',
+  'Read',
+  'Edit',
+  'MultiEdit',
+  'Write',
+  'NotebookEdit',
+  'Glob',
+  'Grep',
+  'TodoWrite',
+] as const;
+
+/**
+ * The same for Codex. `apply_patch` is in the recorded requests; `shell`
+ * and `update_plan` are from the client's published tool definitions and
+ * have not been seen in a request here.
+ */
+const CODEX_TOOLS = ['shell', 'apply_patch', 'update_plan'] as const;
+
+/**
+ * The built-in packs. A client's tools that are not listed here (an MCP
+ * server's, a newer client's) are added with a custom pack.
  */
 export const BUILTIN_PACKS: readonly ToolPack[] = [
   {
@@ -95,7 +164,17 @@ export const BUILTIN_PACKS: readonly ToolPack[] = [
       { name: 'read_file', policy: 'allow' },
       { name: 'write_file', policy: 'allow' },
       { name: 'list_directory', policy: 'allow' },
+      ...CLAUDE_CODE_TOOLS.map(allowed),
+      ...CODEX_TOOLS.map(allowed),
     ],
+  },
+  {
+    name: 'read-only',
+    description: 'Reading and searching files; nothing that writes or runs',
+    version: '1.0.0',
+    defaultPolicy: 'deny',
+    builtIn: true,
+    tools: ['read_file', 'list_directory', 'Read', 'Glob', 'Grep'].map(allowed),
   },
   {
     name: 'search',
@@ -103,9 +182,13 @@ export const BUILTIN_PACKS: readonly ToolPack[] = [
     version: '1.0.0',
     defaultPolicy: 'deny',
     builtIn: true,
+    // Compared without regard to case, so these cover Claude Code's
+    // WebSearch and WebFetch too.
     tools: [
       { name: 'web_search', policy: 'allow' },
       { name: 'web_fetch', policy: 'allow' },
+      { name: 'WebSearch', policy: 'allow' },
+      { name: 'WebFetch', policy: 'allow' },
     ],
   },
   {
@@ -123,6 +206,18 @@ export const BUILTIN_PACKS: readonly ToolPack[] = [
   },
 ];
 
+/**
+ * Whether a pack entry's name stands for `tool`: equal without regard to
+ * case, or, when the entry ends in `*`, a prefix of it.
+ */
+export function toolNameMatches(entryName: string, tool: string): boolean {
+  const entry = entryName.toLowerCase();
+  const name = tool.toLowerCase();
+  return entry.endsWith('*')
+    ? name.startsWith(entry.slice(0, -1))
+    : entry === name;
+}
+
 /** Strip anything outside printable ASCII to keep tool names header-safe. */
 function sanitizeForHeader(name: string): string {
   return name.replace(/[^\x20-\x7e]/g, '');
@@ -137,9 +232,18 @@ export class ToolAuthorizer {
   private readonly packs: Map<string, ToolPack> = new Map();
   private readonly agents: Record<string, AgentAuthConfig>;
   private readonly denyList: readonly string[];
+  private readonly selection: ToolSelection;
+  private readonly surfaces: Partial<Record<ToolSurface, ToolSelection>>;
+  private readonly trustClientHeaders: boolean;
 
   constructor(config: ToolAuthorizerConfig) {
     this.enabled = config.enabled;
+    this.selection = {
+      packs: config.activePacks ?? [],
+      ...(config.agent ? { agent: config.agent } : {}),
+    };
+    this.surfaces = config.surfaces ?? {};
+    this.trustClientHeaders = config.trustClientHeaders === true;
     this.agents = config.agents ?? {};
     this.denyList = config.denyList ?? [];
     for (const pack of BUILTIN_PACKS) {
@@ -161,19 +265,100 @@ export class ToolAuthorizer {
     return [...this.packs.values()];
   }
 
+  /** Whether the request headers take part in choosing the policy. */
+  get readsClientHeaders(): boolean {
+    return this.trustClientHeaders;
+  }
+
+  /**
+   * The packs and agent entry the configuration gives a surface: its own
+   * entry when there is one, else the general selection. An entry replaces
+   * the general one field by field.
+   */
+  selectionFor(
+    surface?: ToolSurface,
+  ): Required<Pick<ToolSelection, 'packs'>> & ToolSelection {
+    const own = surface ? this.surfaces[surface] : undefined;
+    const agent = own?.agent ?? this.selection.agent;
+    return {
+      packs: own?.packs ?? this.selection.packs ?? [],
+      ...(agent ? { agent } : {}),
+    };
+  }
+
+  /**
+   * What in the configuration cannot work as written: a selected pack or
+   * agent that does not exist, and enforcement with nothing selected.
+   */
+  configProblems(): string[] {
+    if (!this.enabled) {
+      return [];
+    }
+    const problems: string[] = [];
+    const selections: Array<[string, ToolSelection]> = [
+      ['tools', this.selection],
+      ...Object.entries(this.surfaces).map(
+        ([surface, selection]): [string, ToolSelection] => [
+          `tools.surfaces.${surface}`,
+          selection ?? {},
+        ],
+      ),
+    ];
+    for (const [where, selection] of selections) {
+      for (const pack of selection.packs ?? []) {
+        if (!this.packs.has(pack)) {
+          problems.push(`${where}: there is no tool pack "${pack}"`);
+        }
+      }
+      if (selection.agent && !this.agents[selection.agent]) {
+        problems.push(
+          `${where}: there is no tools.agents entry "${selection.agent}"`,
+        );
+      }
+    }
+    const surfaces: ToolSurface[] = [
+      'anthropic_messages',
+      'openai_responses',
+      'openai_chat',
+    ];
+    const empty = surfaces.filter((surface) => {
+      const selection = this.selectionFor(surface);
+      const agent = selection.agent ? this.agents[selection.agent] : undefined;
+      return (
+        selection.packs.filter((p) => this.packs.has(p)).length === 0 &&
+        (agent?.allowPacks ?? []).length === 0 &&
+        Object.values(agent?.toolOverrides ?? {}).every((p) => p !== 'allow')
+      );
+    });
+    if (empty.length > 0 && !this.trustClientHeaders) {
+      problems.push(
+        `tools.enabled is on but no tool is allowed on ${empty.join(', ')}: every request there that offers tools is refused (set tools.activePacks)`,
+      );
+    }
+    return problems;
+  }
+
   /**
    * Determine which packs are active for a request.
    *
-   * X-Task-Type: a built-in/custom pack name, or `custom:{name}`; undefined
-   * activates no packs (deny all). Agent config may add or remove packs.
+   * @param taskType A pack name, or `custom:{name}`, added to the
+   *   configured packs. The gateway passes the `X-Task-Type` header here
+   *   only when `trustClientHeaders` is set.
+   * @param agentId The `agents` entry that applies; it may add or remove
+   *   packs.
+   * @param configured The packs the configuration selects.
    */
-  resolveActivePacks(taskType?: string, agentId?: string): string[] {
-    const active: string[] = [];
+  resolveActivePacks(
+    taskType?: string,
+    agentId?: string,
+    configured: readonly string[] = [],
+  ): string[] {
+    const active: string[] = configured.filter((p) => this.packs.has(p));
     if (taskType) {
       const name = taskType.startsWith('custom:')
         ? taskType.slice('custom:'.length).trim()
         : taskType;
-      if (name && this.packs.has(name)) {
+      if (name && this.packs.has(name) && !active.includes(name)) {
         active.push(name);
       }
     }
@@ -213,7 +398,7 @@ export class ToolAuthorizer {
     const denied: string[] = [];
     const requireConfirmation: string[] = [];
     for (const tool of ctx.requestedTools) {
-      if ((policies.get(tool) ?? 'deny') === 'allow') {
+      if (policies(tool) === 'allow') {
         allowed.push(tool);
         if (this.findToolEntry(tool, ctx.activePacks)?.requiresConfirmation) {
           requireConfirmation.push(tool);
@@ -230,37 +415,45 @@ export class ToolAuthorizer {
     };
   }
 
-  /** Resolve the effective policy for every tool named by the active packs. */
+  /**
+   * The effective policy as a function of the tool name. Later rules win:
+   * the first active pack that names the tool; for a tool none names,
+   * `allow` when an active pack's default is `allow`; the agent's
+   * overrides; the deny lists.
+   */
   private resolveEffectivePolicies(
     activePacks: string[],
     agentId: string | undefined,
     denyList: string[],
-  ): Map<string, ToolPolicy> {
-    const policies = new Map<string, ToolPolicy>();
-    // Active packs, in order; the first pack to name a tool wins.
-    for (const packName of activePacks) {
-      const pack = this.packs.get(packName);
-      if (!pack) continue;
-      for (const entry of pack.tools) {
-        const resolved =
-          entry.policy === 'inherit' ? pack.defaultPolicy : entry.policy;
-        if (!policies.has(entry.name)) {
-          policies.set(entry.name, resolved);
+  ): (tool: string) => ToolPolicy {
+    const packs = activePacks
+      .map((name) => this.packs.get(name))
+      .filter((pack): pack is ToolPack => pack !== undefined);
+    // A pack that allows what it does not list makes the selection
+    // allow-by-default (Task 112: before, the setting had no effect).
+    const fallback: ToolPolicy = packs.some((p) => p.defaultPolicy === 'allow')
+      ? 'allow'
+      : 'deny';
+    const overrides = Object.entries(
+      (agentId ? this.agents[agentId] : undefined)?.toolOverrides ?? {},
+    );
+    const denied = [...this.denyList, ...denyList];
+    return (tool: string): ToolPolicy => {
+      if (denied.some((name) => toolNameMatches(name, tool))) {
+        return 'deny';
+      }
+      const override = overrides.find(([name]) => toolNameMatches(name, tool));
+      if (override) {
+        return override[1];
+      }
+      for (const pack of packs) {
+        const entry = pack.tools.find((e) => toolNameMatches(e.name, tool));
+        if (entry) {
+          return entry.policy === 'inherit' ? pack.defaultPolicy : entry.policy;
         }
       }
-    }
-    // Agent-level overrides.
-    const agentCfg = agentId ? this.agents[agentId] : undefined;
-    if (agentCfg) {
-      for (const [tool, policy] of Object.entries(agentCfg.toolOverrides)) {
-        policies.set(tool, policy);
-      }
-    }
-    // Explicit deny lists (global + per-request) always win.
-    for (const tool of [...this.denyList, ...denyList]) {
-      policies.set(tool, 'deny');
-    }
-    return policies;
+      return fallback;
+    };
   }
 
   private findToolEntry(
@@ -270,7 +463,7 @@ export class ToolAuthorizer {
     for (const packName of activePacks) {
       const entry = this.packs
         .get(packName)
-        ?.tools.find((t) => t.name === toolName);
+        ?.tools.find((t) => toolNameMatches(t.name, toolName));
       if (entry) return entry;
     }
     return undefined;
@@ -288,22 +481,32 @@ function headerValue(
 }
 
 /**
- * Build a {@link ToolAuthContext} from request headers (X-Task-Type,
- * X-Agent-Id), the session id, and the requested tool names.
+ * Build a {@link ToolAuthContext} for a request: the packs and agent entry
+ * the configuration selects for its surface, and, only when the authorizer
+ * is set to trust them, the `X-Task-Type` and `X-Agent-Id` headers.
  */
 export function extractToolContext(
   headers: Record<string, string | string[] | undefined>,
   sessionId: string,
   requestedTools: string[],
   authorizer: ToolAuthorizer,
+  surface?: ToolSurface,
 ): ToolAuthContext {
-  const taskType = headerValue(headers, 'x-task-type');
-  const agentId = headerValue(headers, 'x-agent-id');
+  const selection = authorizer.selectionFor(surface);
+  const fromClient = authorizer.readsClientHeaders;
+  const taskType = fromClient ? headerValue(headers, 'x-task-type') : undefined;
+  const agentId =
+    (fromClient ? headerValue(headers, 'x-agent-id') : undefined) ??
+    selection.agent;
   return {
     sessionId,
     agentId,
     taskType,
-    activePacks: authorizer.resolveActivePacks(taskType, agentId),
+    activePacks: authorizer.resolveActivePacks(
+      taskType,
+      agentId,
+      selection.packs,
+    ),
     denyList: [],
     requestedTools,
   };
@@ -329,12 +532,14 @@ export function decideToolEnforcement(
   headers: Record<string, string | string[] | undefined>,
   sessionId: string,
   requestedTools: string[],
+  surface?: ToolSurface,
 ): ToolEnforcementDecision {
   const ctx = extractToolContext(
     headers,
     sessionId,
     requestedTools,
     authorizer,
+    surface,
   );
   const result = authorizer.checkTools(ctx);
   if (result.denied.length === 0) {
