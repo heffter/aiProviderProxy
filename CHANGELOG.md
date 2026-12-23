@@ -6,6 +6,29 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- A canonical request model for translation (Task 110, decision D-024).
+  A request that has to be rewritten for its upstream is read into aipp's
+  own model (`src/protocols/canonical/`) and written from there for the
+  upstream, instead of first becoming a Chat Completions body. Each
+  protocol has one reader and one writer; a writer returns what it could
+  not carry, which is what `x-aipp-transform` reports. Requests the
+  upstream understands as sent are relayed as before. Answers and streams
+  are not changed (Tasks 131, 132). **Visible changes:**
+  - `/v1/messages` and `/v1/responses` to a Gemini or Ollama model no
+    longer pass through a chat body. Gemini now receives up to five stop
+    strings from a Messages client and Ollama all of them (four before),
+    and a cut is reported as `stop_sequences(truncated)`.
+  - `/v1/responses` to Gemini reports a dropped effort as
+    `reasoning.effort(dropped)`, the name the client used, not
+    `reasoning_effort(dropped)`.
+  - `/v1/chat/completions` to a Claude model: a content part of a kind
+    Claude has no form for is now always reported (`refusal(dropped)` in
+    an assistant message, `content_part(dropped)` for a part without a
+    type); an image inside a `tool` message is sent on as an image in the
+    tool result instead of being left out.
+  - Gemini is no longer sent an empty model turn, and Ollama gets
+    `system` for a `developer` message.
+
 - A model catalogue (Task 109): capabilities, context window, output limit
   and lifecycle for about 880 models at 14 providers, shipped with the
   program as a snapshot of models.dev (MIT) and refreshable with

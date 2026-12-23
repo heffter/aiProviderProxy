@@ -25,8 +25,9 @@ import type {
 } from '../types.js';
 import { DEFAULT_TIMEOUTS } from '../types.js';
 import { classifyGenericError } from '../errors.js';
+import { readChatBody } from '../../protocols/canonical/read-chat.js';
 import {
-  chatToOllamaRequest,
+  writeOllama,
   ollamaChunkToChat,
   ollamaResponseToChat,
   ollamaUsage,
@@ -107,11 +108,13 @@ export function createOllamaAdapter(
       config?: ProviderAdapterConfig,
     ): TransportRequest => {
       const baseUrl = config?.baseUrl ?? DEFAULT_BASE_URL;
-      const ollamaBody = chatToOllamaRequest({
-        ...request.body,
-        model: request.model,
-        stream: request.stream,
-      });
+      const ollamaBody = writeOllama(
+        {
+          ...(request.canonical ?? readChatBody(request.body)),
+          stream: request.stream,
+        },
+        request.model,
+      ).body;
       return {
         url: `${baseUrl}/api/chat`,
         method: 'POST',

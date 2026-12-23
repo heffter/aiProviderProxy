@@ -2,15 +2,30 @@
  * OpenAI Chat <-> Google Gemini translation (epic AIPP-8, subtask 8.3;
  * FR-PA-GOO-001, FR-TOOLS-001..004).
  *
- * The Google adapter presents a Chat Completions interface to the gateway: it
- * accepts an OpenAI chat body, translates it to the Gemini `generateContent`
- * shape (contents, systemInstruction, tools as functionDeclarations,
- * generationConfig), and translates the Gemini response and stream chunks back
+ * The Google adapter takes a request in the canonical model (or an OpenAI
+ * chat body, which is read into it), writes it in the Gemini
+ * `generateContent` shape (contents, systemInstruction, tools as
+ * functionDeclarations, generationConfig), and translates the Gemini
+ * response and stream chunks back
  * into `chat.completion` / `chat.completion.chunk` objects. Tool-call ids are
  * synthesized deterministically since Gemini does not carry them.
  */
 
-import { droppedChatControls } from '../../protocols/openai-chat/translate.js';
+import {
+  PARALLEL_CALLS_TRANSFORM,
+  partLabel,
+  textOfParts,
+  vendorToolTransforms,
+  type CanonPart,
+  type CanonRequest,
+  type CanonTool,
+  type CanonToolChoice,
+} from '../../protocols/canonical/model.js';
+import {
+  TOOL_RESULT_IMAGES_TRANSFORM,
+  flattenToolResults,
+} from '../../protocols/canonical/normalize.js';
+import { readChatBody } from '../../protocols/canonical/read-chat.js';
 
 /** A Gemini `generateContent` request body (subset produced by translation). */
 export interface GeminiRequestBody {
@@ -42,13 +57,6 @@ export interface GeminiTranslation {
 
 /** Gemini accepts at most this many stop sequences. */
 const GEMINI_MAX_STOP = 5;
-
-/** The chat controls this translator maps; the rest are declared dropped. */
-const MAPPED_CONTROLS: ReadonlySet<string> = new Set([
-  'response_format',
-  'stop',
-  'tool_choice',
-]);
 
 interface GeminiContent {
   role: 'user' | 'model';
@@ -145,114 +153,26 @@ function geminiParameters(schema: unknown): unknown {
   return rest;
 }
 
-interface ChatMessageLike {
-  role: string;
-  content?: unknown;
-  name?: string;
-  tool_calls?: Array<{
-    id?: string;
-    function?: { name?: string; arguments?: string };
-  }>;
-  tool_call_id?: string;
-}
-
-const DATA_URL = /^data:([^;,]+);base64,(.*)$/s;
-
-/**
- * A chat user message's content as Gemini parts (Task 98). An image sent as
- * a data URL becomes `inlineData`. Gemini cannot be handed an arbitrary web
- * address as an image, so a remote one stays in the text as its URL instead
- * of vanishing. A file sent inline (a PDF as a data URL) becomes
- * `inlineData` as well; a part with no Gemini form is named in `dropped`
- * (Task 101).
- */
-function userParts(content: unknown, dropped: Set<string>): GeminiPart[] {
-  if (!Array.isArray(content)) {
-    return [{ text: textOf(content) }];
-  }
-  const parts: GeminiPart[] = [];
-  for (const raw of content as unknown[]) {
-    if (raw === null || typeof raw !== 'object') {
+/** Function tools as Gemini functionDeclarations. */
+function toolsToGemini(
+  tools: readonly CanonTool[],
+): Array<{ functionDeclarations: GeminiFunctionDeclaration[] }> | undefined {
+  const decls: GeminiFunctionDeclaration[] = [];
+  for (const tool of tools) {
+    if (tool.kind !== 'function') {
       continue;
     }
-    const p = raw as {
-      type?: string;
-      text?: unknown;
-      image_url?: { url?: unknown } | string;
-      file?: { file_data?: unknown };
-    };
-    if (p.type === 'text' && typeof p.text === 'string') {
-      parts.push({ text: p.text });
-    } else if (p.type === 'file') {
-      const data =
-        typeof p.file?.file_data === 'string'
-          ? DATA_URL.exec(p.file.file_data)
-          : null;
-      if (data) {
-        parts.push({ inlineData: { mimeType: data[1], data: data[2] } });
-      } else {
-        // A file id belongs to another provider's file store.
-        dropped.add('file');
-      }
-    } else if (p.type !== 'image_url') {
-      dropped.add(typeof p.type === 'string' ? p.type : 'content_part');
-    } else {
-      const url =
-        typeof p.image_url === 'string' ? p.image_url : p.image_url?.url;
-      if (typeof url !== 'string') {
-        continue;
-      }
-      const data = DATA_URL.exec(url);
-      parts.push(
-        data
-          ? { inlineData: { mimeType: data[1], data: data[2] } }
-          : { text: `[image: ${url}]` },
-      );
-    }
-  }
-  return parts.length > 0 ? parts : [{ text: '' }];
-}
-
-function textOf(content: unknown): string {
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    return content
-      .filter(
-        (p): p is { type?: string; text?: string } =>
-          p !== null && typeof p === 'object',
-      )
-      .filter((p) => p.type === 'text' && typeof p.text === 'string')
-      .map((p) => p.text as string)
-      .join('');
-  }
-  return '';
-}
-
-/** Map a chat `tools` array to Gemini functionDeclarations. */
-function toolsToGemini(
-  tools: unknown[] | undefined,
-): Array<{ functionDeclarations: GeminiFunctionDeclaration[] }> | undefined {
-  if (!Array.isArray(tools) || tools.length === 0) {
-    return undefined;
-  }
-  const decls = tools
-    .filter(
-      (t): t is { function?: Record<string, unknown> } =>
-        t !== null && typeof t === 'object',
-    )
-    .map((t) => {
-      const fn = t.function ?? {};
-      return {
-        name: String(fn.name ?? ''),
-        ...(typeof fn.description === 'string'
-          ? { description: fn.description }
-          : {}),
-        ...(fn.parameters !== undefined
-          ? { parametersJsonSchema: geminiParameters(fn.parameters) }
-          : {}),
-      };
+    decls.push({
+      name: tool.name,
+      ...(tool.description !== undefined
+        ? { description: tool.description }
+        : {}),
+      ...(tool.schema !== undefined
+        ? { parametersJsonSchema: geminiParameters(tool.schema) }
+        : {}),
     });
-  return [{ functionDeclarations: decls }];
+  }
+  return decls.length > 0 ? [{ functionDeclarations: decls }] : undefined;
 }
 
 /** {@link translateChatToGemini} without the declared losses. */
@@ -263,170 +183,239 @@ export function chatToGeminiRequest(
   return translateChatToGemini(body, signatureOf).body;
 }
 
-/** A chat `tool_choice` as Gemini's function calling mode. */
+/** A tool choice as Gemini's function calling mode. */
 function toolConfigOf(
-  choice: unknown,
+  choice: CanonToolChoice | undefined,
 ): GeminiRequestBody['toolConfig'] | undefined {
-  if (choice === 'none') {
+  if (choice?.mode === 'none') {
     return { functionCallingConfig: { mode: 'NONE' } };
   }
-  if (choice === 'required') {
+  if (choice?.mode === 'required') {
     return { functionCallingConfig: { mode: 'ANY' } };
   }
-  const name = (choice as { function?: { name?: unknown } } | null)?.function
-    ?.name;
-  return typeof name === 'string' && name.length > 0
-    ? { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: [name] } }
+  return choice?.mode === 'tool'
+    ? {
+        functionCallingConfig: {
+          mode: 'ANY',
+          allowedFunctionNames: [choice.name],
+        },
+      }
     : undefined;
 }
 
 /**
- * Translate an OpenAI chat body into a Gemini generateContent body. Every
- * functionCall carries a thought signature: the one `signatureOf` holds for
- * its tool call id, else UNSIGNED_CALL_SIGNATURE (Task 89). What Gemini has
- * no place for is returned as transforms to declare (Task 101).
+ * Translate an OpenAI chat body into a Gemini generateContent body: the
+ * Chat reader, then {@link writeGemini} (Task 110, D-024).
  */
 export function translateChatToGemini(
   body: unknown,
   signatureOf: SignatureLookup = () => undefined,
 ): GeminiTranslation {
-  const b = (body ?? {}) as {
-    messages?: ChatMessageLike[];
-    tools?: unknown[];
-    max_tokens?: number;
-    temperature?: number;
-    top_p?: number;
-    stop?: unknown;
-    response_format?: {
-      type?: unknown;
-      json_schema?: { schema?: unknown };
-    } | null;
-    tool_choice?: unknown;
-  };
-  const droppedParts = new Set<string>();
-  const systemParts: string[] = [];
+  return writeGemini(readChatBody(body), signatureOf);
+}
+
+/**
+ * The parts a user says in Gemini's form (Task 98). An image sent inline
+ * becomes `inlineData`. Gemini cannot be handed an arbitrary web address
+ * as an image, so a remote one stays in the text as its URL instead of
+ * vanishing. A file sent inline (a PDF) becomes `inlineData` as well; a
+ * part with no Gemini form is named in `dropped` (Task 101).
+ */
+function userParts(
+  parts: readonly CanonPart[],
+  dropped: Set<string>,
+): GeminiPart[] {
+  const out: GeminiPart[] = [];
+  for (const part of parts) {
+    switch (part.type) {
+      case 'text':
+        out.push({ text: part.text });
+        break;
+      case 'image':
+        out.push(
+          part.source.kind === 'base64'
+            ? {
+                inlineData: {
+                  mimeType: part.source.mediaType ?? 'image/png',
+                  data: part.source.data,
+                },
+              }
+            : { text: `[image: ${part.source.url}]` },
+        );
+        break;
+      case 'document':
+        if (part.source?.kind === 'base64' && part.source.mediaType) {
+          out.push({
+            inlineData: {
+              mimeType: part.source.mediaType,
+              data: part.source.data,
+            },
+          });
+        } else {
+          // A file id belongs to another provider's file store.
+          dropped.add(part.name);
+        }
+        break;
+      case 'other':
+        dropped.add(part.name);
+        break;
+      default:
+        // Tool calls and results are written by the caller. Reasoning of
+        // an earlier turn is left out; the continuation guard declares it.
+        break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Write a canonical request as a Gemini generateContent body (Task 110).
+ *
+ * The rules of Gemini live here. Every functionCall carries a thought
+ * signature: the one `signatureOf` holds for its tool call id, else
+ * UNSIGNED_CALL_SIGNATURE (Task 89). Gemini pairs a functionResponse with
+ * its functionCall by function name and position, not by an id, and wants
+ * the responses to the calls of one model turn together in one user turn,
+ * in the order of the calls (Task 98). Tool results are text only (see
+ * `flattenToolResults`). What Gemini has no place for is returned as
+ * transforms to declare (Task 101).
+ */
+export function writeGemini(
+  source: CanonRequest,
+  signatureOf: SignatureLookup = () => undefined,
+): GeminiTranslation {
+  const flat = flattenToolResults(source);
+  const canon = flat.request;
+  const dropped = new Set<string>();
+  const systemParts: string[] = canon.system.map((part) => part.text);
   const contents: GeminiContent[] = [];
-  // Task 98. Gemini pairs a functionResponse with its functionCall by
-  // function name and position, not by an id, and wants the responses to the
-  // calls of one model turn together in one user turn, in the order of the
-  // calls. Chat carries one tool message per result, keyed by tool call id.
   const callNames = new Map<string, string>();
   let callOrder: string[] = [];
   let toolTurn: { content: GeminiContent; ids: string[] } | undefined;
-  for (const message of b.messages ?? []) {
-    if (message.role !== 'tool') {
+  const rank = (id: string): number => {
+    const i = callOrder.indexOf(id);
+    return i === -1 ? Number.MAX_SAFE_INTEGER : i;
+  };
+  for (const turn of canon.turns) {
+    if (turn.role === 'system') {
       toolTurn = undefined;
-    }
-    if (message.role === 'system' || message.role === 'developer') {
-      systemParts.push(textOf(message.content));
+      systemParts.push(textOfParts(turn.parts));
       continue;
     }
-    if (message.role === 'tool') {
-      const id = String(message.tool_call_id ?? '');
-      const part: GeminiPart = {
-        functionResponse: {
-          name: callNames.get(id) ?? String(message.name ?? id),
-          response: { content: textOf(message.content) },
-        },
-      };
+    if (turn.role === 'assistant') {
+      toolTurn = undefined;
+      const parts: GeminiPart[] = [];
+      const text = textOfParts(turn.parts);
+      if (text.length > 0) {
+        parts.push({ text });
+      }
+      callOrder = [];
+      for (const part of turn.parts) {
+        if (part.type === 'tool_call') {
+          callNames.set(part.id, part.name);
+          callOrder.push(part.id);
+          parts.push({
+            functionCall: { name: part.name, args: part.input ?? {} },
+            thoughtSignature: signatureOf(part.id) ?? UNSIGNED_CALL_SIGNATURE,
+          });
+        } else if (part.type !== 'text' && part.type !== 'thinking') {
+          // A part with no Gemini form. Reasoning of an earlier turn is
+          // left out too; the continuation guard declares that (Task 38).
+          dropped.add(partLabel(part));
+        }
+      }
+      // A turn with nothing in it is refused by Gemini.
+      if (parts.length > 0) {
+        contents.push({ role: 'model', parts });
+      }
+      continue;
+    }
+    // A user turn: its tool results first (flattenToolResults put them
+    // there), then what the user says.
+    const own: CanonPart[] = [];
+    for (const part of turn.parts) {
+      if (part.type !== 'tool_result') {
+        own.push(part);
+        continue;
+      }
       if (!toolTurn) {
         toolTurn = { content: { role: 'user', parts: [] }, ids: [] };
         contents.push(toolTurn.content);
       }
       // Insert in call order; a result for an unknown call goes last.
-      const rank = (x: string): number => {
-        const i = callOrder.indexOf(x);
-        return i === -1 ? Number.MAX_SAFE_INTEGER : i;
-      };
       let at = toolTurn.ids.length;
-      while (at > 0 && rank(toolTurn.ids[at - 1]) > rank(id)) {
+      while (at > 0 && rank(toolTurn.ids[at - 1]) > rank(part.callId)) {
         at -= 1;
       }
-      toolTurn.ids.splice(at, 0, id);
-      toolTurn.content.parts.splice(at, 0, part);
-      continue;
+      toolTurn.ids.splice(at, 0, part.callId);
+      toolTurn.content.parts.splice(at, 0, {
+        functionResponse: {
+          name: callNames.get(part.callId) ?? part.name ?? part.callId,
+          response: { content: textOfParts(part.parts, '\n') },
+        },
+      });
     }
-    if (message.role === 'assistant') {
-      const parts: GeminiPart[] = [];
-      const text = textOf(message.content);
-      if (text.length > 0) {
-        parts.push({ text });
-      }
-      callOrder = [];
-      for (const call of message.tool_calls ?? []) {
-        if (typeof call.id === 'string') {
-          callNames.set(call.id, String(call.function?.name ?? ''));
-          callOrder.push(call.id);
-        }
-        let args: unknown = {};
-        try {
-          args = JSON.parse(call.function?.arguments ?? '{}');
-        } catch {
-          args = {};
-        }
-        const signature =
-          typeof call.id === 'string' ? signatureOf(call.id) : undefined;
-        parts.push({
-          functionCall: { name: String(call.function?.name ?? ''), args },
-          thoughtSignature: signature ?? UNSIGNED_CALL_SIGNATURE,
-        });
-      }
-      contents.push({ role: 'model', parts });
-      continue;
+    if (own.length > 0 || turn.bare) {
+      toolTurn = undefined;
+      const parts = userParts(own, dropped);
+      contents.push({
+        role: 'user',
+        parts: parts.length > 0 ? parts : [{ text: '' }],
+      });
     }
-    // user (and any other) -> user text and images.
-    contents.push({
-      role: 'user',
-      parts: userParts(message.content, droppedParts),
-    });
   }
 
   const request: GeminiRequestBody = { contents };
   if (systemParts.length > 0) {
     request.systemInstruction = { parts: [{ text: systemParts.join('\n') }] };
   }
-  const tools = toolsToGemini(b.tools);
+  const tools = toolsToGemini(canon.tools);
   if (tools) {
     request.tools = tools;
   }
   const generationConfig: GeminiRequestBody['generationConfig'] = {};
-  if (typeof b.max_tokens === 'number') {
-    generationConfig.maxOutputTokens = b.max_tokens;
+  if (canon.maxOutputTokens !== undefined) {
+    generationConfig.maxOutputTokens = canon.maxOutputTokens;
   }
-  if (typeof b.temperature === 'number') {
-    generationConfig.temperature = b.temperature;
+  if (canon.temperature !== undefined) {
+    generationConfig.temperature = canon.temperature;
   }
-  if (typeof b.top_p === 'number') {
-    generationConfig.topP = b.top_p;
+  if (canon.topP !== undefined) {
+    generationConfig.topP = canon.topP;
   }
   const transforms: string[] = [];
-  const stops = (Array.isArray(b.stop) ? b.stop : [b.stop]).filter(
-    (s): s is string => typeof s === 'string' && s.length > 0,
-  );
-  if (stops.length > 0) {
-    generationConfig.stopSequences = stops.slice(0, GEMINI_MAX_STOP);
-    if (stops.length > GEMINI_MAX_STOP) {
-      transforms.push('stop(truncated)');
+  if (canon.stop.length > 0) {
+    generationConfig.stopSequences = canon.stop.slice(0, GEMINI_MAX_STOP);
+    if (canon.stop.length > GEMINI_MAX_STOP) {
+      transforms.push(`${canon.stopLabel}(truncated)`);
     }
   }
-  const format = b.response_format;
-  if (format?.type === 'json_object' || format?.type === 'json_schema') {
+  const output = canon.output;
+  const jsonOutput =
+    output?.kind === 'json_object' || output?.kind === 'json_schema';
+  if (jsonOutput) {
     generationConfig.responseMimeType = 'application/json';
-    if (format.type === 'json_schema' && format.json_schema?.schema) {
-      generationConfig.responseJsonSchema = format.json_schema.schema;
+    if (output.schema) {
+      generationConfig.responseJsonSchema = output.schema;
     }
   }
   if (Object.keys(generationConfig).length > 0) {
     request.generationConfig = generationConfig;
   }
   // A choice among no tools means nothing to Gemini and is refused.
-  const toolConfig = tools ? toolConfigOf(b.tool_choice) : undefined;
+  const toolConfig = tools ? toolConfigOf(canon.toolChoice) : undefined;
   if (toolConfig) {
     request.toolConfig = toolConfig;
   }
   transforms.push(
-    ...droppedChatControls(b as Record<string, unknown>, MAPPED_CONTROLS),
-    ...[...droppedParts].sort().map((kind) => `${kind}(dropped)`),
+    ...(flat.movedImages ? [TOOL_RESULT_IMAGES_TRANSFORM] : []),
+    ...vendorToolTransforms(canon.tools),
+    ...(canon.topK !== undefined ? ['top_k(dropped)'] : []),
+    ...(output && !jsonOutput ? [`${output.label}(dropped)`] : []),
+    ...canon.extras.map((extra) => `${extra.label}(dropped)`),
+    ...(canon.reasoning ? [`${canon.reasoning.label}(dropped)`] : []),
+    ...(canon.parallelToolCalls === false ? [PARALLEL_CALLS_TRANSFORM] : []),
+    ...[...dropped].sort().map((kind) => `${kind}(dropped)`),
   );
   return { body: request, transforms };
 }

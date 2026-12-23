@@ -9,6 +9,7 @@
  */
 
 import type { SubInferenceUsage } from '../lifecycle/usage-event.js';
+import type { CanonRequest } from '../protocols/canonical/model.js';
 
 /** Canonical error categories (PRD section 13); retry logic keys on these only. */
 export const ERROR_CATEGORIES = [
@@ -157,6 +158,12 @@ export interface CanonicalProviderRequest {
   stream: boolean;
   /** Upstream-shaped body (already translated by the protocol layer). */
   body: Record<string, unknown>;
+  /**
+   * The client's request in the canonical model (Task 110), for an adapter
+   * that writes its own protocol from it (Gemini, Ollama). When set, such an
+   * adapter writes from this and does not read `body`.
+   */
+  canonical?: CanonRequest;
   /** Extra headers to merge (e.g. passthrough auth). */
   headers?: Record<string, string>;
   /** Which upstream protocol to target when an adapter speaks more than one. */

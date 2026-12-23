@@ -26,6 +26,7 @@ status.
 | [D-021](D-021-codex-passthrough.md)          | Pass-through of a ChatGPT-login Codex                                                     | Decision 4 (2026-12-12) | 47       | Resolves D-020 item 47                            |
 | [D-022](D-022-claude-proxy.md)               | Claude Code reaches aipp through a local HTTPS proxy, keeping Remote Control              | 2026-12-15              | 82       | Replaces the base URL as `connect` default        |
 | [D-023](D-023-overflow-same-model-first.md)  | Overflow goes to the same Claude model on Bedrock or Vertex first, a cheaper model second | 2026-12-22              | 107      | Adds a preference to the dynamic routing decision |
+| [D-024](D-024-canonical-translation-model.md) | Translation goes through aipp's own canonical request model instead of the Chat Completions shape; each protocol has a reader and a writer, and a writer declares what it cannot carry | 2026-12-22 | 110, 125 | Replaces the chat hub of the translated routes; native relay (D-003) unchanged; Task 45 stays deferred |
 
 ## Amendments to D-001 to D-010
 

@@ -125,8 +125,12 @@ import {
   glmReasoningToAnthropicBlock,
 } from '../providers/zai/index.js';
 import { anthropicThinkingToErgo } from '../providers/bedrock/index.js';
-import { translateChatToGemini } from '../providers/google/translate.js';
-import { translateChatToOllama } from '../providers/ollama/translate.js';
+import { writeGemini } from '../providers/google/translate.js';
+import { writeOllama } from '../providers/ollama/translate.js';
+import type { CanonRequest } from '../protocols/canonical/model.js';
+import { readChat } from '../protocols/canonical/read-chat.js';
+import { readMessages } from '../protocols/canonical/read-messages.js';
+import { readResponses } from '../protocols/canonical/read-responses.js';
 import { ToolAuthorizer, decideToolEnforcement } from '../tools/index.js';
 import type { BudgetManager } from '../ops/budget/index.js';
 import { LedgerBusyError } from '../ops/budget/ledger.js';
@@ -691,21 +695,36 @@ function thinkingRequested(thinking: unknown): boolean {
 }
 
 /**
- * What the adapter of a provider that is handed a Chat Completions body and
- * translates it itself (Gemini, Ollama) leaves out of `chatBody`, as
- * `x-aipp-transform` entries (Task 101). The gateway asks the adapter's own
- * translator, so the declaration cannot drift from the translation. Empty
- * for every other adapter.
+ * Whether the adapter writes its own protocol from the canonical request
+ * (Gemini, Ollama) instead of taking a body the gateway translated.
+ */
+function writesFromCanonical(adapter: {
+  upstreamProtocols: readonly string[];
+}): boolean {
+  return (
+    adapter.upstreamProtocols.includes('gemini') ||
+    adapter.upstreamProtocols.includes('ollama')
+  );
+}
+
+/**
+ * What the adapter of a provider that writes its own protocol (Gemini,
+ * Ollama) leaves out of `canonical`, as `x-aipp-transform` entries (Tasks
+ * 101, 110). The gateway asks the adapter's own writer, so the declaration
+ * cannot drift from what is sent. Empty for every other adapter.
  */
 function adapterDropsOf(
   adapter: { upstreamProtocols: readonly string[] },
-  chatBody: unknown,
+  canonical: CanonRequest | undefined,
 ): string[] {
+  if (!canonical) {
+    return [];
+  }
   if (adapter.upstreamProtocols.includes('gemini')) {
-    return translateChatToGemini(chatBody).transforms;
+    return writeGemini(canonical).transforms;
   }
   if (adapter.upstreamProtocols.includes('ollama')) {
-    return translateChatToOllama(chatBody).transforms;
+    return writeOllama(canonical, '').transforms;
   }
   return [];
 }
@@ -2397,6 +2416,12 @@ export class Gateway {
           const translated = verbatim
             ? undefined
             : anthropicToOpenAIRequest(parsed.request, hop.model);
+          // Task 110: an adapter that writes its own protocol takes the
+          // client's request itself, not the chat body made from it.
+          const canonical =
+            !verbatim && !viaResponses && writesFromCanonical(adapter)
+              ? readMessages(parsed.request)
+              : undefined;
           const providerRequest: CanonicalProviderRequest = verbatim
             ? {
                 model: hop.model,
@@ -2432,6 +2457,7 @@ export class Gateway {
                 upstreamProtocol: viaResponses
                   ? 'openai_responses'
                   : 'openai_chat',
+                ...(canonical ? { canonical } : {}),
               };
 
           // GLM (Z.ai) reasoning: map the Anthropic thinking budget onto GLM's
@@ -2469,9 +2495,16 @@ export class Gateway {
                 preserved: false,
                 transforms: [
                   protocolTransform('anthropic', upstreamProtocol),
-                  ...(translated?.transforms ?? []),
-                  ...(thinkingDropped ? [THINKING_CONTROL_TRANSFORM] : []),
-                  ...adapterDropsOf(adapter, providerRequest.body),
+                  // The adapter's writer declares everything it leaves out
+                  // of the canonical request, the thinking setting included.
+                  ...(canonical
+                    ? adapterDropsOf(adapter, canonical)
+                    : [
+                        ...(translated?.transforms ?? []),
+                        ...(thinkingDropped
+                          ? [THINKING_CONTROL_TRANSFORM]
+                          : []),
+                      ]),
                 ],
               };
           const transforms = [...outbound.transforms, ...declared];
@@ -3139,6 +3172,11 @@ export class Gateway {
             };
           }
 
+          // Task 110: see the Messages codec.
+          const canonical =
+            !native && writesFromCanonical(adapter)
+              ? readResponses(parsed.request)
+              : undefined;
           const providerRequest: CanonicalProviderRequest = native
             ? {
                 model: resolved.model,
@@ -3179,6 +3217,7 @@ export class Gateway {
                 ),
                 headers: hopAuth.headers,
                 upstreamProtocol: 'openai_chat',
+                ...(canonical ? { canonical } : {}),
               };
 
           // Task 35: byte-preserving when the native body is unchanged.
@@ -3194,13 +3233,17 @@ export class Gateway {
                 preserved: false,
                 transforms: [
                   protocolTransform('openai_responses', 'openai_chat'),
-                  ...responsesToChatDrops(parsed.request),
-                  // A reasoning effort the routed model has no control for.
-                  ...(parsed.request.reasoningEffort !== undefined &&
-                  !('reasoning_effort' in providerRequest.body)
-                    ? ['reasoning.effort(dropped)']
-                    : []),
-                  ...adapterDropsOf(adapter, providerRequest.body),
+                  ...(canonical
+                    ? adapterDropsOf(adapter, canonical)
+                    : [
+                        ...responsesToChatDrops(parsed.request),
+                        // A reasoning effort the routed model has no
+                        // control for.
+                        ...(parsed.request.reasoningEffort !== undefined &&
+                        !('reasoning_effort' in providerRequest.body)
+                          ? ['reasoning.effort(dropped)']
+                          : []),
+                      ]),
                 ],
               };
 
@@ -3614,7 +3657,13 @@ export class Gateway {
           // Task 101: what the Gemini and Ollama translators cannot carry. The
           // adapters translate the body themselves; the gateway asks the same
           // translator what it leaves out, so that the response declares it.
-          const adapterDrops = adapterDropsOf(adapter, parsed.request.raw);
+          const canonical =
+            chatMode !== 'verbatim' &&
+            chatMode !== 'anthropic' &&
+            writesFromCanonical(adapter)
+              ? readChat(parsed.request)
+              : undefined;
+          const adapterDrops = adapterDropsOf(adapter, canonical);
           const providerRequest: CanonicalProviderRequest =
             chatMode === 'verbatim'
               ? {
@@ -3663,6 +3712,7 @@ export class Gateway {
                     },
                     headers: hopAuth.headers,
                     upstreamProtocol,
+                    ...(canonical ? { canonical } : {}),
                   };
 
           // Task 35: byte-preserving when the verbatim body is unchanged.

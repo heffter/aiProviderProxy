@@ -25,6 +25,32 @@ request-specific preparation (parse, plan, tool policy, cache) followed by
 its codec. The codecs still live in that file; a later step can give each
 surface its own file without touching the loop.
 
+## Translation
+
+A request that must be rewritten for its upstream goes through aipp's own
+canonical request model (decision D-024, Task 110):
+
+```
+Messages  ─┐                     ┌─ chat upstream     (write-chat.ts)
+Responses ─┼─>  CanonRequest   ──┼─ Anthropic         (write-anthropic.ts)
+Chat      ─┘  (one reader each)  ├─ Gemini            (providers/google/translate.ts)
+                                 └─ Ollama            (providers/ollama/translate.ts)
+```
+
+- A reader (`src/protocols/canonical/read-*.ts`) keeps what the client
+  said, in its order and under its names. A part or control the model has
+  no field for is kept as `other` or in `extras`.
+- A writer applies the rules of its target and returns the body together
+  with the list of what it could not carry; the codec puts that list in
+  `x-aipp-transform`.
+- For a chat or Anthropic upstream the codec calls the writer itself. For
+  Gemini and Ollama it puts the canonical request on the provider request
+  (`canonical`) and the adapter writes from it; `adapterDropsOf` asks the
+  same writer what it leaves out.
+- A request the upstream understands as sent is relayed as the client's
+  bytes and never enters the model.
+- Answers and streams do not use the model yet (Tasks 131 and 132).
+
 ## One attempt loop
 
 `Gateway.runAttempts` takes a route's hops in order. For each hop:

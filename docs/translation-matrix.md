@@ -28,7 +28,7 @@ twice, to Chat Completions and then by that provider's adapter.
 | parallel tool calls and results | ok | ok | ok | lossy: `max_tokens(default)` | ok | ok | ok | ok | refused (400) |
 | image in a tool result | lossy: `tool_result_images(moved)` | lossy: `tool_result_images(moved)` | lossy: `tool_result_images(moved)` | n/a | n/a | n/a | lossy: `tool_result_images(moved)` | lossy: `tool_result_images(moved)` | refused (400) |
 | image in a user turn | ok | ok | ok | lossy: `max_tokens(default)` | ok | ok | ok | ok | refused (400) |
-| reasoning requested | ok | lossy: `thinking_control(dropped)` | lossy: `thinking_control(dropped)` | lossy: `max_tokens(default)`, `reasoning_effort(dropped)` | lossy: `reasoning_effort(dropped)` | lossy: `reasoning_effort(dropped)` | ok | lossy: `reasoning_effort(dropped)` | refused (400) |
+| reasoning requested | ok | lossy: `thinking_control(dropped)` | lossy: `thinking_control(dropped)` | lossy: `max_tokens(default)`, `reasoning_effort(dropped)` | lossy: `reasoning_effort(dropped)` | lossy: `reasoning_effort(dropped)` | ok | lossy: `reasoning.effort(dropped)` | refused (400) |
 | signed thinking or encrypted reasoning replayed | refused (400) | refused (400) | refused (400) | n/a | n/a | n/a | refused (400) | refused (400) | refused (400) |
 | cache_control | lossy: `cache_control(dropped)` | lossy: `cache_control(dropped)` | lossy: `cache_control(dropped)` | n/a | n/a | n/a | n/a | n/a | n/a |
 | structured output | lossy: `output_config(dropped)` | lossy: `output_config(dropped)` | lossy: `output_config(dropped)` | lossy: `max_tokens(default)`, `response_format(dropped)` | ok | ok | lossy: `text.format(dropped)` | lossy: `text.format(dropped)` | refused (400) |

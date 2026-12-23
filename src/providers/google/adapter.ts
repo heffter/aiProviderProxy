@@ -25,8 +25,9 @@ import type {
 } from '../types.js';
 import { DEFAULT_TIMEOUTS } from '../types.js';
 import { classifyGenericError } from '../errors.js';
+import { readChatBody } from '../../protocols/canonical/read-chat.js';
 import {
-  chatToGeminiRequest,
+  writeGemini,
   geminiBlockedFinish,
   geminiFailureNote,
   geminiFinishToChat,
@@ -155,7 +156,9 @@ export function createGoogleAdapter(
         method: 'POST',
         headers,
         body: JSON.stringify(
-          chatToGeminiRequest(request.body, (id) => signatures.get(id)),
+          writeGemini(request.canonical ?? readChatBody(request.body), (id) =>
+            signatures.get(id),
+          ).body,
         ),
       };
     },

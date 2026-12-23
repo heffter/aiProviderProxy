@@ -14,7 +14,6 @@ import {
   chatToOllamaRequest,
   translateChatToOllama,
 } from '../../src/providers/ollama/translate.js';
-import { droppedChatControls } from '../../src/protocols/openai-chat/translate.js';
 
 const SCHEMA = {
   type: 'object',
@@ -31,40 +30,40 @@ const tool = {
   function: { name: 'f', parameters: { type: 'object', properties: {} } },
 };
 
-describe('droppedChatControls', () => {
-  it('declares what a request sets and the translator does not map', () => {
+/** What the Ollama writer, which maps few controls, declares for a body. */
+const declared = (controls: Record<string, unknown>): string[] =>
+  translateChatToOllama({ messages: [user('q')], ...controls }).transforms;
+
+describe('chat controls a writer has no place for', () => {
+  it('declares what a request sets and the writer does not map', () => {
     expect(
-      droppedChatControls(
-        { seed: 7, reasoning_effort: 'low', stop: ['x'], temperature: 1 },
-        new Set(['stop']),
-      ),
+      declared({
+        seed: 7,
+        reasoning_effort: 'low',
+        stop: ['x'],
+        temperature: 1,
+      }),
     ).toEqual(['seed(dropped)', 'reasoning_effort(dropped)']);
   });
 
   it('says nothing about a value that asks for nothing', () => {
     expect(
-      droppedChatControls(
-        {
-          n: 1,
-          logprobs: false,
-          frequency_penalty: 0,
-          presence_penalty: 0,
-          response_format: { type: 'text' },
-          tool_choice: 'auto',
-          parallel_tool_calls: true,
-          seed: null,
-        },
-        new Set(),
-      ),
+      declared({
+        n: 1,
+        logprobs: false,
+        frequency_penalty: 0,
+        presence_penalty: 0,
+        response_format: { type: 'text' },
+        tool_choice: 'auto',
+        parallel_tool_calls: true,
+        seed: null,
+      }),
     ).toEqual([]);
   });
 
   it('declares a control that does ask for something', () => {
     expect(
-      droppedChatControls(
-        { n: 2, tool_choice: 'required', parallel_tool_calls: false },
-        new Set(),
-      ),
+      declared({ n: 2, tool_choice: 'required', parallel_tool_calls: false }),
     ).toEqual([
       'n(dropped)',
       'tool_choice(dropped)',

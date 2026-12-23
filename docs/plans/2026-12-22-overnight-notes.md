@@ -38,7 +38,8 @@ Ground rules kept overnight:
 | 106  | Done. Provider health is tracked per provider, model and account; a 429 is believed at once for the time the provider names; one probe after the wait; `retry-after` on translated errors; the unused token pool seam is removed.                   | `ff4d865`            |
 | 107  | Done, not run live. Claude on Bedrock (API key or SigV4, binary stream decoded) and on Vertex (Google token from a credentials file) with the Messages body; overflow prefers the same model on a platform; no client credential leaves for either. | `c843488`          |
 | 108  | Done. The Gateway class is split (HTTP front, management endpoints, route planner, telemetry, one attempt loop with a codec per surface); the response cache, budget downgrade and subscription gate now work on Responses and Chat too. Overhead unchanged within measurement spread. | `1dcfba4`, `9d49407`, `4d650a5`, `28a1844` |
-| 109  | Done. A model catalogue (about 880 models at 14 providers, a models.dev snapshot plus hand-checked records, refreshable with `aipp models refresh`, owner records in config). A model aipp chooses itself must be shown to support what the request carries; images, documents and JSON schemas count; overflow candidates must be in the catalogue; Responses-to-chat goes by the model record; `x-aipp-model-alias` on every surface. **`openai/gpt-5-mini` is no longer proposed by dynamic routing (see below).** Follow-up Task 130. | this commit |
+| 109  | Done. A model catalogue (about 880 models at 14 providers, a models.dev snapshot plus hand-checked records, refreshable with `aipp models refresh`, owner records in config). A model aipp chooses itself must be shown to support what the request carries; images, documents and JSON schemas count; overflow candidates must be in the catalogue; Responses-to-chat goes by the model record; `x-aipp-model-alias` on every surface. **`openai/gpt-5-mini` is no longer proposed by dynamic routing (see below).** Follow-up Task 130. | `90c808e` |
+| 110  | Done for the request side. Translation goes through aipp's own canonical request model (decision D-024): three readers, four writers, the five pairwise request translators rebuilt on them with their tests unchanged, and Gemini and Ollama handed the canonical request directly. One matrix cell changed, in its label only. The response and stream sides are Tasks 131 and 132. | (this commit) |
 
 ## Decisions taken
 
@@ -714,6 +715,68 @@ Structure and the per-surface table: `docs/architecture/gateway-structure.md`.
   providers can use the same id; the old id-only lookup could answer with
   another provider's record. Routing now uses `find`.
 
+### Task 110: the canonical translation model
+
+- **Scope: the request side now, the response and stream sides as Tasks
+  131 and 132.** Every loss the review found is on the request side, and
+  the request side could be replaced with the existing tests as the net.
+  Replacing the chat-shaped answer and the three stream translators in the
+  same night would have been a second and third refactor of the same
+  size without that net being as dense. Task 110 is marked done for what
+  D-024 calls stage 1; the record says plainly that answers and streams
+  still pass through chat objects.
+- **How it was kept safe.** The five pairwise translators were not
+  deleted but rebuilt as "reader, then writer". Their unit tests (300,
+  of which three were ported from the removed control table to the Ollama
+  writer) and the conformance suite (348) were otherwise not edited and
+  pass. Only
+  after that were the Messages and Responses codecs switched to hand the
+  canonical request to the Gemini and Ollama adapters. The matrix was
+  regenerated: one cell differs, Responses to Gemini with reasoning, where
+  the label is now `reasoning.effort(dropped)` (the client's field name).
+- **Readers keep, writers decide.** The Chat reader does not hoist system
+  messages or merge tool messages; the Anthropic writer does. The
+  Responses reader groups consecutive `function_call` items into one
+  model turn because that is what the client meant, not a target rule.
+- **One shared rewrite instead of three copies:** `flattenToolResults`
+  (text-only tool results, images moved to the next user turn, error flag
+  as a prefix) serves the chat, Gemini and Ollama writers.
+- **Two exceptions to "name the loss as the client named the field".**
+  A Messages `thinking` setting is reported as
+  `thinking_control(dropped)` because `thinking(dropped)` already means
+  that earlier thinking blocks were left out. And writers do not declare
+  thinking blocks or cache hints at all: the continuation guard already
+  does, and a second declaration would have doubled the header entry.
+- **Not turned on: anything new the model could now carry** (documents to
+  Gemini, `output_config` as a schema, `top_k` to Gemini and Ollama, the
+  reasoning effort as Gemini's thinking setting). Those change what a
+  model is sent and belong behind the model catalogue: Task 125. The
+  readers still keep a Messages `document` and `output_config` and a
+  Responses `input_file` and `text.format` under their names, so they
+  are declared as dropped exactly as before.
+- **Small behaviour changes that came with it,** all listed in the
+  changelog: five stop strings reach Gemini from a Messages client (four
+  before) and all reach Ollama; an image inside a Chat `tool` message is
+  carried into the Claude tool result; a `refusal` part and a part
+  without a type are now declared for Claude; an answer format of an
+  unknown type is declared for Gemini and Ollama; Gemini is not sent an
+  empty model turn; Ollama gets `system` for `developer`. The order of
+  entries in `x-aipp-transform` changed on some routes (the reasoning
+  entry now follows the other controls); no test depended on it.
+- **Wasted work left in on purpose:** for a Gemini or Ollama hop the
+  Messages and Responses codecs still build the chat body they no longer
+  send, because the provider request's `body` is read elsewhere: budget
+  admission estimates the cost from it and the content log records it
+  (as before, the log shows the chat form, not the Gemini body). Changing
+  those two readers is a separate step.
+- **Removed:** `droppedChatControls` and its control table, which the
+  Gemini and Ollama translators used; the readers and writers do that now.
+  Its three tests were kept and run against the Ollama writer.
+- **Checks:** unit tests added 48 (readers 18, writers and the shared
+  rewrite 21, visible changes 6, gateway handoff 3); eight mutations of
+  the new code, each failed at least one test, files restored; full gate
+  result in the task log row.
+
 ## Waiting for the owner
 
 - **A fast-tier OpenAI model for overflow (Task 130).** `openai/gpt-5-mini`
@@ -791,7 +854,8 @@ Structure and the per-surface table: `docs/architecture/gateway-structure.md`.
 - **Gemini drops the reasoning effort on translated requests (seen in
   Task 109, not changed).** The catalogue says Gemini 3 Flash reasons, so
   the effort now reaches the Gemini translator, which drops and declares
-  it. Mapping it to Gemini's thinking setting belongs to Task 110.
+  it. Mapping it to Gemini's thinking setting is a feature and belongs to
+  Task 125; Task 110 only moved the translation onto the canonical model.
 
 - **A Claude subscription token sent to `/v1/chat/completions` or
   `/v1/responses` is served on the API key without a warning** (seen

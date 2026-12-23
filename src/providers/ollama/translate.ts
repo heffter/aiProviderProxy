@@ -11,7 +11,18 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { droppedChatControls } from '../../protocols/openai-chat/translate.js';
+import {
+  PARALLEL_CALLS_TRANSFORM,
+  textOfParts,
+  vendorToolTransforms,
+  type CanonPart,
+  type CanonRequest,
+} from '../../protocols/canonical/model.js';
+import {
+  TOOL_RESULT_IMAGES_TRANSFORM,
+  flattenToolResults,
+} from '../../protocols/canonical/normalize.js';
+import { readChatBody } from '../../protocols/canonical/read-chat.js';
 
 /** An Ollama /api/chat request body (subset produced by translation). */
 export interface OllamaRequestBody {
@@ -36,14 +47,6 @@ export interface OllamaTranslation {
   transforms: string[];
 }
 
-/** The chat controls this translator maps; the rest are declared dropped. */
-const MAPPED_CONTROLS: ReadonlySet<string> = new Set([
-  'response_format',
-  'stop',
-]);
-
-const DATA_URL = /^data:[^;,]+;base64,(.*)$/s;
-
 interface OllamaMessage {
   role: string;
   content: string;
@@ -53,158 +56,159 @@ interface OllamaMessage {
   tool_call_id?: string;
 }
 
-interface ChatMessageLike {
-  role: string;
-  content?: unknown;
-  tool_calls?: Array<{
-    id?: string;
-    function?: { name?: string; arguments?: string };
-  }>;
-  tool_call_id?: string;
-}
-
-function textOf(content: unknown): string {
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    return content
-      .filter(
-        (p): p is { type?: string; text?: string } =>
-          p !== null && typeof p === 'object',
-      )
-      .filter((p) => p.type === 'text' && typeof p.text === 'string')
-      .map((p) => p.text as string)
-      .join('');
-  }
-  return '';
-}
-
 /** {@link translateChatToOllama} without the declared losses. */
 export function chatToOllamaRequest(body: unknown): OllamaRequestBody {
   return translateChatToOllama(body).body;
 }
 
 /**
- * The images of a chat message's content parts in Ollama's form, and the
- * text to add for what Ollama cannot be handed (Task 101). Ollama takes
- * images as base64 next to the text; before, they were left out without a
- * word. It does not fetch a web address, so a remote image stays in the text
- * as its URL. Any other part that is not text is named in `dropped`.
+ * Translate an OpenAI chat body into an Ollama /api/chat body: the Chat
+ * reader, then {@link writeOllama} (Task 110, D-024).
  */
-function partsOf(
-  content: unknown,
-  dropped: Set<string>,
-): { images: string[]; notes: string[] } {
-  const images: string[] = [];
-  const notes: string[] = [];
-  for (const raw of Array.isArray(content) ? (content as unknown[]) : []) {
-    if (raw === null || typeof raw !== 'object') {
-      continue;
-    }
-    const p = raw as {
-      type?: unknown;
-      image_url?: { url?: unknown } | string;
-    };
-    if (p.type === 'text') {
-      continue;
-    }
-    if (p.type !== 'image_url') {
-      dropped.add(typeof p.type === 'string' ? p.type : 'content_part');
-      continue;
-    }
-    const url =
-      typeof p.image_url === 'string' ? p.image_url : p.image_url?.url;
-    if (typeof url !== 'string') {
-      continue;
-    }
-    const data = DATA_URL.exec(url);
-    if (data) {
-      images.push(data[1]);
-    } else {
-      notes.push(`[image: ${url}]`);
-    }
-  }
-  return { images, notes };
+export function translateChatToOllama(body: unknown): OllamaTranslation {
+  const canon = readChatBody(body);
+  return writeOllama(
+    canon,
+    String((body as { model?: unknown } | null)?.model ?? ''),
+  );
 }
 
 /**
- * Translate an OpenAI chat body into an Ollama /api/chat body. What Ollama
- * has no place for is returned as transforms to declare (Task 101).
+ * What a turn says in Ollama's form (Task 101): its text, its images as
+ * base64 next to the text, and a note for what Ollama cannot be handed. It
+ * does not fetch a web address, so a remote image stays in the text as its
+ * URL. Any other part is named in `dropped`.
  */
-export function translateChatToOllama(body: unknown): OllamaTranslation {
-  const b = (body ?? {}) as {
-    model?: string;
-    messages?: ChatMessageLike[];
-    tools?: unknown[];
-    max_tokens?: number;
-    temperature?: number;
-    top_p?: number;
-    stream?: boolean;
-    stop?: unknown;
-    response_format?: {
-      type?: unknown;
-      json_schema?: { schema?: unknown };
-    } | null;
+function said(
+  parts: readonly CanonPart[],
+  dropped: Set<string>,
+): { content: string; images: string[] } {
+  const images: string[] = [];
+  const notes: string[] = [];
+  for (const part of parts) {
+    if (part.type === 'image') {
+      if (part.source.kind === 'base64') {
+        images.push(part.source.data);
+      } else {
+        notes.push(`[image: ${part.source.url}]`);
+      }
+    } else if (part.type === 'document' || part.type === 'other') {
+      // Reasoning of an earlier turn is left out as well; the continuation
+      // guard declares that (Task 38).
+      dropped.add(part.name);
+    }
+  }
+  return {
+    content: [textOfParts(parts), ...notes]
+      .filter((s) => s.length > 0)
+      .join('\n'),
+    images,
   };
-  const droppedParts = new Set<string>();
-  const messages: OllamaMessage[] = (b.messages ?? []).map((message) => {
-    const { images, notes } = partsOf(message.content, droppedParts);
-    const out: OllamaMessage = {
-      role: message.role,
-      content: [textOf(message.content), ...notes]
-        .filter((s) => s.length > 0)
-        .join('\n'),
-    };
-    if (images.length > 0) {
-      out.images = images;
-    }
-    if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
-      out.tool_calls = message.tool_calls.map((call) => {
-        let args: unknown = {};
-        try {
-          args = JSON.parse(call.function?.arguments ?? '{}');
-        } catch {
-          args = {};
-        }
-        return {
-          function: {
-            name: String(call.function?.name ?? ''),
-            arguments: args,
-          },
-        };
-      });
-    }
-    if (typeof message.tool_call_id === 'string') {
-      out.tool_call_id = message.tool_call_id;
-    }
-    return out;
-  });
+}
 
+/**
+ * Write a canonical request as an Ollama /api/chat body (Task 110).
+ *
+ * Ollama's chat API is close to OpenAI's: instructions are `system`
+ * messages, a tool result is a `tool` message of text (see
+ * `flattenToolResults`), tool-call arguments are an object, sampling
+ * controls stand under `options`. What Ollama has no place for is returned
+ * as transforms to declare (Task 101).
+ * @param model The model id Ollama takes.
+ */
+export function writeOllama(
+  source: CanonRequest,
+  model: string,
+): OllamaTranslation {
+  const flat = flattenToolResults(source);
+  const canon = flat.request;
+  const dropped = new Set<string>();
+  const messages: OllamaMessage[] = [];
+  if (canon.system.length > 0) {
+    messages.push({
+      role: 'system',
+      content: canon.system.map((part) => part.text).join('\n'),
+    });
+  }
+  for (const turn of canon.turns) {
+    const own: CanonPart[] = [];
+    for (const part of turn.parts) {
+      if (part.type === 'tool_result') {
+        messages.push({
+          role: 'tool',
+          content: textOfParts(part.parts, '\n'),
+          tool_call_id: part.callId,
+        });
+      } else {
+        own.push(part);
+      }
+    }
+    if (own.length === 0 && !turn.bare) {
+      continue;
+    }
+    const { content, images } = said(own, dropped);
+    const message: OllamaMessage = { role: turn.role, content };
+    if (images.length > 0) {
+      message.images = images;
+    }
+    const calls = own.filter((p) => p.type === 'tool_call');
+    if (calls.length > 0) {
+      message.tool_calls = calls.map((call) => ({
+        function: { name: call.name, arguments: call.input ?? {} },
+      }));
+    }
+    messages.push(message);
+  }
   const request: OllamaRequestBody = {
-    model: String(b.model ?? ''),
+    model,
     messages,
-    stream: b.stream === true,
+    stream: canon.stream,
   };
   const options: NonNullable<OllamaRequestBody['options']> = {};
-  if (typeof b.max_tokens === 'number') options.num_predict = b.max_tokens;
-  if (typeof b.temperature === 'number') options.temperature = b.temperature;
-  if (typeof b.top_p === 'number') options.top_p = b.top_p;
-  const stops = (Array.isArray(b.stop) ? b.stop : [b.stop]).filter(
-    (s): s is string => typeof s === 'string' && s.length > 0,
-  );
-  if (stops.length > 0) options.stop = stops;
+  if (canon.maxOutputTokens !== undefined) {
+    options.num_predict = canon.maxOutputTokens;
+  }
+  if (canon.temperature !== undefined) options.temperature = canon.temperature;
+  if (canon.topP !== undefined) options.top_p = canon.topP;
+  if (canon.stop.length > 0) options.stop = canon.stop;
   if (Object.keys(options).length > 0) request.options = options;
-  if (Array.isArray(b.tools) && b.tools.length > 0) request.tools = b.tools;
-  const format = b.response_format;
-  if (format?.type === 'json_schema' && format.json_schema?.schema) {
-    request.format = format.json_schema.schema;
-  } else if (format?.type === 'json_object' || format?.type === 'json_schema') {
+  const tools = canon.tools.flatMap((tool) =>
+    tool.kind === 'function'
+      ? [
+          {
+            type: 'function',
+            function: {
+              name: tool.name,
+              ...(tool.description !== undefined
+                ? { description: tool.description }
+                : {}),
+              parameters: tool.schema,
+            },
+          },
+        ]
+      : [],
+  );
+  if (tools.length > 0) request.tools = tools;
+  const output = canon.output;
+  if (output?.kind === 'json_schema' && output.schema) {
+    request.format = output.schema;
+  } else if (output?.kind === 'json_object' || output?.kind === 'json_schema') {
     request.format = 'json';
   }
+  const choice = canon.toolChoice;
   return {
     body: request,
     transforms: [
-      ...droppedChatControls(b as Record<string, unknown>, MAPPED_CONTROLS),
-      ...[...droppedParts].sort().map((kind) => `${kind}(dropped)`),
+      ...(flat.movedImages ? [TOOL_RESULT_IMAGES_TRANSFORM] : []),
+      ...vendorToolTransforms(canon.tools),
+      ...(canon.topK !== undefined ? ['top_k(dropped)'] : []),
+      ...(output?.kind === 'other' ? [`${output.label}(dropped)`] : []),
+      ...canon.extras.map((extra) => `${extra.label}(dropped)`),
+      ...(canon.reasoning ? [`${canon.reasoning.label}(dropped)`] : []),
+      // Ollama lets the model decide; any other choice is not carried.
+      ...(choice && choice.mode !== 'auto' ? ['tool_choice(dropped)'] : []),
+      ...(canon.parallelToolCalls === false ? [PARALLEL_CALLS_TRANSFORM] : []),
+      ...[...dropped].sort().map((kind) => `${kind}(dropped)`),
     ],
   };
 }
