@@ -1,0 +1,73 @@
+/**
+ * `aipp config`, `aipp content-log` and `aipp migrate-from-relayplane`:
+ * commands that read or write the configuration file.
+ *
+ * Split out of `cli.ts` (Task 114); behaviour and output are unchanged.
+ */
+
+import {
+  configHome,
+  loadConfig,
+  saveConfig,
+  safeStringify,
+  redactError,
+  migrateFromRelayplane,
+  formatMigrationResult,
+} from '../../config/index.js';
+import { contentLogDisclosure } from '../../ops/index.js';
+import { type CliIO } from '../shared.js';
+import { hasFlag } from '../args.js';
+
+export function cmdConfigShow(io: CliIO, file: string): number {
+  try {
+    const { config, warnings } = loadConfig(file);
+    for (const w of warnings) {
+      io.err(`warning: ${w}`);
+    }
+    io.out(safeStringify(config));
+    return 0;
+  } catch (err) {
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  }
+}
+
+export function cmdContentLog(args: string[], io: CliIO, file: string): number {
+  const sub = args[0];
+  if (sub !== 'on' && sub !== 'off' && sub !== 'status') {
+    io.err('usage: aipp content-log on|off|status');
+    return 2;
+  }
+  try {
+    const { config } = loadConfig(file);
+    if (sub === 'status') {
+      io.out(`content logging is ${config.contentLog.enabled ? 'on' : 'off'}`);
+      io.out(
+        contentLogDisclosure({
+          enabled: config.contentLog.enabled,
+          retentionDays: config.contentLog.retentionDays,
+          home: configHome(),
+        }),
+      );
+      return 0;
+    }
+    config.contentLog.enabled = sub === 'on';
+    saveConfig(config, file);
+    io.out(`content logging is now ${sub}`);
+    return 0;
+  } catch (err) {
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  }
+}
+
+export function cmdMigrate(args: string[], io: CliIO): number {
+  try {
+    const result = migrateFromRelayplane({ force: hasFlag(args, '--force') });
+    io.out(formatMigrationResult(result));
+    return 0;
+  } catch (err) {
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  }
+}

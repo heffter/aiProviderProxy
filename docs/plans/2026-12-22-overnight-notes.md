@@ -992,6 +992,27 @@ Committed in parts, each with the gate green.
     reference.
   - Only the OpenAI-compatible kind exists. An Anthropic-compatible kind
     would be the next one; not built, no one asked for it.
+- **CLI split.** `cli.ts` (2510 lines) is now the command list, help and
+  dispatch (about 210 lines); the commands are in ten modules under
+  `src/cli/commands/`. The move was done by a script that cuts the
+  declarations out of the file with the TypeScript parser and only adds
+  `export` and imports; a second script confirmed that all 68 declarations
+  are in the new files with identical text. Names that were importable
+  from `cli.ts` still are.
+- **One option reader, two modes.** `src/cli/args.ts` has a strict reader
+  (`parseOptions`) for the six commands that refuse unknown arguments, and
+  the lenient lookups (`flagValue`, `hasFlag`) for the commands that
+  ignore them. I did not make the lenient commands strict: that would
+  refuse command lines that work today, and the task said behaviour
+  unchanged. Making every command strict is a possible follow-up and a
+  small breaking change; it is the owner's call. To pin the behaviour I
+  wrote 61 argument lists as tests against the old loops first, then
+  swapped the reader; they pass unchanged. Two things I know differ, both
+  in input that was already wrong: `--surface toString` (a property name
+  of every object) was accepted by `policy explain` and is now refused,
+  and `budget release <id> --reason a --reason` (option repeated, second
+  time with no value) is now refused where it used to take no reason and
+  be refused for that instead. The outcome of the second is the same.
 - **A build defect of mine, found and fixed here.** Since Task 109
   (`90c808e`) `npm run build` exited with code 2: a JSON import in
   `src/models/shipped.ts` used an import attribute, which the production

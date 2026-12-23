@@ -6,6 +6,14 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- The CLI source is one module per command group (Task 114):
+  `src/cli/cli.ts` went from about 2500 lines to the command list, the
+  help text and the dispatch; the commands are in `src/cli/commands/`, and
+  `src/cli/args.ts` is the one place options are read, replacing six
+  hand-written readers. Each command still picks its own subcommand. No command, option or output changed: the
+  declarations were moved by a script and compared with the original, and
+  `test/cli/args-behaviour.test.ts` (61 argument lists, written against
+  the old loops first) passes unchanged.
 - A provider can be defined in the configuration (Task 114):
   `providers.<id>.kind: "openai-compatible"` with a `baseUrl` registers a
   provider that speaks Chat Completions, with optional `displayName`,
