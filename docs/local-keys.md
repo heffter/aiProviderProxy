@@ -219,9 +219,9 @@ the policy of its surface; `aipp doctor` warns about that.
 | `server.localKeys.mode`  | `"optional"` | `off`, `optional` or `required`; see above. Needs a restart.         |
 | `proxy.clientKey`        | `null`       | The key the proxy presents for requests without one. Inline or a credential reference (`{"type":"env","name":"AIPP_PROXY_KEY"}`). |
 
-## Not built yet
+## Why connect does not write the key
 
-- `aipp connect claude` writing the key. It would put the key in clear text
-  in Claude Code's settings file, which is the owner's decision (Task 135).
-  In proxy mode set `proxy.clientKey` instead: the proxy presents the key.
-  `aipp connect codex --key-env NAME` writes only the variable's name.
+`aipp connect claude` does not put a local key into Claude Code's settings
+(decided 2026-12-23): the file is plain text, and aipp does not write its
+gateway token there either. Through the aipp proxy, set `proxy.clientKey`
+instead. `aipp connect codex --key-env NAME` writes only the variable's name.

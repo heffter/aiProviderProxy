@@ -1758,11 +1758,8 @@ Committed in parts, each with the gate green.
   `chatUsageToCanonical`, `glmReasoningToAnthropicBlock`. Removing them
   deletes tests, so I left them.
 
-- Task 135: may `aipp connect claude` write the local key in clear text into
-  Claude Code's settings? Not built. aipp already refuses to write the
-  gateway token that way, and in proxy mode `proxy.clientKey` does the same
-  job without it. My recommendation is to leave it out and close the task.
-
+- **Decided 2026-12-23 (Task 135):** `aipp connect claude` does not write a
+  local key. Closed.
 - Task 124: choose `conformance.targets`, look at the plan, and approve the
   first paid run.
 
