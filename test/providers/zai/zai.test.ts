@@ -19,6 +19,18 @@ function adapter() {
   return createZaiAdapter({ env: { ZAI_API_KEY: 'zk' } as NodeJS.ProcessEnv });
 }
 
+describe('reasoning text of an unstreamed answer (Task 138)', () => {
+  it('is read from either field, reasoning_content first', () => {
+    const read = (message: unknown) =>
+      extractGlmReasoningContent({ choices: [{ message }] });
+    expect(read({ reasoning: 'b' })).toBe('b');
+    expect(read({ reasoning_content: 'a', reasoning: 'b' })).toBe('a');
+    expect(read({ reasoning_content: '', reasoning: 'b' })).toBe('b');
+    expect(read({ reasoning: { effort: 'low' } })).toBeUndefined();
+    expect(read(undefined)).toBeUndefined();
+  });
+});
+
 describe('adapter conformance', () => {
   it('satisfies the ProviderAdapter contract', () => {
     assertAdapterConformance(adapter());

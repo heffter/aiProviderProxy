@@ -55,7 +55,8 @@ Ground rules kept overnight:
 | 122  | Done, with three parts left as tasks 135-137. Local keys: `aipp key create|list|revoke`, the `x-aipp-key` header, label on usage (history, dashboard data, Tokemetry), model allowlist (403), daily and monthly budget per key (429), `server.localKeys.mode` optional by default, `proxy.clientKey`. 38 tests plus proxy, council and pass-through checks. 28 mutations: 25 caught at once; of the 3 survivors one was a branch with no effect (removed) and two were closed with tests. Not tried against the running gateway. | `436198b` |
 | 123  | Done. Dashboard v2: budget and overflow, local keys, sessions with a timeline, live tail, the route a request took, content while content logging is on, dead letters with a redrive button. Six new data routes. 36 tests, 26 mutations (25 caught at once, one closed by fixing a test). Checked by running the page's script against a fake page, not in a browser. | `c1a19ca` |
 | 124  | Done, never run live. Conformance probe, off by default with no targets: five checks per model, priced first and held to an approved amount. 59 tests, 12 mutations (11 caught, one was a duplicate close, removed). The first paid run is the owner's decision. | `631d222` |
-| 125  | Done. Schemas, PDFs and URL images on translated routes; new matrix row and OpenAI column. Wire formats checked in the providers' documentation, not against live providers. | (this commit) |
+| 125  | Done. Schemas, PDFs and URL images on translated routes; new matrix row and OpenAI column. Wire formats checked in the providers' documentation, not against live providers. | `a43a031` |
+| 138  | Done. Reasoning text in unstreamed Messages answers from every chat provider, not Z.ai only. | (this commit) |
 
 ## Decisions taken
 

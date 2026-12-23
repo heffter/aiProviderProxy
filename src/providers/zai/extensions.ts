@@ -95,22 +95,24 @@ export function extractGlmUsageExtras(usage: unknown): Record<string, number> {
   return extras;
 }
 
-/** Read the reasoning text from the first choice (message or delta). */
+/**
+ * Read the reasoning text from the first choice (message or delta). The
+ * field is GLM's `reasoning_content`, which other chat providers took over,
+ * or `reasoning`; the stream decoder reads the same two in the same order.
+ */
 export function extractGlmReasoningContent(body: unknown): string | undefined {
   const choice = (body as { choices?: Array<Record<string, unknown>> })
     ?.choices?.[0];
   if (!choice) {
     return undefined;
   }
-  const fromMessage = (choice.message as { reasoning_content?: unknown })
-    ?.reasoning_content;
-  if (typeof fromMessage === 'string' && fromMessage.length > 0) {
-    return fromMessage;
-  }
-  const fromDelta = (choice.delta as { reasoning_content?: unknown })
-    ?.reasoning_content;
-  if (typeof fromDelta === 'string' && fromDelta.length > 0) {
-    return fromDelta;
+  type Said = { reasoning_content?: unknown; reasoning?: unknown } | undefined;
+  for (const said of [choice.message as Said, choice.delta as Said]) {
+    for (const text of [said?.reasoning_content, said?.reasoning]) {
+      if (typeof text === 'string' && text.length > 0) {
+        return text;
+      }
+    }
   }
   return undefined;
 }

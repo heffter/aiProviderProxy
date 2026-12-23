@@ -6,6 +6,9 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- An unstreamed Messages answer carries the model's reasoning text from any
+  chat provider that reports it, as a streamed one does; it was Z.ai only
+  (Task 138).
 - Structured output, documents and images at a web address on translated
   routes (Task 125). A JSON schema and an inline PDF now reach Gemini,
   Claude (from Chat clients), OpenAI and OpenRouter, a schema also Ollama,

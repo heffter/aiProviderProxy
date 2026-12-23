@@ -389,10 +389,10 @@ describe("the provider's reasoning text", () => {
     },
   );
 
-  it('reaches a Messages client from GLM, and nobody else', () => {
+  it('reaches a Messages client from a chat provider, and nobody else', () => {
     expect(reaches).toEqual({
       'Messages to chat': true,
-      'Messages to OpenAI chat': false,
+      'Messages to OpenAI chat': true,
       'Messages to Gemini': false,
       'Messages to Ollama': false,
       'Chat to Anthropic': false,
@@ -589,9 +589,9 @@ function matrixMarkdown(): string {
     'The reasoning row is about the request control. The reasoning text in an',
     'answer is passed on in one case only: a Messages client gets it as a',
     'thinking block without a signature when an OpenAI-compatible provider',
-    'reports it as `reasoning_content`; in an answer that is not streamed, from',
-    'Z.ai (GLM) only. Reasoning text from Gemini or Ollama, and any reasoning',
-    'text on the Chat Completions and Responses surfaces, is not passed on.',
+    'reports it as `reasoning_content` or `reasoning`. Reasoning text from Gemini',
+    'or Ollama, and any reasoning text on the Chat Completions and Responses',
+    'surfaces, is not passed on.',
     '',
     'Structured output and documents reach a chat provider only where its own',
     'documentation says the endpoint takes them and the model catalogue says the',

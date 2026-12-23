@@ -3000,9 +3000,10 @@ export class Gateway {
                       : parsedResponse.body,
                     hop.model,
                   );
-              // GLM reasoning: surface reasoning_content as a leading (unsigned) thinking
-              // block on the translated Anthropic message (subtask 9.3).
-              if (!verbatim && hop.provider === 'zai') {
+              // The model's reasoning text becomes a leading (unsigned)
+              // thinking block, from any chat provider that reports it, as
+              // on a streamed answer (subtask 9.3, Task 138).
+              if (!verbatim) {
                 const block = glmReasoningToAnthropicBlock(
                   extractGlmReasoningContent(parsedResponse.body),
                 );
