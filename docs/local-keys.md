@@ -167,6 +167,30 @@ label's spend for the day and month.
 A council run (`POST /api/council`) is recorded under the caller's key,
 and so is each request the council makes for it.
 
+## A tool policy per key
+
+With [tool authorization](configuration.md) on, `tools.clients` gives a key
+its own policy by label:
+
+```json
+{
+  "server": { "localKeys": { "mode": "required" } },
+  "tools": {
+    "enabled": true,
+    "activePacks": ["code"],
+    "clients": { "nightly-script": { "packs": ["read-only"] } }
+  }
+}
+```
+
+The entry goes before the one for the client surface, field by field: a key
+with only `packs` keeps the surface's `agent`. For a key with an entry the
+gateway reads no `X-Task-Type` or `X-Agent-Id` header, even with
+`tools.trustClientHeaders` on.
+
+Set the mode to `required`. Otherwise a client can leave its key out and gets
+the policy of its surface; `aipp doctor` warns about that.
+
 ## Configuration
 
 | Key                      | Default      | Meaning                                                              |
@@ -178,4 +202,3 @@ and so is each request the council makes for it.
 
 - `aipp connect` writing the key into a client's settings (Task 135).
 - A routing preset per key (Task 136).
-- Using the key's label as the identity of the tool policy (Task 137).

@@ -56,7 +56,8 @@ Ground rules kept overnight:
 | 123  | Done. Dashboard v2: budget and overflow, local keys, sessions with a timeline, live tail, the route a request took, content while content logging is on, dead letters with a redrive button. Six new data routes. 36 tests, 26 mutations (25 caught at once, one closed by fixing a test). Checked by running the page's script against a fake page, not in a browser. | `c1a19ca` |
 | 124  | Done, never run live. Conformance probe, off by default with no targets: five checks per model, priced first and held to an approved amount. 59 tests, 12 mutations (11 caught, one was a duplicate close, removed). The first paid run is the owner's decision. | `631d222` |
 | 125  | Done. Schemas, PDFs and URL images on translated routes; new matrix row and OpenAI column. Wire formats checked in the providers' documentation, not against live providers. | `a43a031` |
-| 138  | Done. Reasoning text in unstreamed Messages answers from every chat provider, not Z.ai only. | (this commit) |
+| 138  | Done. Reasoning text in unstreamed Messages answers from every chat provider, not Z.ai only. | `34428ef` |
+| 137  | Done. `tools.clients.<label>`: a tool policy per local key, which a client header cannot change. | (this commit) |
 
 ## Decisions taken
 
@@ -1678,6 +1679,16 @@ Committed in parts, each with the gate green.
 - **Found on the way:** unstreamed answers pass on reasoning text from Z.ai
   only, streamed ones from every chat provider. The matrix text claimed
   both; corrected, and a follow-up task opened.
+
+### Task 137: tool policy per local key
+
+- The task text assumed the policy came from `x-aipp-agent`. Since Task 112
+  it comes from the configuration per surface, so this adds an entry per
+  key label in front of that, in the same form.
+- **The policy sits in the configuration, not in the key file**, beside the
+  packs it names. Neither can be changed by a request.
+- **Limit:** with local keys optional (the default), a client can leave its
+  key out and get its surface's policy. `aipp doctor` warns about it.
 
 ## Waiting for the owner
 

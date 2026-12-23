@@ -615,6 +615,63 @@ function gateway(setup: (config: Config) => void = () => undefined) {
   return { runtime, sent, warnings, messages };
 }
 
+describe('the tool policy of a local key (Task 137)', () => {
+  const bodies: Array<[string, Record<string, unknown>]> = [
+    [
+      '/v1/messages',
+      {
+        max_tokens: 16,
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [{ name: 'Bash', input_schema: { type: 'object' } }],
+      },
+    ],
+    [
+      '/v1/chat/completions',
+      {
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [{ type: 'function', function: { name: 'Bash' } }],
+      },
+    ],
+    [
+      '/v1/responses',
+      { input: 'hi', tools: [{ type: 'function', name: 'Bash' }] },
+    ],
+  ];
+
+  it.each(bodies)(
+    'holds on %s, whatever the client sends',
+    async (url, body) => {
+      const { key } = createLocalKey(home, 'script');
+      const { runtime, sent } = gateway((config) => {
+        config.tools.enabled = true;
+        config.tools.activePacks = ['code'];
+        config.tools.trustClientHeaders = true;
+        config.tools.clients = { script: { packs: ['search'] } };
+      });
+      const send = async (headers: Record<string, string>) =>
+        runtime.gateway.handle({
+          method: 'POST',
+          url,
+          headers: { 'content-type': 'application/json', ...headers },
+          body: JSON.stringify({ model: 'claude-sonnet-4', ...body }),
+        });
+      try {
+        const refused = await send({
+          [LOCAL_KEY_HEADER]: key,
+          'x-task-type': 'code',
+          'x-aipp-agent': 'admin',
+        });
+        expect(refused.status).toBe(403);
+        expect(sent).toEqual([]);
+        // Without the key the surface's policy allows the tool.
+        expect((await send({})).status).not.toBe(403);
+      } finally {
+        await runtime.stop();
+      }
+    },
+  );
+});
+
 describe('a request with a local key', () => {
   it('is served, recorded under the label, and the key goes no further', async () => {
     const { key } = createLocalKey(home, 'codex');

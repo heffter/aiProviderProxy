@@ -658,6 +658,7 @@ loses them. Check what a client sends before turning enforcement on.
 | `tools.activePacks`               | `[]`    | Packs active for every request (built-in or custom).                                     |
 | `tools.agent`                     | unset   | The `tools.agents` entry applied to every request.                                       |
 | `tools.surfaces.<surface>`        | `{}`    | `{ packs, agent }` for `anthropic_messages`, `openai_responses` or `openai_chat`; a field given here replaces the general one for that surface. |
+| `tools.clients.<label>` | `{}` | `{ packs, agent }` for requests with the local key of that label. Goes before the surface's entry, field by field, and the client's own headers are not read. Set `server.localKeys.mode` to `required`, or a client can leave its key out. |
 | `tools.trustClientHeaders`        | `false` | Also read `X-Task-Type` (a pack to add) and `X-Agent-Id` (an agent entry) from the request. This lets the client choose its own policy; leave it off unless every client is yours. |
 | `tools.packs`                     | `[]`    | Custom packs; overlay (and may override) the built-in packs by name. Entry fields below. |
 | `tools.agents`                    | `{}`    | Map from agent id to its auth config.                                                    |

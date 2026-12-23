@@ -2671,6 +2671,7 @@ export class Gateway {
         header(request.headers, 'x-claude-code-session-id') ?? '',
         requestedTools,
         'anthropic_messages',
+        request.client?.label,
       );
       if (decision.action === 'reject') {
         const attempt = ctx.startAttempt({
@@ -3277,6 +3278,7 @@ export class Gateway {
         sessionId ?? '',
         requestedTools,
         'openai_responses',
+        request.client?.label,
       );
       if (decision.action === 'reject') {
         const attempt = ctx.startAttempt({
@@ -3912,6 +3914,7 @@ export class Gateway {
         sessionId ?? '',
         requestedTools,
         'openai_chat',
+        request.client?.label,
       );
       if (decision.action === 'reject') {
         const attempt = ctx.startAttempt({

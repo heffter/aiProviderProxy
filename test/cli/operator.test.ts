@@ -189,6 +189,17 @@ describe('doctorReport', () => {
       'WARN tools.trustClientHeaders is on: a client chooses its own tool policy',
     );
     config.tools.trustClientHeaders = false;
+    // Task 137: a policy per key holds only when every client needs a key.
+    config.tools.clients = { script: { packs: ['search'] } };
+    expect(doctorReport(config, ctx()).lines.join('\n')).toContain(
+      'WARN tools.clients has entries but server.localKeys.mode is not "required"',
+    );
+    config.server.localKeys.mode = 'required';
+    expect(doctorReport(config, ctx()).lines.join('\n')).not.toContain(
+      'tools.clients has entries',
+    );
+    config.server.localKeys.mode = 'optional';
+    config.tools.clients = {};
     expect(doctorReport(config, ctx()).warnings).toBe(
       doctorReport(defaultConfig(), ctx()).warnings,
     );

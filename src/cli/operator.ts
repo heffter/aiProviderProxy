@@ -463,6 +463,14 @@ export function doctorReport(config: Config, ctx: DoctorContext): Report {
     for (const problem of authorizer.configProblems()) {
       warn(problem);
     }
+    if (
+      Object.keys(config.tools.clients).length > 0 &&
+      config.server.localKeys.mode !== 'required'
+    ) {
+      warn(
+        'tools.clients has entries but server.localKeys.mode is not "required": a client that leaves its key out gets the policy of its surface instead',
+      );
+    }
     if (config.tools.trustClientHeaders) {
       warn(
         'tools.trustClientHeaders is on: a client chooses its own tool policy with the X-Task-Type and X-Agent-Id headers',

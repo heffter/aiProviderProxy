@@ -6,6 +6,9 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Tool policy per local key (Task 137): `tools.clients.<label>` selects the
+  packs and agent entry for one client, before its surface's entry, and
+  whatever headers the client sends. See `docs/local-keys.md`.
 - An unstreamed Messages answer carries the model's reasoning text from any
   chat provider that reports it, as a streamed one does; it was Z.ai only
   (Task 138).

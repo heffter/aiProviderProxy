@@ -1450,6 +1450,12 @@ export const toolsSchema = z
       .strict()
       .prefault({}),
     /**
+     * A selection per local-key label (Task 137), which goes before the
+     * surface's. A client can leave its key out unless
+     * `server.localKeys.mode` is `required`.
+     */
+    clients: z.record(z.string().min(1), toolSelectionSchema).prefault({}),
+    /**
      * Also let the request choose: `X-Task-Type` names a pack to add and
      * `X-Agent-Id` an `agents` entry. Off by default, because the client
      * the policy restricts writes those headers.

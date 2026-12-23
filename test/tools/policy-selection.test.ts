@@ -99,8 +99,73 @@ describe('who chooses the policy', () => {
     const a = authz({ activePacks: ['code'], trustClientHeaders: true });
     const d = decide(a, ['Bash', 'web_search'], { 'x-task-type': 'search' });
     expect(d.action).toBe('allow');
-    expect(a.readsClientHeaders).toBe(true);
-    expect(authz().readsClientHeaders).toBe(false);
+    expect(a.readsClientHeaders()).toBe(true);
+    expect(authz().readsClientHeaders()).toBe(false);
+  });
+
+  it('puts the entry of a local key first, field by field (Task 137)', () => {
+    const agents = {
+      careful: {
+        allowPacks: [],
+        denyPacks: [],
+        toolOverrides: { Bash: 'deny' as const },
+      },
+    };
+    const a = authz({
+      activePacks: ['code'],
+      agents,
+      surfaces: { openai_chat: { packs: ['code', 'search'] } },
+      clients: {
+        script: { packs: ['search'] },
+        nothing: { packs: [] },
+        reviewer: { agent: 'careful' },
+      },
+    });
+    const allowed = (client: string | undefined, tools: string[]) =>
+      decideToolEnforcement(a, {}, 's', tools, 'openai_chat', client).result
+        .allowed;
+    const tools = ['Bash', 'Edit', 'web_search'];
+    expect(allowed('script', tools)).toEqual(['web_search']);
+    expect(allowed('nothing', tools)).toEqual([]);
+    // Only the agent entry is the key's own; the packs are the surface's.
+    expect(allowed('reviewer', tools)).toEqual(['Edit', 'web_search']);
+    // No key, or a key without an entry: the surface decides.
+    expect(allowed(undefined, tools)).toEqual(tools);
+    expect(allowed('other', tools)).toEqual(tools);
+    expect(allowed('constructor', tools)).toEqual(tools);
+  });
+
+  it('reads no header of a client whose key has an entry (Task 137)', () => {
+    const a = authz({
+      trustClientHeaders: true,
+      agents: {
+        all: {
+          allowPacks: ['code'],
+          denyPacks: [],
+          toolOverrides: { Bash: 'allow' as const },
+        },
+      },
+      clients: { script: { packs: ['search'] } },
+    });
+    const headers = { 'x-task-type': 'code', 'x-agent-id': 'all' };
+    const act = (client?: string) =>
+      decideToolEnforcement(a, headers, 's', ['Bash'], undefined, client)
+        .action;
+    expect(act('script')).toBe('reject');
+    expect(act('other')).toBe('allow');
+    expect(act()).toBe('allow');
+  });
+
+  it('reports a key entry that names what does not exist (Task 137)', () => {
+    expect(
+      authz({
+        activePacks: ['code'],
+        clients: { script: { packs: ['none'], agent: 'nobody' } },
+      }).configProblems(),
+    ).toEqual([
+      'tools.clients.script: there is no tool pack "none"',
+      'tools.clients.script: there is no tools.agents entry "nobody"',
+    ]);
   });
 });
 

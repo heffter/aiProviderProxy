@@ -16,8 +16,9 @@
  *   4. explicit deny list (always wins)
  *
  * Which packs and which agent entry apply is decided by the gateway's
- * configuration (Task 112): `activePacks` and `agent`, or the entry for
- * the client surface the request came in on. The `X-Task-Type` and
+ * configuration (Task 112): `activePacks` and `agent`, the entry for the
+ * client surface the request came in on, or the entry for the local key it
+ * presented (Task 137). The `X-Task-Type` and
  * `X-Agent-Id` request headers are read only when `trustClientHeaders` is
  * set, because a header is written by the client the policy restricts.
  *
@@ -26,8 +27,8 @@
  *
  * EXPERIMENTAL. This layer limits which tools a request may offer the
  * model. It is not a sandbox: it cannot see what a tool does, and it
- * knows the client only by the surface it uses until per-tool local keys
- * exist.
+ * knows the client only by its local key, or by the surface it uses when
+ * it presented none.
  */
 
 /** Effective per-tool policy after resolution. */
@@ -102,6 +103,11 @@ export interface ToolAuthorizerConfig {
   agent?: string;
   /** A selection per client surface; replaces the two fields above for it. */
   surfaces?: Partial<Record<ToolSurface, ToolSelection>>;
+  /**
+   * A selection per local-key label (Task 137); goes before the surface's.
+   * The request headers have no say for a key listed here.
+   */
+  clients?: Record<string, ToolSelection>;
   /**
    * Also read `X-Task-Type` (a pack) and `X-Agent-Id` (an agent entry)
    * from the request. Off by default: the client would choose its own
@@ -234,6 +240,7 @@ export class ToolAuthorizer {
   private readonly denyList: readonly string[];
   private readonly selection: ToolSelection;
   private readonly surfaces: Partial<Record<ToolSurface, ToolSelection>>;
+  private readonly clients: Map<string, ToolSelection>;
   private readonly trustClientHeaders: boolean;
 
   constructor(config: ToolAuthorizerConfig) {
@@ -243,6 +250,7 @@ export class ToolAuthorizer {
       ...(config.agent ? { agent: config.agent } : {}),
     };
     this.surfaces = config.surfaces ?? {};
+    this.clients = new Map(Object.entries(config.clients ?? {}));
     this.trustClientHeaders = config.trustClientHeaders === true;
     this.agents = config.agents ?? {};
     this.denyList = config.denyList ?? [];
@@ -265,23 +273,32 @@ export class ToolAuthorizer {
     return [...this.packs.values()];
   }
 
-  /** Whether the request headers take part in choosing the policy. */
-  get readsClientHeaders(): boolean {
-    return this.trustClientHeaders;
+  /**
+   * Whether the request headers take part in choosing the policy: never for
+   * a local key with an entry of its own.
+   */
+  readsClientHeaders(client?: string): boolean {
+    return (
+      this.trustClientHeaders &&
+      !(client !== undefined && this.clients.has(client))
+    );
   }
 
   /**
-   * The packs and agent entry the configuration gives a surface: its own
-   * entry when there is one, else the general selection. An entry replaces
-   * the general one field by field.
+   * The packs and agent entry the configuration gives a request: those of
+   * its local key's entry, else of its surface's, else the general
+   * selection, field by field.
+   * @param client The label of the local key the request presented.
    */
   selectionFor(
     surface?: ToolSurface,
+    client?: string,
   ): Required<Pick<ToolSelection, 'packs'>> & ToolSelection {
+    const key = client !== undefined ? this.clients.get(client) : undefined;
     const own = surface ? this.surfaces[surface] : undefined;
-    const agent = own?.agent ?? this.selection.agent;
+    const agent = key?.agent ?? own?.agent ?? this.selection.agent;
     return {
-      packs: own?.packs ?? this.selection.packs ?? [],
+      packs: key?.packs ?? own?.packs ?? this.selection.packs ?? [],
       ...(agent ? { agent } : {}),
     };
   }
@@ -301,6 +318,12 @@ export class ToolAuthorizer {
         ([surface, selection]): [string, ToolSelection] => [
           `tools.surfaces.${surface}`,
           selection ?? {},
+        ],
+      ),
+      ...[...this.clients].map(
+        ([label, selection]): [string, ToolSelection] => [
+          `tools.clients.${label}`,
+          selection,
         ],
       ),
     ];
@@ -482,8 +505,8 @@ function headerValue(
 
 /**
  * Build a {@link ToolAuthContext} for a request: the packs and agent entry
- * the configuration selects for its surface, and, only when the authorizer
- * is set to trust them, the `X-Task-Type` and `X-Agent-Id` headers.
+ * the configuration selects for its local key or surface, and, only when the
+ * authorizer is set to trust them and the key has no entry, the `X-Task-Type` and `X-Agent-Id` headers.
  */
 export function extractToolContext(
   headers: Record<string, string | string[] | undefined>,
@@ -491,9 +514,10 @@ export function extractToolContext(
   requestedTools: string[],
   authorizer: ToolAuthorizer,
   surface?: ToolSurface,
+  client?: string,
 ): ToolAuthContext {
-  const selection = authorizer.selectionFor(surface);
-  const fromClient = authorizer.readsClientHeaders;
+  const selection = authorizer.selectionFor(surface, client);
+  const fromClient = authorizer.readsClientHeaders(client);
   const taskType = fromClient ? headerValue(headers, 'x-task-type') : undefined;
   const agentId =
     (fromClient ? headerValue(headers, 'x-agent-id') : undefined) ??
@@ -533,6 +557,7 @@ export function decideToolEnforcement(
   sessionId: string,
   requestedTools: string[],
   surface?: ToolSurface,
+  client?: string,
 ): ToolEnforcementDecision {
   const ctx = extractToolContext(
     headers,
@@ -540,6 +565,7 @@ export function decideToolEnforcement(
     requestedTools,
     authorizer,
     surface,
+    client,
   );
   const result = authorizer.checkTools(ctx);
   if (result.denied.length === 0) {

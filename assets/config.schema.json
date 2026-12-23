@@ -4087,6 +4087,29 @@
           },
           "additionalProperties": false
         },
+        "clients": {
+          "default": {},
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "packs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "agent": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
         "trustClientHeaders": {
           "default": false,
           "type": "boolean"
