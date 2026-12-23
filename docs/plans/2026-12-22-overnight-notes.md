@@ -57,7 +57,8 @@ Ground rules kept overnight:
 | 124  | Done, never run live. Conformance probe, off by default with no targets: five checks per model, priced first and held to an approved amount. 59 tests, 12 mutations (11 caught, one was a duplicate close, removed). The first paid run is the owner's decision. | `631d222` |
 | 125  | Done. Schemas, PDFs and URL images on translated routes; new matrix row and OpenAI column. Wire formats checked in the providers' documentation, not against live providers. | `a43a031` |
 | 138  | Done. Reasoning text in unstreamed Messages answers from every chat provider, not Z.ai only. | `34428ef` |
-| 137  | Done. `tools.clients.<label>`: a tool policy per local key, which a client header cannot change. | (this commit) |
+| 137  | Done. `tools.clients.<label>`: a tool policy per local key, which a client header cannot change. | `83e2041` |
+| 135  | Codex part done: `aipp connect codex --key-env NAME`. The Claude Code part waits for the owner. | (this commit) |
 
 ## Decisions taken
 
@@ -1691,6 +1692,11 @@ Committed in parts, each with the gate green.
   key out and get its surface's policy. `aipp doctor` warns about it.
 
 ## Waiting for the owner
+
+- Task 135: may `aipp connect claude` write the local key in clear text into
+  Claude Code's settings? Not built. aipp already refuses to write the
+  gateway token that way, and in proxy mode `proxy.clientKey` does the same
+  job without it. My recommendation is to leave it out and close the task.
 
 - Task 124: choose `conformance.targets`, look at the plan, and approve the
   first paid run.

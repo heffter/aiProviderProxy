@@ -10,6 +10,7 @@ aipp connect claude                       # user scope, through the aipp proxy
 aipp connect claude --project             # this repository: .claude/settings.local.json
 aipp connect claude --base-url [--project] # the older ANTHROPIC_BASE_URL mode
 aipp connect codex                        # ~/.codex/config.toml
+aipp connect codex --key-env AIPP_KEY     # and present the local key in that variable
 aipp connect --status          # what each tool points at now
 aipp disconnect claude         # put back what was there before
 aipp disconnect codex

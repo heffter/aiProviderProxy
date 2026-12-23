@@ -200,5 +200,8 @@ the policy of its surface; `aipp doctor` warns about that.
 
 ## Not built yet
 
-- `aipp connect` writing the key into a client's settings (Task 135).
+- `aipp connect claude` writing the key. It would put the key in clear text
+  in Claude Code's settings file, which is the owner's decision (Task 135).
+  In proxy mode set `proxy.clientKey` instead: the proxy presents the key.
+  `aipp connect codex --key-env NAME` writes only the variable's name.
 - A routing preset per key (Task 136).

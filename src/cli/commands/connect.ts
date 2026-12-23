@@ -15,6 +15,7 @@ import {
 } from '../../ops/index.js';
 import {
   ConnectError,
+  ENV_NAME,
   claudeBaseUrl,
   claudeProxySettingsFile,
   claudeProxyUrl,
@@ -51,7 +52,7 @@ import {
 import { homedir } from 'node:os';
 import { isLoopbackHost } from '../../config/loader.js';
 import { type CliIO, type CliDeps } from '../shared.js';
-import { flagValue, parseOptions } from '../args.js';
+import { flagValue, lastValue, parseOptions } from '../args.js';
 
 /**
  * `aipp proxy init [--rotate]` and `aipp proxy status` (Task 82): the Claude
@@ -125,7 +126,7 @@ export async function cmdProxy(
 }
 
 const CONNECT_USAGE =
-  'usage: aipp connect claude [--project] [--base-url] | aipp connect codex | aipp connect --status\n' +
+  'usage: aipp connect claude [--project] [--base-url] | aipp connect codex [--key-env NAME] | aipp connect --status\n' +
   '       aipp disconnect claude [--project] | aipp disconnect codex';
 
 /** A host for a URL: IPv6 literals go in brackets. */
@@ -197,7 +198,9 @@ export async function cmdConnect(
   const tool = args[0] as ConnectTool | '--status' | undefined;
   const options = parseOptions(args.slice(1), {
     flags: ['--project', '--base-url'],
+    values: { '--key-env': (raw) => ENV_NAME.test(raw ?? '') },
   });
+  const keyEnv = options ? lastValue(options, '--key-env') : undefined;
   const project = options?.flags.has('--project') === true;
   const baseUrlMode = options?.flags.has('--base-url') === true;
   if (
@@ -206,6 +209,7 @@ export async function cmdConnect(
       !(connect && tool === '--status')) ||
     !options ||
     (project && tool !== 'claude') ||
+    (keyEnv !== undefined && (tool !== 'codex' || !connect)) ||
     (baseUrlMode && (tool !== 'claude' || !connect))
   ) {
     io.err(CONNECT_USAGE);
@@ -317,7 +321,7 @@ export async function cmdConnect(
       io,
       tool === 'claude'
         ? connectClaude(paths, url, project)
-        : connectCodex(paths, url),
+        : connectCodex(paths, url, keyEnv),
     );
     return 0;
   } catch (err) {

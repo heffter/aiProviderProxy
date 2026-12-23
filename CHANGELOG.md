@@ -6,6 +6,8 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- `aipp connect codex --key-env NAME` has Codex present a local key read
+  from an environment variable; the key itself is not written (Task 135).
 - Tool policy per local key (Task 137): `tools.clients.<label>` selects the
   packs and agent entry for one client, before its surface's entry, and
   whatever headers the client sends. See `docs/local-keys.md`.

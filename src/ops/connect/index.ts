@@ -29,6 +29,10 @@ import {
   PROJECT_HEADER,
   projectFromHeader,
 } from '../../routing/data-region.js';
+import { LOCAL_KEY_HEADER } from '../../clients/local-keys.js';
+
+/** The name of an environment variable, as `--key-env` takes it. */
+export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** A tool aipp can connect. */
 export type ConnectTool = 'claude' | 'codex';
@@ -610,6 +614,22 @@ function aippTable(lines: string[]): [number, number] | undefined {
   return [start, end];
 }
 
+/**
+ * The variable the aipp provider reads the local key from (Task 135). Only
+ * its name is ever in the file; the key itself stays in the environment.
+ */
+function codexKeyEnv(lines: string[]): string | undefined {
+  const range = aippTable(lines);
+  const line = range
+    ? lines
+        .slice(range[0], range[1])
+        .find((l) => l.trimStart().startsWith('env_http_headers'))
+    : undefined;
+  return line === undefined
+    ? undefined
+    : new RegExp(`"${LOCAL_KEY_HEADER}"\\s*=\\s*"([^"]+)"`).exec(line)?.[1];
+}
+
 function readLines(file: string): { lines: string[]; eol: string } {
   const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
@@ -742,16 +762,29 @@ function disconnectCodexChatgpt(
  * provider talking the Responses protocol to `<url>/v1`. Signed in with
  * ChatGPT, it points Codex at the pass-through instead (Task 47).
  */
-export function connectCodex(paths: ConnectPaths, url: string): ConnectResult {
+export function connectCodex(
+  paths: ConnectPaths,
+  url: string,
+  keyEnv?: string,
+): ConnectResult {
   if (codexAuthMode(paths) === 'chatgpt') {
+    if (keyEnv !== undefined) {
+      throw new ConnectError(
+        'Codex is signed in with ChatGPT: its requests are passed through ' +
+          'unread and take no local key, so --key-env has no use here.',
+      );
+    }
     return connectCodexChatgpt(paths, url);
   }
   const file = codexConfigFile(paths);
   const baseUrl = `${url}/v1`;
-  if (codexBaseUrl(file) === baseUrl) {
+  const { lines, eol } = readLines(file);
+  // A reconnect that names no variable keeps the one that is there.
+  const currentKeyEnv = codexKeyEnv(lines);
+  const wantedKeyEnv = keyEnv ?? currentKeyEnv;
+  if (codexBaseUrl(file) === baseUrl && wantedKeyEnv === currentKeyEnv) {
     return { tool: 'codex', file, outcome: 'already' };
   }
-  const { lines, eol } = readLines(file);
   const state = readState(paths);
   const key = stateKey('codex', file);
   const prior = state[key];
@@ -779,6 +812,9 @@ export function connectCodex(paths: ConnectPaths, url: string): ConnectResult {
     `base_url = "${baseUrl}"`,
     'wire_api = "responses"',
     'env_key = "OPENAI_API_KEY"',
+    ...(wantedKeyEnv !== undefined
+      ? [`env_http_headers = { "${LOCAL_KEY_HEADER}" = "${wantedKeyEnv}" }`]
+      : []),
   ];
   const range = aippTable(lines);
   if (range) {
@@ -802,7 +838,11 @@ export function connectCodex(paths: ConnectPaths, url: string): ConnectResult {
     tool: 'codex',
     file,
     outcome: 'connected',
-    note: 'Codex sends OPENAI_API_KEY to the gateway; set it, or let the gateway use its own key.',
+    note:
+      'Codex sends OPENAI_API_KEY to the gateway; set it, or let the gateway use its own key.' +
+      (wantedKeyEnv !== undefined
+        ? ` It reads its local key from ${wantedKeyEnv}, which must be set where Codex runs.`
+        : ''),
   };
 }
 

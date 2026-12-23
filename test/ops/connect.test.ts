@@ -261,6 +261,40 @@ describe('connect codex', () => {
     expect(readFileSync(file, 'utf8')).toBe(config);
   });
 
+  it('has Codex read its local key from a named variable (Task 135)', () => {
+    const file = codexConfigFile(paths);
+    write(file, config);
+    const line = (name: string) =>
+      `env_http_headers = { "x-aipp-key" = "${name}" }`;
+    const first = connectCodex(paths, URL, 'AIPP_KEY');
+    expect(first.outcome).toBe('connected');
+    expect(first.note).toContain('AIPP_KEY');
+    expect(readFileSync(file, 'utf8')).toContain(line('AIPP_KEY'));
+    expect(connectCodex(paths, URL, 'AIPP_KEY').outcome).toBe('already');
+    // Without a name the one that is there stays, also at a new address.
+    expect(connectCodex(paths, URL).outcome).toBe('already');
+    const moved = 'http://127.0.0.1:4200';
+    expect(connectCodex(paths, moved).outcome).toBe('connected');
+    expect(readFileSync(file, 'utf8')).toContain(line('AIPP_KEY'));
+    // Another name replaces it.
+    expect(connectCodex(paths, moved, 'OTHER').outcome).toBe('connected');
+    const text = readFileSync(file, 'utf8');
+    expect(text).toContain(line('OTHER'));
+    expect(text).not.toContain('AIPP_KEY');
+    expect(disconnectCodex(paths).outcome).toBe('disconnected');
+    expect(readFileSync(file, 'utf8')).toBe(config);
+  });
+
+  it('takes no local key with a ChatGPT login (Task 135)', () => {
+    write(join(paths.home, '.codex', 'auth.json'), '{"auth_mode":"chatgpt"}');
+    const file = codexConfigFile(paths);
+    write(file, config);
+    expect(() => connectCodex(paths, URL, 'AIPP_KEY')).toThrow(
+      'take no local key',
+    );
+    expect(readFileSync(file, 'utf8')).toBe(config);
+  });
+
   it('adds and then removes a model_provider line that was not there', () => {
     const file = codexConfigFile(paths);
     const plain = 'model = "gpt-5.5"\n';
