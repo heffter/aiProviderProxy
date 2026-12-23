@@ -244,6 +244,7 @@ definition for a manual install.
   [operator commands and HTTP routes](docs/operator.md),
   [release acceptance](docs/release-acceptance.md)
 - [Dynamic routing](docs/dynamic-routing.md),
+  [routing control per request and session](docs/routing-control.md),
   [subscription windows](docs/subscription-windows.md),
   [prompt-cache health](docs/cache-health.md),
   [balance](docs/balance.md),

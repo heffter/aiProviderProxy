@@ -42,6 +42,7 @@ Applied at once:
 | `routing.mode`, `routing.cascade`, `routing.complexity`, `routing.classifier`, `routing.crossProviderCascade` | |
 | `routing.eligibility`, `routing.contentUse`, `routing.dataRegion` | |
 | `routing.retry`, `routing.downgrade`, `routing.continuation`, `routing.cooldown` | Circuit breakers that are open stay open. |
+| `routing.requestOverrides` | Overrides already kept for a session stay kept. |
 | `protocols.openaiResponses`, `protocols.chatStreamUsage`, `protocols.chatDefaultMaxTokens` | |
 | `budget.*` except `enabled`, `useTokemetryPricing`, `pricingTtlMinutes`, `unpriced`, `admission` | Limits, thresholds, what happens on a breach. |
 | `alerts.*` except `enabled`, `webhookUrl`, `webhookAllowPrivateNetwork` | |
@@ -275,6 +276,8 @@ How a request picks its provider and model, and what happens when a hop fails.
 | `routing.session.maxSessions`                          | `2000`                            | Maximum pinned sessions.                                                                                                                                                                                        |
 | `routing.session.breakOnCompaction`                    | `false`                           | Re-route a pinned session after a context compaction.                                                                                                                                                           |
 | `routing.continuation.onBoundState`                    | `"reject"`                        | Provider-bound conversation state (signed thinking, encrypted reasoning) is refused on a hop that would drop or replay it elsewhere (`reject`), or dropped with a declared transform (`transform`).             |
+| `routing.requestOverrides.enabled` | `true` | Honour the request override headers (`x-aipp-model`, `x-aipp-cache`, `x-aipp-fallback`, `x-aipp-dynamic`). See [routing-control.md](routing-control.md). |
+| `routing.requestOverrides.allow` | `["model", "cache", "fallback", "dynamic"]` | The kinds of override that are honoured; the others are ignored and named in the response. |
 | `routing.eligibility`                                  | `[]`                              | Eligibility records; see below.                                                                                                                                                                                 |
 | `routing.dataRegion.default`                           | `["us", "eu", "global", "local"]` | Regions allowed for a project with no entry in `projects`. China-hosted (`cn`) is not in the default list.                                                                                                      |
 | `routing.dataRegion.projects`                          | `{}`                              | Map from a project name to its allowed regions (list of strings).                                                                                                                                               |

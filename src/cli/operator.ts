@@ -597,6 +597,9 @@ export function explainReport(
     `requested ${explanation.requestedModel}: ${explanation.policy} (${explanation.reason})` +
       (explanation.complexity ? `, complexity ${explanation.complexity}` : ''),
   );
+  if (explanation.overrides) {
+    lines.push(`request overrides: ${explanation.overrides}`);
+  }
   if (explanation.pinned) {
     lines.push(
       'pinned: subscription token (no rewrite, no fallback, no retry)',

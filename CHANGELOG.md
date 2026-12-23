@@ -6,6 +6,14 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Request override headers (Task 119): `x-aipp-model` routes one request
+  to a named model, `x-aipp-cache: bypass` leaves the response cache
+  out, `x-aipp-fallback: off` tries the first choice only, and
+  `x-aipp-dynamic: shadow` keeps dynamic routing to observing.
+  `x-aipp-override-scope: session` keeps them for the session. The
+  response names what was applied in `x-aipp-overrides`. A subscription
+  request cannot be moved to another provider this way. Settings under
+  `routing.requestOverrides`. See docs/routing-control.md.
 - Prompt-cache health per session (Task 118): aipp notices a session
   whose prompt cache stopped being reused, which drains a subscription
   window several times faster. `aipp quota status` and the dashboard
@@ -535,6 +543,8 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Changed
 
+- The Codex pass-through no longer forwards `x-aipp-` request headers to
+  the provider (Task 119). They are for the gateway.
 - The gateway's request loop exists once (Task 108). `/v1/messages`,
   `/v1/responses` and `/v1/chat/completions` each carried a copy of the hop
   loop; now one loop serves all three and each surface supplies only how its

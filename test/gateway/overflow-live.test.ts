@@ -166,6 +166,8 @@ function setup(
       maxTokens?: number;
       auth?: Record<string, string>;
       messages?: unknown[];
+      /** Further request headers. */
+      headers?: Record<string, string>;
     } = {},
   ) =>
     gateway.handle({
@@ -175,6 +177,7 @@ function setup(
         'content-type': 'application/json',
         ...(opts.auth ?? { authorization: `Bearer ${OAT}` }),
         ...(session ? { 'x-claude-code-session-id': session } : {}),
+        ...opts.headers,
       },
       body: JSON.stringify({
         model: 'claude-opus-5-5',
@@ -193,6 +196,25 @@ function setup(
 /** Whether any header value of a sent request carries the subscription token. */
 const carriesToken = (r: TransportRequest): boolean =>
   Object.values(r.headers).some((v) => v.includes(OAT));
+
+describe('x-aipp-dynamic: shadow (Task 119)', () => {
+  it('keeps a session that would be moved on the plan', async () => {
+    const { send, sent, decisions, warm } = setup();
+    await warm();
+    const res = await send('held', { headers: { 'x-aipp-dynamic': 'shadow' } });
+    expect(res.status).toBe(200);
+    expect((sent.at(-1) as TransportRequest).url).toContain('anthropic.com');
+    expect(carriesToken(sent.at(-1) as TransportRequest)).toBe(true);
+    expect(res.headers['x-aipp-overflow']).toBeUndefined();
+    expect(res.headers['x-aipp-overrides']).toBe(
+      'dynamic=shadow; scope=request',
+    );
+    // No decision was taken for the session: without the header it moves.
+    expect(decisions.get('held', 'anthropic/claude-opus-5-5')).toBeUndefined();
+    const moved = await send('held');
+    expect(moved.headers['x-aipp-overflow']).toBe('openai/gpt-5-mini');
+  });
+});
 
 describe('live overflow (Task 73)', () => {
   it('moves a canary session off an exhausted subscription onto the configured key', async () => {

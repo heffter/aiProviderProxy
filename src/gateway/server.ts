@@ -167,6 +167,10 @@ import {
 } from '../routing/eligibility.js';
 import type { SubscriptionWindowTracker } from '../ops/subscription/windows.js';
 import { promptShape } from '../ops/cache-health/cache-health.js';
+import {
+  OVERRIDES_RESPONSE_HEADER,
+  overridesNotice,
+} from './request-overrides.js';
 import type { CacheHealthMonitor } from '../ops/cache-health/monitor.js';
 import { type ShadowRecorder } from '../routing/dynamic-shadow.js';
 import {
@@ -692,6 +696,8 @@ export interface RouteExplanation {
   policy: string;
   reason: string;
   complexity?: string;
+  /** The request overrides in force, as the response header names them. */
+  overrides?: string;
   /** A subscription token pinned the route (Task 33, Task 58). */
   pinned: boolean;
   /** The budget downgrade applied to the primary (Task 58). */
@@ -1008,7 +1014,12 @@ export class Gateway {
     primaryHop: RoutingHop,
     toolsDenied: string | undefined,
   ): string | undefined {
-    if (!this.deps.cache || this.deps.cache.shouldBypass(body)) {
+    if (
+      !this.deps.cache ||
+      this.deps.cache.shouldBypass(body) ||
+      // Task 119: the caller asked to leave the cache out.
+      this.routes.overridesFor(headers)?.noCache
+    ) {
       return undefined;
     }
     return computeCacheKey(body, {
@@ -1076,9 +1087,18 @@ export class Gateway {
     /** Budget state to decide a downgrade on; the live one by default. */
     budget?: BudgetDowngradeState;
   }): RouteExplanation | null {
-    const headers = input.headers ?? {};
     const requestedModel =
       typeof input.body.model === 'string' ? input.body.model : '';
+    // Task 119: override headers apply to an explanation as to a request.
+    const taken = this.routes.takeOverrides(
+      input.headers ?? {},
+      () => requestedModel,
+    );
+    if ('error' in taken) {
+      throw new Error(taken.error);
+    }
+    const headers = taken.headers;
+    const overrides = overridesNotice(this.routes.overridesFor(headers));
     const kind = classifyClientCredential(headers);
     const messages = input.surface === 'anthropic_messages';
     const planned = messages
@@ -1211,6 +1231,7 @@ export class Gateway {
       reason: route.reason,
       ...(route.complexity ? { complexity: route.complexity } : {}),
       pinned: planned.pinned,
+      ...(overrides ? { overrides } : {}),
       ...(downgrade?.downgraded
         ? {
             downgrade: {
@@ -1240,7 +1261,43 @@ export class Gateway {
     if (notice) {
       response.headers[MODEL_ALIAS_HEADER] = notice;
     }
+    // Task 119: which request overrides were applied or ignored.
+    const overrides = overridesNotice(
+      this.routes.overridesFor(request.headers),
+    );
+    if (overrides) {
+      response.headers[OVERRIDES_RESPONSE_HEADER] = overrides;
+    }
     return response;
+  }
+
+  /**
+   * Take the override headers off an inference request (Task 119).
+   * @returns The request to go on with, or the refusal.
+   */
+  private withOverrides(
+    request: GatewayRequest,
+    path: string,
+  ): { request: GatewayRequest } | { refusal: GatewayResponse } {
+    const taken = this.routes.takeOverrides(request.headers, () => {
+      try {
+        const model = (JSON.parse(request.body) as { model?: unknown } | null)
+          ?.model;
+        return typeof model === 'string' ? model : undefined;
+      } catch {
+        return undefined;
+      }
+    });
+    if ('error' in taken) {
+      return {
+        refusal: {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+          body: surfaceErrorBody(path, 'invalid_request_error', taken.error),
+        },
+      };
+    }
+    return { request: { ...request, headers: taken.headers } };
   }
 
   /**
@@ -1319,21 +1376,46 @@ export class Gateway {
         };
       }
     }
-    if (request.method === 'POST' && path === '/v1/messages') {
-      return this.declareAlias(request, await this.handleMessages(request));
+    if (
+      request.method === 'POST' &&
+      (path === '/v1/messages' ||
+        path === '/v1/responses' ||
+        path === '/v1/chat/completions')
+    ) {
+      const taken = this.withOverrides(request, path);
+      if ('refusal' in taken) {
+        return taken.refusal;
+      }
+      return this.handleInference(taken.request, path);
     }
     if (request.method === 'POST' && path === '/v1/messages/count_tokens') {
       return this.handleCountTokens(request);
     }
-    if (request.method === 'POST' && path === '/v1/responses') {
-      return this.declareAlias(request, await this.handleResponses(request));
-    }
-    if (request.method === 'POST' && path === '/v1/chat/completions') {
-      return this.declareAlias(request, await this.handleChat(request));
-    }
     if (request.method === 'GET' && path === '/v1/models') {
       return json(200, listModels());
     }
+    return this.handleOther(request, path);
+  }
+
+  /** The three inference surfaces. */
+  private async handleInference(
+    request: GatewayRequest,
+    path: string,
+  ): Promise<GatewayResponse> {
+    if (path === '/v1/messages') {
+      return this.declareAlias(request, await this.handleMessages(request));
+    }
+    if (path === '/v1/responses') {
+      return this.declareAlias(request, await this.handleResponses(request));
+    }
+    return this.declareAlias(request, await this.handleChat(request));
+  }
+
+  /** Management routes, and the answer for a path nobody serves. */
+  private handleOther(
+    request: GatewayRequest,
+    path: string,
+  ): GatewayResponse | Promise<GatewayResponse> {
     const managed = this.management.route(request, path);
     if (managed) {
       return managed;

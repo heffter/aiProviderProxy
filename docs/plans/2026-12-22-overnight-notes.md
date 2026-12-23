@@ -47,7 +47,7 @@ Ground rules kept overnight:
 | 115  | Done, in four commits. `GET /readyz` reports whether the gateway can do its work (stores, price snapshot, proxy certificate, outbox). `GET /metrics` gives local metrics in the Prometheus text format, with a cap on the number of series. The running gateway takes valid changes from its configuration file for an allow-list of settings and names the rest as waiting for a restart; an invalid file changes nothing. `aipp doctor` checks the Node.js version, the configuration file, the proxy certificate, the price snapshot's age, unpriced models seen and the outbox, and `--check-providers` asks each provider whether the gateway's own key works. Not tried against the live gateway or real providers: see the Task 115 section. | `3614475`, `ff35aed`, `ca79115`, `140671c` |
 | 116  | Done, in three commits. Each subscription window gets a forecast (holds until its reset, or runs out and when) in `aipp quota status`, the dashboard and `/api/subscription-windows`, from the damped projection the routing already uses; the method was chosen by comparing four on the recorded log, and `aipp window-burn --forecast-check` repeats the comparison. `aipp statusline` prints one line for Claude Code's status line and starts in 0.3 s instead of 1.8 s. An optional desktop notification shows a crossed threshold locally. The 7-day forecast is rough (33 points mean error on two finished windows) and the docs say so. | `acd92d3`, `2e6a794`, `fb5c5f1` |
 | 117  | Done. `aipp mcp` serves `quota_status`, `budget_status` and `route_explain` beside the council. Each runs the command of the same name in-process and returns its text; read-only, free, no network, no gateway needed. | `0e2423c` |
-| 118  | Done. Cache-health monitor per session: share of the prompt read from cache over the last 6 cached requests; alert below 40% (log, alert webhook, optional desktop notification) with the likely cause. Shown in `aipp quota status`, the dashboard and `/api/cache-health`. Defaults set from recorded history. | (this commit) |
+| 118  | Done. Cache-health monitor per session: share of the prompt read from cache over the last 6 cached requests; alert below 40% (log, alert webhook, optional desktop notification) with the likely cause. Shown in `aipp quota status`, the dashboard and `/api/cache-health`. Defaults set from recorded history. | `764506f` |
 
 ## Decisions taken
 
@@ -1324,6 +1324,39 @@ Committed in parts, each with the gate green.
   showed this session at 99% read from cache, in 2.2 s.
 - Not verified live in the running gateway (no restart): the alert, the
   dashboard card and `/api/cache-health`.
+
+### Task 119, part 1: request override headers
+
+- **Headers**: `x-aipp-model`, `x-aipp-cache: bypass`,
+  `x-aipp-fallback: off`, `x-aipp-dynamic: shadow`, and
+  `x-aipp-override-scope: session`. The response says what was applied
+  in `x-aipp-overrides`.
+- **"Authorized callers"**: every inference caller has already passed the
+  gateway rule (loopback bind or access token), and such a caller can
+  name any model in the body. So the headers add no authority and I
+  added no second credential. `routing.requestOverrides` can turn them
+  off or allow only some kinds.
+- **Subscription rule kept**: with a subscription credential,
+  `x-aipp-model` may not name a model of another provider (HTTP 400). A
+  header is not the overflow rule.
+- **Loud errors**: an unknown model or a bad value is a 400 before
+  dispatch. A pin that silently did nothing seemed the worse failure.
+- **A named model beats the routing mode and a routing policy rule**, on
+  the reasoning that the request is the more specific word and both come
+  from you. If a policy rule should be unbreakable, say so; it is a
+  one-line change and one test.
+- **A named model is not a session pin**: it neither replaces the pin nor
+  becomes it.
+- **"Force shadow"** I read as: dynamic routing observes this request but
+  may not move it. Live overflow is off anyway; this matters once it is
+  on.
+- **Session scope** is kept in memory (lost at restart), with the
+  lifetime of session pins. Clients that send headers on every request
+  (Claude Code: `ANTHROPIC_CUSTOM_HEADERS`) do not need it.
+- **Found and fixed on the way**: the Codex pass-through forwarded every
+  client header, `x-aipp-project` and `x-aipp-session-id` included, to
+  the provider. It now drops `x-aipp-` headers.
+- Not verified live (no restart).
 
 ## Waiting for the owner
 

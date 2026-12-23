@@ -2905,6 +2905,35 @@
           },
           "additionalProperties": false
         },
+        "requestOverrides": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            },
+            "allow": {
+              "default": [
+                "model",
+                "cache",
+                "fallback",
+                "dynamic"
+              ],
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "model",
+                  "cache",
+                  "fallback",
+                  "dynamic"
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
         "eligibility": {
           "default": [],
           "type": "array",

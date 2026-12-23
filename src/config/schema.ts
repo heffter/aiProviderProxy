@@ -767,6 +767,20 @@ export const routingSchema = z
       })
       .strict()
       .prefault({}),
+    /**
+     * Request override headers (Task 119): `x-aipp-model`, `x-aipp-cache`,
+     * `x-aipp-fallback`, `x-aipp-dynamic`. `allow` lists the kinds that
+     * are honoured; the others are ignored and named in the response.
+     */
+    requestOverrides: z
+      .object({
+        enabled: z.boolean().default(true),
+        allow: z
+          .array(z.enum(['model', 'cache', 'fallback', 'dynamic']))
+          .default(['model', 'cache', 'fallback', 'dynamic']),
+      })
+      .strict()
+      .prefault({}),
     eligibility: z
       .array(
         z

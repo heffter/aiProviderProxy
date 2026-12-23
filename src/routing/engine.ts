@@ -78,6 +78,12 @@ export interface RoutingDecision {
   complexity?: Complexity;
   /** Policy asked this selection never be downgraded (epic AIPP-10, 10.5). */
   neverDowngrade?: boolean;
+  /**
+   * The caller named this model in a request override header (Task 119):
+   * routing did not choose it, and a session pin neither replaces it nor
+   * is taken from it.
+   */
+  override?: boolean;
 }
 
 /** A model resolver (injected for tests); defaults to {@link resolveModel}. */

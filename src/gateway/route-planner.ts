@@ -42,6 +42,7 @@ import {
   type ClientCredentialKind,
   type CredentialMode,
   DEFAULT_CREDENTIAL_MODE,
+  classifyClientCredential,
   type HopRoute,
   headersForHop,
 } from './credential-policy.js';
@@ -94,6 +95,13 @@ import { estimateInputTokens } from '../ops/budget/liability.js';
 import { finiteOrNull, type ShadowRecord } from '../routing/dynamic-shadow.js';
 import { requestSignals } from '../routing/request-signals.js';
 import { header } from './request-util.js';
+import {
+  OVERRIDE_HEADERS,
+  OVERRIDE_SCOPE_HEADER,
+  SessionOverrideStore,
+  readOverrides,
+  type RequestOverrides,
+} from './request-overrides.js';
 import { ratesFor } from '../ops/pricing/snapshot.js';
 import { credentialFingerprint } from '../ops/cache/index.js';
 
@@ -121,6 +129,9 @@ export class RoutePlanner {
    * every surface passes, and the header object is what both hold.
    */
   private readonly aliasNotices = new WeakMap<object, string>();
+  /** The overrides of a request, by its headers object (Task 119). */
+  private readonly overrides = new WeakMap<object, RequestOverrides>();
+  private readonly sessionOverrides: SessionOverrideStore;
 
   /** The alias notice of a planned request, see {@link modelAliasNotice}. */
   aliasNoticeFor(headers: object): string | undefined {
@@ -175,6 +186,92 @@ export class RoutePlanner {
       maxEntries: 2 * (sessionCfg?.maxSessions ?? 2000),
       now: deps.now,
     });
+    this.sessionOverrides = new SessionOverrideStore({
+      ttlMs: (sessionCfg?.ttlMinutes ?? 120) * 60_000,
+      maxEntries: sessionCfg?.maxSessions ?? 2000,
+      now: deps.now ?? Date.now,
+    });
+  }
+
+  /**
+   * Read, check and remove the override headers of a request (Task 119).
+   * Overrides kept for the request's session apply when it sends none.
+   *
+   * @param bodyModel The model the request body names; asked for only
+   *   when a model override has to be checked against it.
+   * @returns The headers to go on with, or the reason the request is
+   *   refused.
+   */
+  takeOverrides(
+    headers: Record<string, string>,
+    bodyModel: () => string | undefined,
+  ): { headers: Record<string, string> } | { error: string } {
+    const reading = readOverrides(
+      headers,
+      this.deps.config.routing.requestOverrides,
+    );
+    if (!reading.ok) {
+      return { error: reading.error };
+    }
+    const sessionId = RoutePlanner.sessionIdOf(reading.headers);
+    if (reading.remember && !sessionId) {
+      return {
+        error: `${OVERRIDE_SCOPE_HEADER}: session needs a session id header`,
+      };
+    }
+    let overrides =
+      reading.overrides ??
+      (sessionId ? this.sessionOverrides.get(sessionId) : undefined);
+    if (overrides?.model !== undefined) {
+      const problem = this.modelOverrideProblem(
+        overrides.model,
+        bodyModel(),
+        reading.headers,
+      );
+      if (problem) {
+        return { error: problem };
+      }
+    }
+    if (reading.overrides && reading.remember && sessionId) {
+      this.sessionOverrides.remember(sessionId, reading.overrides);
+      overrides = { ...reading.overrides, scope: 'session' };
+    }
+    if (overrides) {
+      this.overrides.set(reading.headers, overrides);
+    }
+    return { headers: reading.headers };
+  }
+
+  /** The overrides in force for a request, by its headers object. */
+  overridesFor(headers: object): RequestOverrides | undefined {
+    return this.overrides.get(headers);
+  }
+
+  /**
+   * Why a model override cannot be honoured, if it cannot. A request on a
+   * subscription credential stays with its provider: a header must not
+   * move subscription traffic onto an API key.
+   */
+  private modelOverrideProblem(
+    model: string,
+    bodyModel: string | undefined,
+    headers: Record<string, string>,
+  ): string | undefined {
+    const target = this.resolve(model);
+    if (!target) {
+      return `Unknown model "${model}" in ${OVERRIDE_HEADERS.model}`;
+    }
+    const kind = classifyClientCredential(headers);
+    if (kind === 'anthropic-subscription' || kind === 'chatgpt') {
+      const asked = bodyModel ? this.resolve(bodyModel) : null;
+      if (asked?.provider !== target.provider) {
+        return (
+          `${OVERRIDE_HEADERS.model} cannot move a subscription request to ` +
+          `another provider (${target.provider})`
+        );
+      }
+    }
+    return undefined;
   }
 
   /** The session id a client sent, if any (Task 38). */
@@ -217,7 +314,9 @@ export class RoutePlanner {
     const canPin =
       pinnable &&
       PINNING_MODES.has(this.deps.config.routing.mode) &&
-      !route.policy.startsWith('policy:');
+      !route.policy.startsWith('policy:') &&
+      // Task 119: a model named by the caller is not the session's pin.
+      !route.override;
     const base: RequestSession = {
       surface,
       messageCount,
@@ -600,6 +699,13 @@ export class RoutePlanner {
     const body = (raw ?? {}) as Record<string, unknown>;
     const messages = requestMessages(body);
     const signals = requestSignals(body, estimateInputTokens);
+    // Task 119: a model the caller named in a header replaces the one in
+    // the body, and routing does not rewrite it.
+    const asked = headers ? this.overrides.get(headers) : undefined;
+    const named = asked?.model !== undefined;
+    if (asked?.model !== undefined) {
+      requestedModel = asked.model;
+    }
     if (headers) {
       const notice = modelAliasNotice(
         requestedModel,
@@ -618,16 +724,17 @@ export class RoutePlanner {
         requiredCapabilities: requiredCapabilitiesFor(requestFeatures(body)),
       },
       {
-        routing: pin
-          ? {
-              ...this.deps.config.routing,
-              mode: 'passthrough',
-              crossProviderCascade: {
-                ...this.deps.config.routing.crossProviderCascade,
-                enabled: false,
-              },
-            }
-          : this.deps.config.routing,
+        routing:
+          pin || named
+            ? {
+                ...this.deps.config.routing,
+                mode: 'passthrough',
+                crossProviderCascade: {
+                  ...this.deps.config.routing.crossProviderCascade,
+                  enabled: false,
+                },
+              }
+            : this.deps.config.routing,
         overrides: this.deps.config.models.overrides,
         registry: this.modelRegistry,
         // The engine resolves cascade, complexity and fallback entries
@@ -641,12 +748,20 @@ export class RoutePlanner {
         disabledProviders: this.deps.registry.disabledIds?.(),
       },
     );
+    if (decision && named) {
+      decision.override = true;
+      decision.policy = 'override';
+      decision.reason = `named in ${OVERRIDE_HEADERS.model}`;
+    }
+    if (decision && asked?.noFallback) {
+      decision.fallbacks = [];
+    }
     if (decision && pin) {
       decision.fallbacks = [];
       decision.neverDowngrade = true;
       return decision;
     }
-    if (decision && this.deps.config.routing.policy.enforce) {
+    if (decision && !named && this.deps.config.routing.policy.enforce) {
       this.enforcePolicy(decision, messages, signals, headers ?? {});
     }
     return decision;
@@ -970,6 +1085,10 @@ export class RoutePlanner {
     const store = this.deps.overflowDecisions;
     const sessionId = RoutePlanner.sessionIdOf(headers);
     if (cfg.mode !== 'live' || !store || !subscription || !sessionId) {
+      return {};
+    }
+    // Task 119: the caller asked that this request is only observed.
+    if (this.overrides.get(headers)?.shadowOnly) {
       return {};
     }
     const maxTokens = (raw as { max_tokens?: unknown } | null)?.max_tokens;

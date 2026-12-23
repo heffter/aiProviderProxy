@@ -40,6 +40,7 @@ export const HOT_SETTINGS: readonly string[] = [
   'routing.downgrade',
   'routing.continuation',
   'routing.cooldown',
+  'routing.requestOverrides',
 ];
 
 /**

@@ -93,7 +93,14 @@ export function forwardHeaders(
 ): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {};
   for (const [name, value] of Object.entries(headers)) {
-    if (value !== undefined && !HOP_BY_HOP.has(name.toLowerCase())) {
+    const lower = name.toLowerCase();
+    // aipp's own headers are for the gateway, never for a provider
+    // (Task 119).
+    if (
+      value !== undefined &&
+      !HOP_BY_HOP.has(lower) &&
+      !lower.startsWith('x-aipp-')
+    ) {
       out[name] = value;
     }
   }
