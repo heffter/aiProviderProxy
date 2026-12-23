@@ -76,6 +76,7 @@ aipp budget status|release     Spend, open reservations; release an uncertain on
 aipp quota status              Budget headroom, liability, subscription windows
 aipp balance                   Money left on each provider account (live or estimated)
 aipp window-burn               Subscription window use per 1%, by model
+aipp statusline                One line for a status line: windows, model, overflow
 aipp doctor                    Check exposure, durability, credentials, guarantees
 aipp doctor --check-providers  Also ask each provider whether its key works
 aipp models status|refresh     The model catalogue: what is known, or fetch it anew

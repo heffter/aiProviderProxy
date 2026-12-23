@@ -18,9 +18,8 @@ import {
   renameSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { HOME_DIR_NAME } from '../identity.js';
+import { dirname } from 'node:path';
+import { configHome, configPath } from './home.js';
 import { resolveSecret } from './credentials.js';
 import { secureFile } from './security.js';
 import { validateBaseUrl } from './ssrf.js';
@@ -50,15 +49,9 @@ export interface LoadResult {
   path: string;
 }
 
-/** The config home directory (`AIPP_HOME` or `~/.aiproviderproxy`). */
-export function configHome(): string {
-  return process.env.AIPP_HOME || join(homedir(), HOME_DIR_NAME);
-}
-
-/** The config file path (`AIPP_CONFIG_PATH` or `<home>/config.json`). */
-export function configPath(): string {
-  return process.env.AIPP_CONFIG_PATH || join(configHome(), 'config.json');
-}
+// The home directory and the file path live in home.ts (Task 116), so
+// they can be had without loading the schema; exported from here as before.
+export { configHome, configPath };
 
 /** True if `host` is a loopback address that needs no access token. */
 export function isLoopbackHost(host: string): boolean {

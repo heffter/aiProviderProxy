@@ -6,7 +6,8 @@
  */
 
 import { join } from 'node:path';
-import { configHome } from '../../config/index.js';
+// From home.js, not the config index: that would load the schema.
+import { configHome } from '../../config/home.js';
 
 /** Resolve the data directory (defaults to the aipp config home). */
 export function dataDir(dir?: string): string {

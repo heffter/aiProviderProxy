@@ -6,6 +6,12 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- `aipp statusline` (Task 116): one line with the subscription windows
+  (use, time to reset, or when a window is projected to run out), the
+  model of the newest request and the month's overflow spend, for Claude
+  Code's status line setting. Read-only and local; it always prints one
+  line. The command is loaded without the rest of the CLI and takes about
+  0.3 s where the full CLI takes 1.8 s.
 - Subscription window forecast (Task 116). `aipp quota status`, the
   dashboard and `GET /api/subscription-windows` say where each window is
   heading: `about 66% at reset`, or `runs out in about 1d 12h at this pace`.

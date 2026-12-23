@@ -1204,6 +1204,34 @@ Committed in parts, each with the gate green.
   your account reports). The overflow pressure therefore projects that
   window instead of taking its reading as it was; the pressure can only
   rise from this. It is in the changelog.
+- **`aipp statusline`.** One line, for example
+  `aipp 7d 19% (resets 9h 48m) | 7d_oi 16% (resets 9h 48m) | -> claude-fable-5-2`
+  (that is the real output on your data this morning). Decisions:
+  - **Speed was measured, then fixed.** Through the normal CLI the
+    command took 1.83 to 1.86 s, because every command loads the whole
+    CLI and the configuration schema alone takes about a second to
+    build. The command now has its own path in the entry file and
+    imports nothing heavy: 0.28 to 0.31 s, against 0.20 s for an empty
+    Node.js program here. A test walks its imports and fails if the
+    schema, the CLI router or a package comes back.
+  - **For that, two small moves**: `configHome`/`configPath` went to
+    `src/config/home.ts` (still exported from the loader), and the
+    default overflow cap is a constant both the schema and the status
+    line read. The status line reads the cap from the config file as
+    plain JSON; a file it cannot read costs the line only the cap.
+  - **"Overflow spend today" is shown per month**, not per day. Spend is
+    recorded per calendar month, and the cap is monthly; a daily figure
+    would need a scan of the history on every refresh. Say if you want
+    a daily figure and I will add a per-day record.
+  - **The model is that of the newest request through the gateway**,
+    from any session. Claude Code hands the status line command its own
+    session id on standard input, but aipp's history does not record
+    that id, so the line cannot be made per session without a change on
+    the request path. The docs say so.
+  - **It never fails**: always one line, exit code 0, plain ASCII.
+  - **I did not change your Claude Code settings.** The two lines to add
+    are in docs/integrations/claude-code.md. They need the rebuilt
+    package to be installed first.
 
 ## Waiting for the owner
 

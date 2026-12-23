@@ -29,6 +29,7 @@ import { cmdPolicyExplain, cmdPolicy } from './commands/policy.js';
 import { cmdQuota, cmdBalance, cmdBudget } from './commands/budget.js';
 import { cmdProxy, cmdService, cmdConnect } from './commands/connect.js';
 import { cmdSavings, cmdOverflow, cmdWindowBurn } from './commands/reports.js';
+import { cmdStatusline } from './commands/statusline.js';
 import { cmdMcp, cmdReplayEval, cmdCouncilEval } from './commands/evals.js';
 import {
   cmdDoctor,
@@ -57,6 +58,7 @@ export const COMMANDS = [
   'cache',
   'budget',
   'quota',
+  'statusline',
   'doctor',
   'models',
   'mesh',
@@ -105,6 +107,7 @@ function helpText(): string {
     '  council-eval              Council vs single models on hard questions (dry run unless --approve-usd)',
     '  savings [--days n]        Naive routing savings, overall and per session',
     '  overflow [--json]         Live overflow: sessions moved, requests, spend vs cap',
+    '  statusline                One line for a status line: windows, last model, overflow spend',
     '  doctor [--check-providers]  Check versions, exposure, durability and credentials;',
     '                            with the flag, also ask each provider whether its key works',
     '  models status|refresh     The model catalogue: what is known, or fetch it anew (--dry-run)',
@@ -185,6 +188,8 @@ export async function runCli(
       return cmdOverflow(args, io, file);
     case 'window-burn':
       return cmdWindowBurn(io, args);
+    case 'statusline':
+      return cmdStatusline(args, io, file, deps);
     case 'mcp':
       return cmdMcp(io, file, deps);
     case 'replay-eval':

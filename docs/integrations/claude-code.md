@@ -47,6 +47,57 @@ Alternatively set `ANTHROPIC_API_KEY` to the gateway token; the gateway accepts
 it, strips it, and uses its configured Anthropic key instead. The gateway token
 is never forwarded to Anthropic either way.
 
+## Status line (Task 116)
+
+Claude Code can show the output of a command in its status line.
+`aipp statusline` prints one line for that:
+
+```text
+aipp 5h 40% (resets 3h 12m) | 7d 82% (out in ~1d 12h) | -> claude-opus-5-5 | overflow $1.20/$60.00 mo
+```
+
+| Part                      | Meaning                                                                                              |
+| ------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `5h 40% (resets 3h 12m)`  | A subscription window: how much is used and when it resets.                                          |
+| `7d 82% (out in ~1d 12h)` | A window that is projected to be used up before it resets, and in about how long.                     |
+| `-> claude-opus-5-5`      | The model the gateway sent the newest request to (`provider/model` when it is not the plan's own).   |
+| `overflow $1.20/$60.00 mo` | Overflow spend this month against `routing.dynamic.overflowMonthlyUsd`. Shown once overflow has run. |
+
+To use it, add this to Claude Code's `settings.json` (`~/.claude/settings.json`
+for every project):
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "aipp statusline"
+  }
+}
+```
+
+What to know:
+
+- It reads three files in aipp's data directory and nothing else. It does
+  not talk to the gateway or the network, changes nothing, and works while
+  the gateway is stopped (it then shows the last readings).
+- It always prints exactly one line and exits 0. Without a reading it
+  prints `aipp windows: no reading`; a part it cannot read is left out.
+- It takes about 0.1 s more than starting Node.js itself (measured on
+  Windows: 0.29 s in all, against 0.20 s for an empty Node.js program).
+  The rest of the CLI is not loaded for this command.
+- The windows are those of the Claude subscription. `--provider openai`
+  shows the ChatGPT plan's windows instead, for a status line in another
+  tool.
+- The model is that of the newest request through the gateway, from any
+  session, not necessarily the session the status line belongs to.
+- The overflow figure is for the calendar month, because that is how the
+  cap is set and how spend is recorded; there is no daily figure.
+- A window whose reset time has passed since it was last read is left out
+  until the next response brings a new reading.
+
+The forecast behind "out in" is described in
+[subscription-windows.md](../subscription-windows.md#forecast-task-116).
+
 ## Automated acceptance (CI)
 
 The epic acceptance suite runs in CI and requires no credentials:

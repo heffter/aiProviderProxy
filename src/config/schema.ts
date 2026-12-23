@@ -11,6 +11,7 @@
  */
 
 import { z } from 'zod';
+import { DEFAULT_OVERFLOW_MONTHLY_USD } from './defaults.js';
 import { catalogueModelSchema } from '../models/catalogue.js';
 import { DEFAULT_CLASSIFIER_SETTINGS } from '../routing/complexity.js';
 
@@ -614,7 +615,10 @@ export const routingSchema = z
          * moved sessions are refused. `budget.monthlyUsd` still caps all API
          * spend.
          */
-        overflowMonthlyUsd: z.number().min(0).default(60),
+        overflowMonthlyUsd: z
+          .number()
+          .min(0)
+          .default(DEFAULT_OVERFLOW_MONTHLY_USD),
         /** Projected end-of-window use (0..1) where the shadow price starts. */
         softLimit: z.number().min(0).max(1).default(0.8),
         /** Projected use where the subscription costs its full list price. */

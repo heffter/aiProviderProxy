@@ -90,6 +90,19 @@ Below the budget it shows the subscription plan's own windows (5-hour and
 response, with a forecast of where each window is heading (Task 116). They are informational and do not change the exit code. See
 [subscription-windows.md](subscription-windows.md).
 
+## `aipp statusline`
+
+One line with the subscription windows, the model of the newest request
+and the month's overflow spend, for a tool's status line. Read-only, local
+and fast; always one line and exit code 0. Setup for Claude Code and the
+meaning of each part:
+[integrations/claude-code.md](integrations/claude-code.md#status-line-task-116).
+
+```bash
+aipp statusline
+aipp statusline --provider openai
+```
+
 ## `aipp savings`
 
 ```bash
