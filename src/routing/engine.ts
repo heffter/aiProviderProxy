@@ -86,6 +86,7 @@ export type ModelResolver = (
   options?: {
     overrides?: Record<string, string>;
     warn?: (message: string) => void;
+    providers?: ReadonlySet<string>;
   },
 ) => ResolvedModel | null;
 

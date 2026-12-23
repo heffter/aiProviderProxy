@@ -196,7 +196,12 @@ export function egressPolicyForConfig(
     const adapter = registry.get(id);
     const provider = providers[id];
     try {
-      urls.push(adapter.resolveBaseUrl());
+      // A built-in adapter's default is aipp's own choice. A provider
+      // defined in config (Task 114) has no default but what the operator
+      // typed, which is private only with the opt-in below.
+      if (!registry.isCustom(id)) {
+        urls.push(adapter.resolveBaseUrl());
+      }
       if (provider?.baseUrl && provider.allowPrivateNetwork === true) {
         urls.push(adapter.resolveBaseUrl(provider));
       }

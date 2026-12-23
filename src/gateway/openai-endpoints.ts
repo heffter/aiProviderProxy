@@ -109,6 +109,8 @@ export function estimateChat(
   },
   options: {
     overrides?: Record<string, string>;
+    /** Providers the configuration defines (Task 114). */
+    providers?: ReadonlySet<string>;
     /**
      * Price lookup (Task 25: the Tokemetry snapshot). Undefined, or no
      * option, means the model is unpriced.
@@ -121,7 +123,10 @@ export function estimateChat(
       | undefined;
   } = {},
 ): EstimateResult | null {
-  const resolved = resolveModel(body.model, { overrides: options.overrides });
+  const resolved = resolveModel(body.model, {
+    overrides: options.overrides,
+    providers: options.providers,
+  });
   if (!resolved) {
     return null;
   }

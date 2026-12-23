@@ -18,7 +18,7 @@ import {
   type CatalogueModel,
 } from './catalogue.js';
 import type { ModelRecord, ModelRegistry } from './registry.js';
-import snapshot from './catalogue-snapshot.json' with { type: 'json' };
+import snapshot from './catalogue-snapshot.json';
 
 function fromModelRecord(record: ModelRecord): CatalogueModel {
   const capabilities = Object.fromEntries(

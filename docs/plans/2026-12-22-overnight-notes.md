@@ -953,6 +953,57 @@ Structure and the per-surface table: `docs/architecture/gateway-structure.md`.
   mutations, each failed at least one test after I strengthened one test
   that had let a mutation through.
 
+### Task 114: maintainability (in parts)
+
+Committed in parts, each with the gate green.
+
+- **SQLite migrations.** One `migrate()` keyed on `PRAGMA user_version`
+  for all seven stores. The version is per file, which is enough because
+  each file has one owner. A file with a newer version than the code knows
+  is left alone, not downgraded. The upgrade runs in an immediate
+  transaction and re-reads the version inside it, so two processes starting
+  together cannot both apply a step.
+- **Provider helpers and health.** Seven adapters shared copies of the same
+  header lookup, SSE splitter and JSON parse; they now use
+  `src/providers/shared.ts`. A health check is healthy only on a 2xx
+  answer to a request that carries the gateway's own key; before, some
+  probes sent no credential and counted a 401 as healthy. Bedrock reports
+  whether credentials are configured, since it has no cheap unsigned probe.
+  `healthCheck` has no caller in product code today; that is listed for
+  the dead-code part.
+- **A provider defined in config.** `providers.<id>.kind:
+  "openai-compatible"` with `baseUrl`. Decisions:
+  - An explicit `kind` is required. An unknown id without it is still
+    ignored with a warning, so a typo in a built-in id (`opnai`) does not
+    silently become a new provider.
+  - Defining a provider does not waive the routing policy. Without a
+    `routing.contentUse` record and a `routing.dataRegion` region the
+    request is refused (403 `route_not_eligible`). A test asserts this.
+  - A client's own credential is forwarded to a defined provider only with
+    an explicit `credentialMode: "client-passthrough"`. For built-in
+    providers that mode is the default; for an address typed into the
+    configuration the safer default is not to forward. This is a
+    difference from the built-in providers, on purpose.
+  - A private address is not opened in the egress guard because a provider
+    was defined there; `allowPrivateNetwork` is needed as for any
+    provider. (For built-in adapters the default URL is trusted; a defined
+    provider has no default but the operator's input.)
+  - The key variable is `AIPP_PROVIDER_<ID>_API_KEY`, or a `credential`
+    reference.
+  - Only the OpenAI-compatible kind exists. An Anthropic-compatible kind
+    would be the next one; not built, no one asked for it.
+- **A build defect of mine, found and fixed here.** Since Task 109
+  (`90c808e`) `npm run build` exited with code 2: a JSON import in
+  `src/models/shipped.ts` used an import attribute, which the production
+  compiler settings (NodeNext, CommonJS output) refuse. Files were still
+  written, and my gate did not run those settings, so I did not see it; CI
+  has a "Production build" step and would have failed on push. Fixed by
+  removing the attribute (the compiled module was loaded to check), and
+  `npm run typecheck:build` now checks the production settings in
+  `npm run gates` and in my gate. I confirmed that the new check fails on
+  the old line. The commits between Task 109 and this one do not build
+  cleanly with `npm run build`; they are not pushed.
+
 ## Waiting for the owner
 
 - **A fast-tier OpenAI model for overflow (Task 130).** `openai/gpt-5-mini`

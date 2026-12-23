@@ -6,6 +6,17 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- A provider can be defined in the configuration (Task 114):
+  `providers.<id>.kind: "openai-compatible"` with a `baseUrl` registers a
+  provider that speaks Chat Completions, with optional `displayName`,
+  `credential` and `capabilities`. Its models are named `<id>/<model>` on
+  every surface, in `models.overrides` and in the routing modes. Before, an
+  entry for an id without an adapter was ignored. The routing policy is not
+  waived: requests are refused until `routing.contentUse` and
+  `routing.dataRegion` have a record for the provider. A client's own
+  credential is forwarded to it only when the entry sets
+  `credentialMode: "client-passthrough"`, and a private base URL needs
+  `allowPrivateNetwork` as for any provider.
 - Provider adapters share one header lookup, one SSE frame splitter, one
   JSON body parse and one health probe (`src/providers/shared.ts`,
   Task 114) instead of a copy in each of seven adapters. The three SSE

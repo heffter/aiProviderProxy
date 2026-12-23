@@ -158,11 +158,37 @@ export const subscriptionSettingsSchema = z
   })
   .strict();
 
+/** The shape a provider id defined in config must have (Task 114). */
+export const CUSTOM_PROVIDER_ID = /^[a-z][a-z0-9_-]{0,31}$/;
+
 export const providerSchema = z
   .object({
     enabled: z.boolean().default(true),
     baseUrl: z.string().url().optional(),
     credential: credentialRefSchema.optional(),
+    /**
+     * Define a provider that has no adapter of its own (Task 114):
+     * `openai-compatible` makes `providers.<id>` a provider that speaks
+     * Chat Completions at `baseUrl`, reached as `<id>/<model>`. Needs
+     * `baseUrl`. Ignored, with a warning, on a built-in provider.
+     */
+    kind: z.enum(['openai-compatible']).optional(),
+    /** Name shown for a provider defined with `kind`. Default: its id. */
+    displayName: z.string().min(1).max(64).optional(),
+    /**
+     * What a provider defined with `kind` supports. Unset fields take the
+     * OpenAI-compatible defaults: streaming and tools yes, the rest no.
+     */
+    capabilities: z
+      .object({
+        streaming: z.boolean().optional(),
+        tools: z.boolean().optional(),
+        vision: z.boolean().optional(),
+        promptCaching: z.boolean().optional(),
+        reasoning: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
     /**
      * Opt in to a private/loopback or http base URL for this provider (epic
      * AIPP-12, subtask 12.2). Off by default: SSRF validation rejects private
@@ -333,7 +359,32 @@ export const providersSchema = z
     vertex: vertexProviderSchema.optional(),
   })
   // openai-compatible custom providers are validated like any provider entry.
-  .catchall(providerSchema);
+  .catchall(providerSchema)
+  .superRefine((providers, ctx) => {
+    // Task 114: an entry that defines a provider must say where it is, and
+    // its id becomes the prefix of model names.
+    for (const [id, entry] of Object.entries(providers)) {
+      const defined = (entry as { kind?: string; baseUrl?: string } | undefined)
+        ?.kind;
+      if (!defined) {
+        continue;
+      }
+      if (!(entry as { baseUrl?: string }).baseUrl) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [id, 'baseUrl'],
+          message: `providers.${id}.kind is "${defined}", so providers.${id}.baseUrl is required`,
+        });
+      }
+      if (!CUSTOM_PROVIDER_ID.test(id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [id],
+          message: `a provider defined in config needs an id of lower-case letters, digits, "-" or "_", starting with a letter, at most 32 characters; got "${id}"`,
+        });
+      }
+    }
+  });
 
 /**
  * The model catalogue (Task 109): where `aipp models refresh` reads from

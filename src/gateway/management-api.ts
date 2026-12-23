@@ -249,6 +249,7 @@ export class ManagementApi {
     const snapshot = this.deps.pricing?.current();
     const estimate = estimateChat(body as { model: string }, {
       overrides: this.deps.config.models.overrides,
+      providers: this.deps.registry.customIds?.(),
       // Task 25: Tokemetry's prices when the snapshot has the model;
       // otherwise unpriced (no cost), never a guess (Q7).
       price: (model, provider) => {

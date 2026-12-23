@@ -19,6 +19,7 @@ import {
 } from '../providers/bedrock/index.js';
 import { createVertexAdapter } from '../providers/vertex/index.js';
 import {
+  createOpenAICompatibleAdapter,
   OPENAI_COMPATIBLE_PROVIDERS,
   registerOpenAICompatibleProviders,
 } from '../providers/openai-compatible.js';
@@ -26,6 +27,7 @@ import { ProviderRegistry } from '../providers/registry.js';
 import type {
   ProviderAdapter,
   ProviderAdapterConfig,
+  ProviderCapabilities,
 } from '../providers/types.js';
 import { resolveCredential } from '../config/credentials.js';
 import type { ProviderLimits } from '../ops/limits/provider-limits.js';
@@ -48,6 +50,39 @@ export interface ProviderEntryConfig {
   credentialsFile?: string;
   /** `providers.<id>.limits` (Task 77); enforced by the gateway, not here. */
   limits?: ProviderLimits;
+  /** `providers.<id>.kind` (Task 114): defines a provider in config. */
+  kind?: 'openai-compatible';
+  /** Name shown for a provider defined with `kind`. */
+  displayName?: string;
+  /** What a provider defined with `kind` supports. */
+  capabilities?: Partial<ProviderCapabilities>;
+  /** `providers.<id>.credentialMode` (Task 33). */
+  credentialMode?: 'configured' | 'client-passthrough';
+}
+
+/**
+ * The variable a provider defined in config reads its key from (Task 114):
+ * `AIPP_PROVIDER_<ID>_API_KEY`. `providers.<id>.credential` fills it; the
+ * variable can also be set directly.
+ */
+export function customProviderKeyEnv(id: string): string {
+  return `AIPP_PROVIDER_${id.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`;
+}
+
+/**
+ * The key variable of every provider that takes one: the built-in ones and
+ * those the configuration defines.
+ */
+export function providerKeyEnv(
+  providers: Record<string, ProviderEntryConfig | undefined> = {},
+): Record<string, string> {
+  const custom = Object.entries(providers)
+    .filter(
+      ([id, entry]) =>
+        entry?.kind === 'openai-compatible' && !(id in PROVIDER_KEY_ENV),
+    )
+    .map(([id]) => [id, customProviderKeyEnv(id)]);
+  return { ...PROVIDER_KEY_ENV, ...Object.fromEntries(custom) };
 }
 
 export interface BuildRegistryDeps {
@@ -95,7 +130,11 @@ export function envWithCredentials(
     if (!entry?.credential) {
       continue;
     }
-    const keyEnv = PROVIDER_KEY_ENV[id];
+    const keyEnv =
+      PROVIDER_KEY_ENV[id] ??
+      (entry.kind === 'openai-compatible'
+        ? customProviderKeyEnv(id)
+        : undefined);
     if (!keyEnv) {
       warn(
         `providers.${id}.credential is set, but provider "${id}" takes no API key; the credential is ignored.`,
@@ -200,13 +239,56 @@ export function buildProviderRegistry(
     registry.markKeyed('vertex');
   }
 
+  // Task 114: providers the configuration defines. Before, an entry for an
+  // id without an adapter was ignored, so a new OpenAI-compatible service
+  // needed a code change.
+  for (const [id, entry] of Object.entries(providers)) {
+    if (entry?.kind !== 'openai-compatible') {
+      continue;
+    }
+    if (registry.has(id) || registry.disabledIds().has(id)) {
+      warn(
+        `providers.${id}.kind is set, but "${id}" is a built-in provider; kind, displayName and capabilities are ignored.`,
+      );
+      continue;
+    }
+    if (!entry.baseUrl) {
+      // The config schema refuses this; a caller that skipped it gets a
+      // warning instead of a provider with nowhere to send to.
+      warn(
+        `providers.${id}.kind is set without baseUrl; the entry is ignored.`,
+      );
+      continue;
+    }
+    const keyEnv = customProviderKeyEnv(id);
+    registry.register(
+      createOpenAICompatibleAdapter(
+        {
+          id,
+          displayName: entry.displayName ?? id,
+          baseUrl: entry.baseUrl,
+          apiKeyEnv: keyEnv,
+          // A client's own credential goes to an address the operator
+          // typed only when the operator says so.
+          authPassthroughAllowed: entry.credentialMode === 'client-passthrough',
+          ...(entry.capabilities ? { capabilities: entry.capabilities } : {}),
+        },
+        { env },
+      ),
+    );
+    registry.markCustom(id);
+    if (env[keyEnv]) {
+      registry.markKeyed(id);
+    }
+  }
+
   for (const [id, entry] of Object.entries(providers)) {
     if (!entry) {
       continue;
     }
     if (!registry.has(id)) {
       warn(
-        `providers.${id} is configured, but no provider adapter is named "${id}"; the entry is ignored.`,
+        `providers.${id} is configured, but no provider adapter is named "${id}"; the entry is ignored. To define an OpenAI-compatible provider, set providers.${id}.kind to "openai-compatible" and providers.${id}.baseUrl.`,
       );
       continue;
     }

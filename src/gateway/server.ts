@@ -50,7 +50,6 @@ import type {
 } from '../providers/types.js';
 import {
   MODEL_ALIAS_HEADER,
-  resolveModel,
   speaksAnthropicMessages,
 } from '../models/index.js';
 import type { ModelRegistry } from '../models/registry.js';
@@ -270,6 +269,8 @@ export interface GatewayDeps {
     ids?(): string[];
     /** Whether a provider has a configured API key (Task 61.1). */
     hasKey?(id: string): boolean;
+    /** Providers the configuration defined (Task 114). */
+    customIds?(): ReadonlySet<string>;
   };
   transport?: Transport;
   /** Local Tokemetry price snapshot (Task 25); used by /v1/estimate. */
@@ -2672,9 +2673,7 @@ export class Gateway {
       );
     }
 
-    const resolved = resolveModel(model, {
-      overrides: this.deps.config.models.overrides,
-    });
+    const resolved = this.routes.resolve(model);
     if (!resolved) {
       return errorResponse(
         anthropicError('invalid_request_error', `Unknown model "${model}"`),

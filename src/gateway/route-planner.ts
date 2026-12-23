@@ -66,7 +66,7 @@ import {
   resolvePolicy,
 } from '../routing/index.js';
 import { lacksCapability } from '../routing/engine.js';
-import { modelAliasNotice } from '../models/aliases.js';
+import { modelAliasNotice, type ResolvedModel } from '../models/aliases.js';
 import type { CapabilityName } from '../models/capabilities.js';
 import { type ModelRegistry } from '../models/registry.js';
 import {
@@ -497,7 +497,30 @@ export class RoutePlanner {
    * not whose key the client holds (Task 54.2).
    */
   requestedProvider(route: RoutingDecision): string | undefined {
-    return resolveModel(route.requestedModel)?.provider;
+    return resolveModel(route.requestedModel, {
+      providers: this.customProviders,
+    })?.provider;
+  }
+
+  /**
+   * Resolve a model name the way every part of the gateway must: with the
+   * configured overrides and the providers the configuration defines
+   * (Task 114), so `<id>/<model>` names one of them.
+   */
+  resolve(
+    name: string,
+    options: { warn?: (message: string) => void } = {},
+  ): ResolvedModel | null {
+    return resolveModel(name, {
+      overrides: this.deps.config.models.overrides,
+      providers: this.customProviders,
+      ...options,
+    });
+  }
+
+  /** Provider ids the configuration defines; empty for none. */
+  private get customProviders(): ReadonlySet<string> | undefined {
+    return this.deps.registry.customIds?.();
   }
 
   /**
@@ -580,9 +603,7 @@ export class RoutePlanner {
     if (headers) {
       const notice = modelAliasNotice(
         requestedModel,
-        resolveModel(requestedModel, {
-          overrides: this.deps.config.models.overrides,
-        }),
+        this.resolve(requestedModel),
       );
       if (notice) {
         this.aliasNotices.set(headers, notice);
@@ -609,6 +630,13 @@ export class RoutePlanner {
           : this.deps.config.routing,
         overrides: this.deps.config.models.overrides,
         registry: this.modelRegistry,
+        // The engine resolves cascade, complexity and fallback entries
+        // itself; it must know the config-defined providers too.
+        resolve: (name, options) =>
+          resolveModel(name, {
+            ...options,
+            providers: this.customProviders,
+          }),
         warn,
         disabledProviders: this.deps.registry.disabledIds?.(),
       },
@@ -659,9 +687,7 @@ export class RoutePlanner {
     if (resolution.model === candidateModel) {
       return;
     }
-    const resolved = resolveModel(resolution.model, {
-      overrides: this.deps.config.models.overrides,
-    });
+    const resolved = this.resolve(resolution.model);
     if (!resolved) {
       return; // unknown policy target: leave the mode selection untouched
     }
@@ -1081,9 +1107,10 @@ export class RoutePlanner {
     if (!downgrade.downgraded) {
       return { provider: resolved.provider, model: resolved.model };
     }
-    const re = resolveModel(downgrade.newModel, {
-      overrides: this.deps.config.models.overrides,
-    }) ?? { provider: resolved.provider, model: downgrade.newModel };
+    const re = this.resolve(downgrade.newModel) ?? {
+      provider: resolved.provider,
+      model: downgrade.newModel,
+    };
     return {
       provider: re.provider,
       model: re.model,

@@ -84,7 +84,7 @@ import { createGateway } from '../gateway/server.js';
 import {
   buildProviderRegistry,
   envWithCredentials,
-  PROVIDER_KEY_ENV,
+  providerKeyEnv,
   type ProviderEntryConfig,
 } from '../gateway/providers.js';
 import type { ContinuationSurface } from '../routing/continuation.js';
@@ -1031,7 +1031,7 @@ function cmdDoctor(io: CliIO, file: string): number {
           .ids()
           .sort()
           .map((id) => ({ id, disabled: disabled.has(id) })),
-        keyEnv: PROVIDER_KEY_ENV,
+        keyEnv: providerKeyEnv(config.providers),
         pricing: pricing.stats(),
         catalogue: catalogueStats(config, new Date()),
         ...((policy) => ({
@@ -1586,12 +1586,15 @@ async function cmdBalance(
       | undefined
     >;
     const env = envWithCredentials(process.env, providers, () => undefined);
-    const ids = Object.keys(PROVIDER_KEY_ENV).filter((id) => {
+    // Task 114: providers the configuration defines are accounts too. None
+    // has a live balance reader, so their key is never sent from here.
+    const keyEnvs = providerKeyEnv(config.providers);
+    const ids = Object.keys(keyEnvs).filter((id) => {
       const entry = providers[id];
       if (NO_ACCOUNT_PROVIDERS.has(id) || entry?.enabled === false) {
         return false;
       }
-      const keyEnv = PROVIDER_KEY_ENV[id];
+      const keyEnv = keyEnvs[id];
       return Boolean((keyEnv && env[keyEnv]) || entry?.prepaid);
     });
     const ledgerFile = dataFile('budget.db');
@@ -1602,7 +1605,7 @@ async function cmdBalance(
       const rows = await collectBalances({
         providers: ids,
         keyFor: (id) => {
-          const keyEnv = PROVIDER_KEY_ENV[id];
+          const keyEnv = keyEnvs[id];
           return keyEnv ? env[keyEnv] : undefined;
         },
         prepaidFor: (id) => providers[id]?.prepaid,

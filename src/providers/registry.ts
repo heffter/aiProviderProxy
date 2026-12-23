@@ -35,6 +35,7 @@ export class ProviderRegistry {
   private readonly aliases = new Map<string, string>();
   /** Providers turned off in config (`providers.<id>.enabled: false`, Task 24). */
   private readonly disabled = new Set<string>();
+  private readonly custom = new Set<string>();
   /** Providers with a configured API key (Task 61.1). */
   private readonly keyed = new Set<string>();
 
@@ -103,6 +104,25 @@ export class ProviderRegistry {
       throw new ProviderRegistryError(`Unknown provider "${idOrAlias}".`);
     }
     this.disabled.add(canonical);
+  }
+
+  /**
+   * Record that a provider was defined by the configuration, not built in
+   * (Task 114). Its base URL is the operator's input, so it is not trusted
+   * the way a built-in adapter's default is.
+   */
+  markCustom(id: string): void {
+    this.custom.add(normalizeProviderId(id));
+  }
+
+  /** The ids of the providers the configuration defined. */
+  customIds(): ReadonlySet<string> {
+    return this.custom;
+  }
+
+  /** Whether the provider was defined by the configuration. */
+  isCustom(idOrAlias: string): boolean {
+    return this.custom.has(normalizeProviderId(idOrAlias));
   }
 
   /** The canonical ids of providers disabled in config. */

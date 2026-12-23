@@ -97,6 +97,58 @@ model id (`src/models/aliases.ts`). In order:
    `openrouter/openai/gpt-5-mini` work as written. Together, Perplexity,
    Fireworks and Mistral have no prefix rule and are reachable only this way.
 
+### A provider of your own
+
+A service that speaks OpenAI Chat Completions and is not in the list above
+needs no code change. Define it in `config.json`:
+
+```json
+{
+  "providers": {
+    "acme": {
+      "kind": "openai-compatible",
+      "baseUrl": "https://llm.acme.example/v1",
+      "displayName": "Acme AI",
+      "credential": { "type": "env", "name": "ACME_API_KEY" },
+      "capabilities": { "vision": true }
+    }
+  },
+  "routing": {
+    "contentUse": [
+      { "provider": "acme", "use": "no-training", "evidence": "contract of 2026-11-02" }
+    ],
+    "dataRegion": { "providers": { "acme": "eu" } }
+  }
+}
+```
+
+Its models are then named `acme/<model id>` on all three client surfaces,
+in `models.overrides` and in the routing modes. What to know:
+
+- The id is lower-case letters, digits, `-` and `_`, starts with a letter
+  and is at most 32 characters. A built-in id cannot be redefined: `kind`
+  on `openai`, say, is ignored with a warning.
+- `baseUrl` is required and is where `/chat/completions` and `/models` are
+  appended. It follows the same rules as any provider base URL: `https` and
+  a public host, unless `allowPrivateNetwork` is set.
+- The key comes from `credential`, or from the variable
+  `AIPP_PROVIDER_<ID>_API_KEY` (`AIPP_PROVIDER_ACME_API_KEY`). Without
+  either, requests are sent with no credential.
+- A client's own credential is never forwarded to it unless
+  `credentialMode` is set to `client-passthrough` in the entry. For the
+  built-in providers that mode is the default; for an address typed into
+  the configuration it has to be asked for.
+- `capabilities` defaults to streaming and tools, without images, prompt
+  caching or reasoning.
+- Nothing about the provider is assumed. Until `routing.contentUse` says
+  what it does with content and `routing.dataRegion.providers` says where
+  it is, requests for it are refused with `route_not_eligible`, like any
+  provider with no record. Dynamic overflow offers a model only when it has
+  a catalogue record, a price and a quality rating, so a provider defined
+  here is not chosen by overflow on its own; it is used when named.
+- An entry for an unknown id without `kind` is still ignored, with a
+  warning that says how to define it.
+
 Current model ids change. As of 2026-12-16:
 
 - DeepSeek's own API lists only `deepseek-flash` and `deepseek-v4-pro`

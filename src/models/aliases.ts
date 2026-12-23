@@ -173,6 +173,11 @@ export interface ResolveModelOptions {
   /** config models.overrides: alias -> replacement model name. */
   overrides?: Record<string, string>;
   warn?: (message: string) => void;
+  /**
+   * Provider ids the configuration defines (Task 114), accepted as the
+   * prefix of `<provider>/<model>` beside the built-in ones.
+   */
+  providers?: ReadonlySet<string>;
 }
 
 /**
@@ -306,7 +311,12 @@ export function resolveModel(
     const slash = name.indexOf('/');
     const provider = name.slice(0, slash);
     const model = name.slice(slash + 1);
-    if (provider && model && VALID_SLASH_PROVIDERS.has(provider)) {
+    if (
+      provider &&
+      model &&
+      (VALID_SLASH_PROVIDERS.has(provider) ||
+        options.providers?.has(provider) === true)
+    ) {
       return { provider, model };
     }
   }
