@@ -20,21 +20,22 @@ Ground rules kept overnight:
 
 ## Task log
 
-| Task | Result                                                                                                                                                                                                                        | Commit               |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
-| 93   | Done. Host, Origin and Content-Type guard on the listener; dashboard escaping and CSP; 400 on a malformed run id.                                                                                                             | `e2fff14`            |
-| 94   | Done. Proxy cancels upstream on hang-up; server certificate renewal; IP exclusion on new authorities; Codex path strips the gateway token; optional private-tunnel refusal.                                                   | `79dcb75`            |
-| 95   | Done. Invalid JSON config is fatal; state directory and files private on Windows; doctor check; atomic, link-safe writes of other tools' settings.                                                                            | `4b38806`, `c4f2375` |
-| 96   | Done. CI actions pinned, build + audit + Windows job added, lint and typecheck cover all of src, fork leftovers out of configs, semver advisory fixed. File removals wait for the owner.                                      | `7710655`            |
-| 97   | Done. Tool results before user text; flattened tool results, images moved and declared; parallel Responses calls merged; Anthropic-defined tools kept off translated routes.                                                  | `c406b3b`            |
-| 98   | Done. Gemini function responses paired and grouped, thinking tokens counted, refused and malformed answers visible; Ollama streams keep tool calls and usage; shared error classification. Not checked against the live APIs. | `f1e7237`            |
-| 99   | Done. Chat to Anthropic: token cap, images, stop and tool-choice controls, usage totals; declared drops on all three surfaces; lenient Responses parsing for native routes; error envelopes per surface.                      | `b60e81b`            |
-| 100  | Done. Responses requests no longer route to Claude (they were sent in chat form and answered empty); unsigned thinking is removed on every hop and declared.                                                                  | `bbeb36f`            |
-| 101  | Done. Conformance suite over nine translated routes and a generated coverage matrix; it found and fixed silent losses on the Gemini, Ollama and Messages translators.                                                         | `faf7ebd`            |
-| 102  | Done. Unpriced models are priced at a fallback, streamed chat reports usage, cache writes are estimated, the overflow cap reserves, the unused reset is gone, and totals follow other processes.                              | `0d0c5d9`            |
-| 103  | Done. Tokemetry export retries by age instead of five attempts, dead events can be redriven, the outbox is purged, and claims are leased.                                                                                     | `6e91f4e`            |
-| 104  | Done. Upstream timeouts are enforced and configurable, a timed-out request is not sent twice, a stream that fails ends with an error event and a cut connection, and success is recorded when the stream ends.                | `0ccdb0e`            |
-| 105  | Done. A stop waits for running requests (30 s by default), then cuts them, and closes the stores only afterwards; the proxy drains too; a second signal ends the wait.                                                        | this commit          |
+| Task | Result                                                                                                                                                                                                                            | Commit               |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| 93   | Done. Host, Origin and Content-Type guard on the listener; dashboard escaping and CSP; 400 on a malformed run id.                                                                                                                 | `e2fff14`            |
+| 94   | Done. Proxy cancels upstream on hang-up; server certificate renewal; IP exclusion on new authorities; Codex path strips the gateway token; optional private-tunnel refusal.                                                       | `79dcb75`            |
+| 95   | Done. Invalid JSON config is fatal; state directory and files private on Windows; doctor check; atomic, link-safe writes of other tools' settings.                                                                                | `4b38806`, `c4f2375` |
+| 96   | Done. CI actions pinned, build + audit + Windows job added, lint and typecheck cover all of src, fork leftovers out of configs, semver advisory fixed. File removals wait for the owner.                                          | `7710655`            |
+| 97   | Done. Tool results before user text; flattened tool results, images moved and declared; parallel Responses calls merged; Anthropic-defined tools kept off translated routes.                                                      | `c406b3b`            |
+| 98   | Done. Gemini function responses paired and grouped, thinking tokens counted, refused and malformed answers visible; Ollama streams keep tool calls and usage; shared error classification. Not checked against the live APIs.     | `f1e7237`            |
+| 99   | Done. Chat to Anthropic: token cap, images, stop and tool-choice controls, usage totals; declared drops on all three surfaces; lenient Responses parsing for native routes; error envelopes per surface.                          | `b60e81b`            |
+| 100  | Done. Responses requests no longer route to Claude (they were sent in chat form and answered empty); unsigned thinking is removed on every hop and declared.                                                                      | `bbeb36f`            |
+| 101  | Done. Conformance suite over nine translated routes and a generated coverage matrix; it found and fixed silent losses on the Gemini, Ollama and Messages translators.                                                             | `faf7ebd`            |
+| 102  | Done. Unpriced models are priced at a fallback, streamed chat reports usage, cache writes are estimated, the overflow cap reserves, the unused reset is gone, and totals follow other processes.                                  | `0d0c5d9`            |
+| 103  | Done. Tokemetry export retries by age instead of five attempts, dead events can be redriven, the outbox is purged, and claims are leased.                                                                                         | `6e91f4e`            |
+| 104  | Done. Upstream timeouts are enforced and configurable, a timed-out request is not sent twice, a stream that fails ends with an error event and a cut connection, and success is recorded when the stream ends.                    | `0ccdb0e`            |
+| 105  | Done. A stop waits for running requests (30 s by default), then cuts them, and closes the stores only afterwards; the proxy drains too; a second signal ends the wait.                                                            | `7e354c0`            |
+| 106  | Done. Provider health is tracked per provider, model and account; a 429 is believed at once for the time the provider names; one probe after the wait; `retry-after` on translated errors; the unused token pool seam is removed. | this commit          |
 
 ## Decisions taken
 
@@ -493,7 +494,77 @@ Ground rules kept overnight:
 - **The service templates now allow 60 s to stop.** launchd's default is
   20 s, less than the grace period.
 
+### Task 106: cooldown and rate limits
+
+Described for operators in `docs/provider-health.md`.
+
+- **Three breakers instead of one: provider, model, account.** A failure is
+  booked where it belongs: a request that never left the machine against
+  the provider, an overload or timeout or broken stream against the model,
+  a 429 against one account's use of one model. This is the task's "key by
+  provider, account and model" with one addition: I did not put everything
+  on the narrowest key, because an unreachable endpoint would then have to
+  fail three times per model before it is skipped.
+- **A 429 opens the breaker at once, without counting to three.** The
+  provider has said in so many words that the next call will be refused.
+  The wait is its `retry-after`, else the reset time of an empty
+  `anthropic-ratelimit-*` or `x-ratelimit-*` bucket, else 60 s
+  (`rateLimitSeconds`). Capped at one hour (`maxRetryAfterSeconds`), so a
+  wrong header cannot switch an upstream off for a day.
+- **The headers are read on error answers only.** I did not add slowing
+  down ahead of the limit from the `remaining` values of successful
+  answers. It would need per-account bookkeeping of several buckets and
+  would hold back requests that the provider would still have served.
+- **429 tries another account first, 529 and 503 do not.** A rate limit is
+  one account's quota; an overloaded model is overloaded for everyone.
+  Today this only matters in tests: the runtime cannot name a second
+  account yet (Task 129).
+- **A success no longer clears the failures, and a ratio was added**
+  (`minFailureRatio`, default 0.5). Without the ratio, three scattered
+  failures among a hundred good calls in a minute would open the breaker
+  now that successes do not reset it. Half is the usual default of circuit
+  breaker libraries (Resilience4j, Polly).
+- **One probe after the wait.** If the probe never reports, another is
+  allowed after `windowSeconds`. A probe answered with a 400 or similar
+  closes the breaker: the provider is answering.
+- **Subscription passthrough requests are never refused by the breaker.**
+  They have no fallback, so a local refusal would only replace Anthropic's
+  own answer (and its own `retry-after`) with one the gateway made up, and
+  after three failures it would have blocked Claude Code for two minutes on
+  the gateway's own judgement. This is a change in behaviour for the
+  owner's sessions: before, three 5xx or 429 answers in a minute made the
+  gateway answer 529 by itself for 120 s. The no-retry, no-fallback rule is
+  unchanged. Easy to reverse (one line at the Messages gate) if the old
+  behaviour is wanted.
+- **The local refusal for a rate limit is now 429, not 529.** It carries
+  `retry-after`. Client SDKs treat both as retryable; 429 is the true
+  cause.
+- **The usage event of a refused request** now has outcome
+  `provider_rate_limited` when a rate limit caused it (was always
+  `provider_overloaded`). Both values already exist in the contract.
+- **TokenPool: retired, not wired.** Wiring it would mean a config format
+  for several keys, which is a decision about credential storage that I
+  should not take alone at night. Its job (skip a limited or failing
+  account) is now done by the breaker. I removed the adapter option that
+  nothing used and marked the class deprecated. The file and its tests
+  stay; see "Waiting for the owner".
+- **`retry.ts`: the comment was wrong, the code stays.** The code is equal
+  jitter (half fixed, half random); the comment said full jitter. I kept
+  the code: a retry almost at once, which full jitter allows, helps little
+  against a provider that has just failed.
+- **Breaker state stays in memory.** A restart forgets it. Persisting it
+  was not asked for and a stale breaker after a restart is worse than a
+  few failed calls.
+
 ## Waiting for the owner
+
+- **Delete `src/providers/anthropic/token-pool.ts`** and the `TokenPool`
+  tests in `test/providers/anthropic/anthropic.test.ts` (Task 106). Nothing
+  uses the class any more. I did not delete a tracked file without your
+  word.
+- **How a second account of a provider is configured** (Task 129): where
+  its key is stored. Until that is decided, account rotation exists but
+  has nothing to rotate.
 
 - **Live check of Gemini tool calls (Task 98).** One Claude Code or Codex
   turn with two parallel tool calls routed to a Gemini model, and one with
@@ -526,6 +597,16 @@ Ground rules kept overnight:
   `content-type: application/json` gets 415 (Task 93).
 
 ## Open concerns
+
+- **Rate-limit header formats are taken from the providers' documentation
+  and not checked against a live 429** (Task 106): Anthropic's
+  `anthropic-ratelimit-*-reset` as a time, OpenAI's `x-ratelimit-reset-*`
+  as a duration. Producing a real 429 means spending quota. A header that
+  cannot be read is ignored and the 60 s default applies.
+- **The status view shows cooling by provider and model, not by account**
+  (Task 106): which credential a request will use is not known before it
+  arrives. A rate-limited key therefore does not show as cooling in
+  `aipp policy explain`.
 
 - **On Windows nothing but Ctrl+C stops the gateway in an orderly way**
   (found in Task 105). `Stop-Process`, `taskkill /F` and ending the

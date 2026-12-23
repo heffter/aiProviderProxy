@@ -6,6 +6,24 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Provider health is tracked per provider, per model and per account, and
+  the provider's own rate-limit headers are honoured (Task 106). See
+  `docs/provider-health.md`. A 429 now skips that account and model at
+  once, for the time named by `retry-after`, `anthropic-ratelimit-*-reset`
+  or `x-ratelimit-reset-*` (60 s without one, capped at one hour), and
+  another account of the same provider is tried before another provider. An
+  overloaded model (529, 503) fails over at once and is skipped after
+  repeated failures, without stopping the provider's other models. After
+  the wait one request is let through as a probe before the others follow.
+  Translated error responses and the gateway's own "cooling down" refusal
+  carry a `retry-after` header. New settings
+  `routing.cooldown.rateLimitSeconds`, `maxRetryAfterSeconds` and
+  `minFailureRatio`. **Visible changes:** a request refused because its
+  only upstream is rate limited now gets 429 `rate_limit_error` (was 529
+  `overloaded_error`); a single success no longer clears earlier failures,
+  so an upstream failing half of its calls is now skipped; a request pinned
+  to the client's own subscription is never refused by the gateway for
+  cooldown and always receives the provider's own answer.
 - Translation conformance suite (Task 101). `test/conformance` sends one
   request per feature down every translated route and checks the provider
   request against that provider's rules, the answer against what the client
@@ -283,6 +301,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Removed
 
+- The unused `tokenPool` option of the Anthropic adapter and
+  `anthropicTokenPool` of the provider registry (Task 106). Nothing
+  constructed a pool. The `TokenPool` class is deprecated and kept until
+  its removal is confirmed.
 - `BudgetManager.reset()` and `RESET_ADJUSTMENT_MODEL` (Task 102). Nothing
   called the method, and it lowered the month's total by a day of real
   spend.

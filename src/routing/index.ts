@@ -81,7 +81,17 @@ export {
   CooldownManager,
   DEFAULT_COOLDOWN_CONFIG,
   type CooldownConfig,
+  type CooldownAdmission,
+  type CooldownBlock,
+  type CooldownScope,
+  type CooldownTarget,
 } from './cooldown.js';
+export {
+  parseDurationMs,
+  retryAfterHeader,
+  retryAfterMs,
+  type HeaderBag,
+} from './rate-limit-headers.js';
 
 export {
   mapModel,

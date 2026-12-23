@@ -1824,6 +1824,24 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 9007199254740991
+            },
+            "rateLimitSeconds": {
+              "default": 60,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "maxRetryAfterSeconds": {
+              "default": 3600,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "minFailureRatio": {
+              "default": 0.5,
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
             }
           },
           "additionalProperties": {}

@@ -87,17 +87,17 @@ describe('serializeRequest', () => {
     expect(req.headers['x-api-key']).toBe('sk-ant-api03-envkey');
   });
 
-  it('uses a pooled token when a token pool is provided', () => {
-    const pool = new TokenPool();
-    pool.registerConfigAccounts(
-      [{ apiKey: 'sk-ant-api03-pooled', label: 'a' }],
-      0,
-    );
-    const req = createAnthropicAdapter({
-      env,
-      tokenPool: pool,
-    }).serializeRequest({ model: 'm', stream: false, body: {} });
-    expect(req.headers['x-api-key']).toBe('sk-ant-api03-pooled');
+  it('sends no configured key when the client brought its own credential', () => {
+    // D-012: a passthrough credential is relayed as it is; the operator's
+    // key is never added next to it.
+    const req = createAnthropicAdapter({ env }).serializeRequest({
+      model: 'm',
+      stream: false,
+      body: {},
+      headers: { authorization: 'Bearer sk-ant-oat01-client' },
+    });
+    expect(req.headers['x-api-key']).toBeUndefined();
+    expect(JSON.stringify(req.headers)).not.toContain('sk-ant-api03-envkey');
   });
 });
 

@@ -21,7 +21,6 @@ import {
   registerOpenAICompatibleProviders,
 } from '../providers/openai-compatible.js';
 import { ProviderRegistry } from '../providers/registry.js';
-import type { TokenPool } from '../providers/anthropic/index.js';
 import type {
   ProviderAdapter,
   ProviderAdapterConfig,
@@ -43,7 +42,6 @@ export interface ProviderEntryConfig {
 
 export interface BuildRegistryDeps {
   env?: NodeJS.ProcessEnv;
-  anthropicTokenPool?: TokenPool;
   /**
    * `config.providers` (Task 24). Without it every provider uses its default
    * base URL and its own env var, as before.
@@ -150,9 +148,7 @@ export function buildProviderRegistry(
   const warn = deps.warn ?? (() => undefined);
   const env = envWithCredentials(deps.env ?? process.env, providers, warn);
   const registry = new ProviderRegistry();
-  registry.register(
-    createAnthropicAdapter({ env, tokenPool: deps.anthropicTokenPool }),
-  );
+  registry.register(createAnthropicAdapter({ env }));
   registry.register(createOpenAIAdapter({ env }));
   registry.register(createGoogleAdapter({ env }));
   registry.register(createOllamaAdapter());

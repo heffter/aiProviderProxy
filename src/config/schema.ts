@@ -413,6 +413,21 @@ export const routingSchema = z
         allowedFails: z.number().int().min(1).default(3),
         windowSeconds: z.number().int().min(1).default(60),
         cooldownSeconds: z.number().int().min(1).default(120),
+        /**
+         * How long a rate-limited account and model is skipped when the
+         * provider's 429 did not say when to come back (Task 106).
+         */
+        rateLimitSeconds: z.number().int().min(1).default(60),
+        /**
+         * The longest a provider's own retry-after is believed, in seconds;
+         * after it a probe is allowed whatever the header said.
+         */
+        maxRetryAfterSeconds: z.number().int().min(1).default(3600),
+        /**
+         * The share of calls in the window that must have failed before
+         * the failure count opens the breaker (0 to 1).
+         */
+        minFailureRatio: z.number().min(0).max(1).default(0.5),
       })
       .passthrough()
       .prefault({}),

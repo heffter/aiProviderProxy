@@ -6,6 +6,14 @@
  * 401s, and learns each token's RPM limit from upstream rate-limit headers to
  * proactively skip tokens near their cap. The clock is injectable via the `now`
  * parameter so the whole pool is deterministic under test.
+ *
+ * @deprecated Retired in Task 106. Nothing in the gateway constructs or
+ * consults a pool: the adapter seam that could take one was removed, because
+ * it was never wired and had no way to tell the request path which credential
+ * it had picked. Skipping a rate-limited or failing account is done by the
+ * circuit breaker (`src/routing/cooldown.ts`), keyed by provider, account and
+ * model, with rotation in the gateway's fallback loop. The class stays, with
+ * its tests, until the owner confirms removing the file.
  */
 
 /** Explicit account from config. */

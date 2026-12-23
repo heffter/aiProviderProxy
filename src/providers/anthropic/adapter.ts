@@ -23,7 +23,6 @@ import type {
 } from '../types.js';
 import { DEFAULT_TIMEOUTS } from '../types.js';
 import { buildAnthropicHeaders, type AnthropicAuthContext } from './auth.js';
-import type { TokenPool } from './token-pool.js';
 import type { SubInferenceUsage } from '../../lifecycle/usage-event.js';
 
 const DEFAULT_BASE_URL = 'https://api.anthropic.com/v1';
@@ -171,8 +170,6 @@ export function extractAnthropicUsage(
 /** Dependencies for the Anthropic adapter. */
 export interface AnthropicAdapterDeps {
   env?: NodeJS.ProcessEnv;
-  /** Optional multi-credential token pool. */
-  tokenPool?: TokenPool;
 }
 
 /** Build the Anthropic Messages adapter. */
@@ -216,9 +213,7 @@ export function createAnthropicAdapter(
       const baseUrl = config?.baseUrl ?? DEFAULT_BASE_URL;
       const ctx = authContext(request);
       const hasPassthrough = Boolean(ctx.authHeader || ctx.apiKeyHeader);
-      const fallbackKey = hasPassthrough
-        ? undefined
-        : (deps.tokenPool?.selectToken()?.apiKey ?? env.ANTHROPIC_API_KEY);
+      const fallbackKey = hasPassthrough ? undefined : env.ANTHROPIC_API_KEY;
       return {
         url: `${baseUrl}/messages`,
         method: 'POST',

@@ -39,6 +39,10 @@ import {
 } from '../lifecycle/index.js';
 import { requestNeverSent, timedOutAfterSend } from '../providers/errors.js';
 import { relayWithFailure, UpstreamStreamError } from './stream-failure.js';
+import {
+  retryAfterHeader,
+  retryAfterMs,
+} from '../routing/rate-limit-headers.js';
 import { ProviderRegistryError } from '../providers/registry.js';
 import type {
   AdapterTimeouts,
@@ -65,6 +69,8 @@ import {
   backoffDelayMs,
   shouldPreStreamRetry,
   CooldownManager,
+  type CooldownBlock,
+  type CooldownTarget,
   classifyComplexity,
   resolvePolicy,
   loadPolicyFile,
@@ -658,6 +664,24 @@ function queryParam(url: string, name: string): string | undefined {
   return undefined;
 }
 
+/** A copy of a response with one more header. */
+function withHeader(
+  response: GatewayResponse,
+  name: string,
+  value: string,
+): GatewayResponse {
+  return { ...response, headers: { ...response.headers, [name]: value } };
+}
+
+/** A copy of a header map with lower-case names. */
+function lowerCaseKeys(
+  headers: Record<string, string>,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]),
+  );
+}
+
 function errorResponse(envelope: AnthropicErrorEnvelope): GatewayResponse {
   return json(statusForAnthropicError(envelope.error.type), envelope);
 }
@@ -1058,6 +1082,9 @@ export class Gateway {
           allowedFails: cd.allowedFails,
           windowSeconds: cd.windowSeconds,
           cooldownSeconds: cd.cooldownSeconds,
+          rateLimitSeconds: cd.rateLimitSeconds,
+          maxRetryAfterSeconds: cd.maxRetryAfterSeconds,
+          minFailureRatio: cd.minFailureRatio,
         },
         { now: deps.now },
       );
@@ -2234,7 +2261,13 @@ export class Gateway {
             : [protocolTransform(clientProtocol, upstream)]),
           ...(continuation.action === 'allow' ? continuation.transforms : []),
         ],
-        coolingDown: !this.cooldown.isAvailable(c.provider),
+        // By model too (Task 106): a model can cool while its provider
+        // serves the others. An account's own rate limit is not shown
+        // here; the credential is not known before a request arrives.
+        coolingDown: !this.cooldown.isAvailable({
+          provider: c.provider,
+          model: c.model,
+        }),
       };
     });
     return {
@@ -2555,7 +2588,7 @@ export class Gateway {
   private settleHop(
     ctx: RequestContext,
     attempt: RequestContext['attempts'][number],
-    provider: string,
+    target: CooldownTarget,
     httpStatus: number,
     served: () => void,
   ): (end: StreamEnd) => void {
@@ -2569,7 +2602,7 @@ export class Gateway {
         attempt.complete('success', httpStatus);
         ctx.complete('success');
         served();
-        this.cooldown.recordSuccess(provider);
+        this.cooldown.recordSuccess(target);
         return;
       }
       const state = categoryToTerminalState(
@@ -2578,7 +2611,8 @@ export class Gateway {
       attempt.complete(state, httpStatus);
       ctx.complete(state);
       if (end === 'error') {
-        this.cooldown.recordFailure(provider);
+        // The stream of this model broke; other models are not implicated.
+        this.cooldown.recordFailure(target, 'model');
       }
     };
   }
@@ -2853,18 +2887,104 @@ export class Gateway {
    * timeout / connection), never client or validation faults.
    */
   private recordProviderFailure(
-    provider: string,
+    target: CooldownTarget,
     category: ErrorCategory,
     httpStatus: number | undefined,
+    detail: { headers?: Record<string, string>; neverSent?: boolean } = {},
   ): void {
+    const wait = detail.headers
+      ? retryAfterMs(lowerCaseKeys(detail.headers), this.deps.now?.())
+      : undefined;
+    // Task 106. A 429 is this account's quota for this model: skip exactly
+    // that, at once, for as long as the provider says. Counting to a
+    // threshold first would only spend two more refused calls.
+    if (category === 'provider_rate_limited') {
+      this.cooldown.recordRateLimit(target, wait, 'target');
+      return;
+    }
     const triggerStatuses =
       this.deps.config.routing.crossProviderCascade.triggerStatuses;
     if (
-      isReliabilityCategory(category) ||
-      isReliabilityStatus(httpStatus, triggerStatuses)
+      !isReliabilityCategory(category) &&
+      !isReliabilityStatus(httpStatus, triggerStatuses)
     ) {
-      this.cooldown.recordFailure(provider);
+      if (httpStatus !== undefined) {
+        // The provider answered (a 400, a 404): not its failure, and if
+        // this call was a probe, the answer the probe was sent for.
+        this.cooldown.recordAnswered(target);
+      }
+      return;
     }
+    // An overloaded provider that names a time (503 with retry-after) is
+    // believed too; the overload is the model's, whoever calls it.
+    if (wait !== undefined && httpStatus !== undefined) {
+      this.cooldown.recordRateLimit(target, wait, 'model');
+      return;
+    }
+    // A request that never left this machine says the endpoint is
+    // unreachable, for every model. Anything else is about this model.
+    this.cooldown.recordFailure(
+      target,
+      detail.neverSent ? 'provider' : 'model',
+    );
+  }
+
+  /**
+   * Carry the provider's "come back later" onto a translated error (Task
+   * 106). A native route relays the provider's headers as they are; a
+   * translated error is a new response and would otherwise lose it, and
+   * with it the client SDK's reason to wait before it retries.
+   */
+  private withUpstreamRetryAfter(
+    response: GatewayResponse,
+    upstream: Record<string, string>,
+  ): GatewayResponse {
+    const wait = retryAfterMs(lowerCaseKeys(upstream), this.deps.now?.());
+    return wait === undefined
+      ? response
+      : withHeader(response, 'retry-after', retryAfterHeader(wait));
+  }
+
+  /** The breaker key of a hop: provider, model and which credential. */
+  private cooldownTarget(
+    hop: RoutingHop,
+    credentialClass: CredentialClass,
+  ): CooldownTarget {
+    return {
+      provider: hop.provider,
+      model: hop.model,
+      account: hop.accountLabel ?? credentialClass,
+    };
+  }
+
+  /**
+   * What the client is told when the only candidate left is cooling down
+   * (Task 106): which error, and after how many seconds to come back.
+   */
+  private coolingRefusal(
+    hop: RoutingHop,
+    block: CooldownBlock,
+  ): { category: ErrorCategory; message: string; retryAfter: string } {
+    const waitMs = Math.max(
+      0,
+      block.retryAt - (this.deps.now?.() ?? Date.now()),
+    );
+    const retryAfter = retryAfterHeader(waitMs);
+    if (block.reason === 'rate_limited') {
+      return {
+        category: 'provider_rate_limited',
+        retryAfter,
+        message:
+          block.scope === 'target'
+            ? `Provider ${hop.provider} rate limited ${hop.model}; retry in ${retryAfter} s`
+            : `Provider ${hop.provider} asked to wait before ${hop.model} is called again; retry in ${retryAfter} s`,
+      };
+    }
+    return {
+      category: 'provider_overloaded',
+      retryAfter,
+      message: `Provider ${hop.provider} is cooling down after repeated failures; retry in ${retryAfter} s`,
+    };
   }
 
   /**
@@ -2931,6 +3051,15 @@ export class Gateway {
     // SAME provider/model before considering a cross-provider fallback.
     if (category === 'provider_auth_error') {
       return this.queueNextAccount(queue, hop, accountCursor, admissible);
+    }
+    // Task 106: a rate limit is this account's quota. Another account of
+    // the same provider has its own, so it is tried before another provider.
+    // An overloaded model is overloaded for every account: no rotation.
+    if (
+      category === 'provider_rate_limited' &&
+      this.queueNextAccount(queue, hop, accountCursor, admissible)
+    ) {
+      return true;
     }
     // Reliability fallback: on a transient upstream failure, advance to the next
     // queued candidate and stamp the linkage onto it.
@@ -3347,7 +3476,20 @@ export class Gateway {
       // Cooldown: skip a cooling provider without an upstream call. Advance to
       // the next candidate (stamping reliability linkage); if none remain, the
       // request fails with an overloaded error.
-      if (!this.cooldown.isAvailable(hop.provider)) {
+      // Task 106: a pinned route (the client's own subscription, no
+      // fallback) is never refused here. Skipping exists to reach another
+      // candidate; with none, the provider's own answer is worth more than
+      // one the gateway makes up.
+      const coolTarget = this.cooldownTarget(hop, hopAuth.credentialClass);
+      const cooling = pinned ? undefined : this.cooldown.admit(coolTarget);
+      if (cooling && !cooling.admitted) {
+        // One account's rate limit: the next account has its own quota.
+        if (
+          cooling.scope === 'target' &&
+          this.queueNextAccount(queue, hop, accountCursor, admissible)
+        ) {
+          continue;
+        }
         if (queue.length > 0) {
           queue[0] = {
             ...queue[0],
@@ -3365,16 +3507,21 @@ export class Gateway {
         });
         attempt.complete('upstream_error');
         ctx.complete('upstream_error');
+        const refusal = this.coolingRefusal(hop, cooling);
         this.emit(ctx, attempt, {
           notDispatched: true,
           success: false,
-          outcome: 'provider_overloaded',
+          outcome: refusal.category,
         });
-        return errorResponse(
-          anthropicError(
-            'overloaded_error',
-            `Provider ${hop.provider} is cooling down after repeated failures`,
+        return withHeader(
+          errorResponse(
+            anthropicError(
+              categoryToAnthropicError(refusal.category),
+              refusal.message,
+            ),
           ),
+          'retry-after',
+          refusal.retryAfter,
         );
       }
 
@@ -3575,7 +3722,9 @@ export class Gateway {
           ? 'client_cancelled'
           : adapter.classifyError({ cause });
         attempt.complete(categoryToTerminalState(category));
-        this.recordProviderFailure(hop.provider, category, undefined);
+        this.recordProviderFailure(coolTarget, category, undefined, {
+          neverSent,
+        });
         const failure = errorResponse(
           anthropicError(
             categoryToAnthropicError(category),
@@ -3635,18 +3784,22 @@ export class Gateway {
           transportResponse.status,
         );
         this.recordProviderFailure(
-          hop.provider,
+          coolTarget,
           category,
           transportResponse.status,
+          { headers: transportResponse.headers },
         );
         // Task 35: a native route relays the provider's own error.
         const failure = verbatim
           ? relayUpstreamError(transportResponse, transforms)
-          : errorResponse(
-              anthropicError(
-                categoryToAnthropicError(category),
-                translatedUpstreamErrorMessage(transportResponse),
+          : this.withUpstreamRetryAfter(
+              errorResponse(
+                anthropicError(
+                  categoryToAnthropicError(category),
+                  translatedUpstreamErrorMessage(transportResponse),
+                ),
               ),
+              transportResponse.headers,
             );
         if (
           !pinned &&
@@ -3686,7 +3839,7 @@ export class Gateway {
       const settle = this.settleHop(
         ctx,
         attempt,
-        hop.provider,
+        coolTarget,
         transportResponse.status,
         () => this.recordServed(session, hop, hopAuth.credentialClass),
       );
@@ -4297,7 +4450,16 @@ export class Gateway {
       }
 
       // Cooldown: skip a cooling provider without an upstream call.
-      if (!this.cooldown.isAvailable(resolved.provider)) {
+      const coolTarget = this.cooldownTarget(resolved, hopAuth.credentialClass);
+      const cooling = this.cooldown.admit(coolTarget);
+      if (!cooling.admitted) {
+        // One account's rate limit: the next account has its own quota.
+        if (
+          cooling.scope === 'target' &&
+          this.queueNextAccount(queue, resolved, accountCursor, admissible)
+        ) {
+          continue;
+        }
         if (queue.length > 0) {
           queue[0] = {
             ...queue[0],
@@ -4315,18 +4477,20 @@ export class Gateway {
         });
         attempt.complete('upstream_error');
         ctx.complete('upstream_error');
+        const refusal = this.coolingRefusal(resolved, cooling);
         this.emit(ctx, attempt, {
           notDispatched: true,
           success: false,
-          outcome: 'provider_overloaded',
+          outcome: refusal.category,
         });
-        const mapped = categoryToResponsesError('provider_overloaded');
-        return responsesErrorResponse(
-          mapped.status,
-          responsesError(
-            mapped.type,
-            `Provider ${resolved.provider} is cooling down after repeated failures`,
+        const mapped = categoryToResponsesError(refusal.category);
+        return withHeader(
+          responsesErrorResponse(
+            mapped.status,
+            responsesError(mapped.type, refusal.message),
           ),
+          'retry-after',
+          refusal.retryAfter,
         );
       }
 
@@ -4507,7 +4671,9 @@ export class Gateway {
           ? 'client_cancelled'
           : adapter.classifyError({ cause });
         attempt.complete(categoryToTerminalState(category));
-        this.recordProviderFailure(resolved.provider, category, undefined);
+        this.recordProviderFailure(coolTarget, category, undefined, {
+          neverSent: requestNeverSent(cause),
+        });
         const mapped = categoryToResponsesError(category);
         const failure = responsesErrorResponse(
           mapped.status,
@@ -4557,20 +4723,24 @@ export class Gateway {
           transportResponse.status,
         );
         this.recordProviderFailure(
-          resolved.provider,
+          coolTarget,
           category,
           transportResponse.status,
+          { headers: transportResponse.headers },
         );
         // Task 35: a native route relays the provider's own error.
         const mapped = categoryToResponsesError(category);
         const failure = native
           ? relayUpstreamError(transportResponse, outbound.transforms)
-          : responsesErrorResponse(
-              mapped.status,
-              responsesError(
-                mapped.type,
-                translatedUpstreamErrorMessage(transportResponse),
+          : this.withUpstreamRetryAfter(
+              responsesErrorResponse(
+                mapped.status,
+                responsesError(
+                  mapped.type,
+                  translatedUpstreamErrorMessage(transportResponse),
+                ),
               ),
+              transportResponse.headers,
             );
         if (
           await this.advanceAfterFailure(
@@ -4608,7 +4778,7 @@ export class Gateway {
       const settle = this.settleHop(
         ctx,
         attempt,
-        resolved.provider,
+        coolTarget,
         transportResponse.status,
         () => this.recordServed(session, resolved, hopAuth.credentialClass),
       );
@@ -4947,7 +5117,16 @@ export class Gateway {
       }
 
       // Cooldown: skip a cooling provider without an upstream call.
-      if (!this.cooldown.isAvailable(resolved.provider)) {
+      const coolTarget = this.cooldownTarget(resolved, hopAuth.credentialClass);
+      const cooling = this.cooldown.admit(coolTarget);
+      if (!cooling.admitted) {
+        // One account's rate limit: the next account has its own quota.
+        if (
+          cooling.scope === 'target' &&
+          this.queueNextAccount(queue, resolved, accountCursor)
+        ) {
+          continue;
+        }
         if (queue.length > 0) {
           queue[0] = {
             ...queue[0],
@@ -4965,18 +5144,20 @@ export class Gateway {
         });
         attempt.complete('upstream_error');
         ctx.complete('upstream_error');
+        const refusal = this.coolingRefusal(resolved, cooling);
         this.emit(ctx, attempt, {
           notDispatched: true,
           success: false,
-          outcome: 'provider_overloaded',
+          outcome: refusal.category,
         });
-        const mapped = categoryToChatError('provider_overloaded');
-        return chatErrorResponse(
-          mapped.status,
-          chatError(
-            mapped.type,
-            `Provider ${resolved.provider} is cooling down after repeated failures`,
+        const mapped = categoryToChatError(refusal.category);
+        return withHeader(
+          chatErrorResponse(
+            mapped.status,
+            chatError(mapped.type, refusal.message),
           ),
+          'retry-after',
+          refusal.retryAfter,
         );
       }
 
@@ -5194,7 +5375,9 @@ export class Gateway {
           ? 'client_cancelled'
           : adapter.classifyError({ cause });
         attempt.complete(categoryToTerminalState(category));
-        this.recordProviderFailure(resolved.provider, category, undefined);
+        this.recordProviderFailure(coolTarget, category, undefined, {
+          neverSent: requestNeverSent(cause),
+        });
         const mapped = categoryToChatError(category);
         const failure = chatErrorResponse(
           mapped.status,
@@ -5244,21 +5427,25 @@ export class Gateway {
           transportResponse.status,
         );
         this.recordProviderFailure(
-          resolved.provider,
+          coolTarget,
           category,
           transportResponse.status,
+          { headers: transportResponse.headers },
         );
         // Task 35: a verbatim route relays the provider's own error.
         const mapped = categoryToChatError(category);
         const failure =
           chatMode === 'verbatim'
             ? relayUpstreamError(transportResponse, outbound.transforms)
-            : chatErrorResponse(
-                mapped.status,
-                chatError(
-                  mapped.type,
-                  translatedUpstreamErrorMessage(transportResponse),
+            : this.withUpstreamRetryAfter(
+                chatErrorResponse(
+                  mapped.status,
+                  chatError(
+                    mapped.type,
+                    translatedUpstreamErrorMessage(transportResponse),
+                  ),
                 ),
+                transportResponse.headers,
               );
         if (
           await this.advanceAfterFailure(
@@ -5296,7 +5483,7 @@ export class Gateway {
       const settle = this.settleHop(
         ctx,
         attempt,
-        resolved.provider,
+        coolTarget,
         transportResponse.status,
         () => this.recordServed(session, resolved, hopAuth.credentialClass),
       );

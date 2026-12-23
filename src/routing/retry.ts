@@ -34,7 +34,7 @@ export interface RetryPolicy {
   baseDelayMs: number;
   /** Ceiling for a single backoff delay. */
   maxDelayMs: number;
-  /** Apply full jitter to spread retries across callers. */
+  /** Apply equal jitter to spread retries across callers. */
   jitter: boolean;
 }
 
@@ -48,8 +48,12 @@ export const DEFAULT_RETRY_POLICY: RetryPolicy = {
 
 /**
  * The backoff delay before retry number `retryIndex` (0-based). Exponential
- * (`base * 2^retryIndex`) capped at `maxDelayMs`; with jitter enabled, a full
- * jitter in `[cap/2, cap]` using the injected RNG (default {@link Math.random}).
+ * (`base * 2^retryIndex`) capped at `maxDelayMs`. With jitter enabled the
+ * delay is "equal jitter": half of that value is always waited and the other
+ * half is random, so the result lies in `[value/2, value]`. ("Full jitter"
+ * would be random over `[0, value]`; equal jitter is kept because a retry
+ * that follows almost at once is of little use against a provider that just
+ * failed.) The RNG is injected (default {@link Math.random}).
  */
 export function backoffDelayMs(
   retryIndex: number,
