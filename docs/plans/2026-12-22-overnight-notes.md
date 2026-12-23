@@ -1746,11 +1746,13 @@ Committed in parts, each with the gate green.
   from Task 115 on is tested but has not run live, the dashboard has not been
   looked at in a browser, and `aipp stop` works only after this restart.
 
-- Task 92: merge `feat/provider-aliases` in Tokemetry, deploy, run the
-  rate-card import, then reprice the five providers. Separately, decide on
-  the one `gpt-5-nano` event filed under `anthropic`: correcting it edits
-  recorded data on the live server.
-
+- **Task 92, done 2026-12-23** on the owner's word: merged and pushed to
+  Tokemetry's master, 770 rates imported, 46 past events repriced (pricing
+  versions 6 to 10, revertible), server restarted. Other providers' costs are
+  unchanged. Fourteen events stay unpriced: LiteLLM lists no price for those
+  models. The database from before is in
+  `~/.config/tokemetry/backups/`. Left as it is: one `gpt-5-nano` event
+  filed under `anthropic`.
 - Task 133, four more exports used only by their tests since Task 131:
   `openAIFinishToAnthropicStop`, `anthropicUsageToChat`,
   `chatUsageToCanonical`, `glmReasoningToAnthropicBlock`. Removing them
