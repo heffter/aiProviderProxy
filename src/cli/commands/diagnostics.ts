@@ -11,7 +11,12 @@ import {
   redactError,
   unrestrictedStateFiles,
 } from '../../config/index.js';
-import { dataFile, DATA_FILES } from '../../ops/index.js';
+import {
+  CONFORMANCE_FILE,
+  dataFile,
+  DATA_FILES,
+  statusFromFile,
+} from '../../ops/index.js';
 import type { Config } from '../../config/index.js';
 import { readPolicyFile } from '../../routing/index.js';
 import {
@@ -433,6 +438,14 @@ export async function cmdDoctor(
         configFile: { path: file, warnings: warnings.length },
         ...(proxyCert ? { proxyCert } : {}),
         ...(outbox ? { outbox } : {}),
+        ...(config.conformance.targets.length > 0
+          ? {
+              conformance: statusFromFile(
+                config.conformance,
+                dataFile(CONFORMANCE_FILE),
+              ),
+            }
+          : {}),
         ...(unpricedSeen ? { unpricedSeen } : {}),
         ...(providerChecks ? { providerChecks } : {}),
       }),

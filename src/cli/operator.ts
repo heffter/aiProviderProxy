@@ -27,6 +27,10 @@ import type { PricingStats } from '../ops/pricing/store.js';
 import { PINNING_MODES } from '../routing/session.js';
 import { certificateCheck } from '../ops/readiness/readiness.js';
 import type { ProviderCheck } from './provider-check.js';
+import {
+  conformanceLines,
+  type ConformanceStatus,
+} from '../ops/conformance/index.js';
 import { ToolAuthorizer } from '../tools/index.js';
 import type { SavingsReport, ShadowReport } from '../ops/savings/report.js';
 
@@ -136,6 +140,8 @@ export interface DoctorContext {
    * snapshot has no price for. Absent: not looked at.
    */
   unpricedSeen?: { models: readonly string[]; requests: number };
+  /** The live conformance probe (Task 124). Absent: no target configured. */
+  conformance?: ConformanceStatus;
   /** The outcome of `--check-providers`. Absent: not asked for. */
   providerChecks?: readonly ProviderCheck[];
 }
@@ -399,6 +405,18 @@ export function doctorReport(config: Config, ctx: DoctorContext): Report {
       collected.push(`  WARN ${text}`);
     });
     lines.push(rest[0], ...collected, ...rest.slice(1));
+  }
+
+  if (ctx.conformance) {
+    // Each failing check is a warning here, so its own line is left out.
+    const failing: string[] = [];
+    const shown = conformanceLines(
+      ctx.conformance,
+      ctx.now?.getTime(),
+      (text) => failing.push(text),
+    ).filter((line) => !line.startsWith('    FAIL '));
+    lines.push('', 'Conformance probe', ...shown);
+    failing.forEach(warn);
   }
 
   if (ctx.outbox) {

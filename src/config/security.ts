@@ -142,6 +142,7 @@ export const STATE_FILES: readonly string[] = [
   'connect-state.json',
   'local-keys.json',
   'local-key-spend.json',
+  'conformance.json',
   'budget.db',
   'alerts.db',
   'sessions.db',

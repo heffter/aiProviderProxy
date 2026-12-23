@@ -54,6 +54,7 @@ export function dashboardHtml(): string {
 <div class="grid" id="exporter"></div>
 <div id="deadnote" class="l"></div>
 <div id="dead"></div>
+<div id="conformance"></div>
 <h2>Local keys</h2>
 <table><thead><tr><th>key</th><th>requests</th><th>cost</th></tr></thead><tbody id="keys"></tbody></table>
 <h2>Sessions</h2>
@@ -135,6 +136,27 @@ async function refreshSessions(){
         '<td>'+esc((s.models || []).join(', '))+'</td><td>'+esc(s.inputTokens)+'/'+esc(s.outputTokens)+'</td>'+
         '<td>'+esc(money(s.costUsd))+'</td><td>'+esc((s.clientKeys || []).join(', '))+'</td></tr>';
     }).join('');
+}
+async function refreshConformance(){
+  const c = await quiet('/api/conformance');
+  if (!c) return;
+  if (!c.targets || c.targets.length === 0) { el('conformance').innerHTML = ''; return; }
+  const run = c.lastRun;
+  let h = '<h2>Provider conformance</h2>';
+  if (!run) {
+    h += '<p class="l">no probe has run yet'+(c.enabled ? '' : '; the schedule is off')+'</p>';
+  } else {
+    h += '<p class="l">last probe '+esc(run.startedAt)+' ('+esc(run.trigger)+')'+(c.nextDueAt ? ', next from '+esc(c.nextDueAt) : '')+'</p>'+
+      '<table><thead><tr><th>model</th><th>check</th><th>result</th><th>seen</th><th>took</th></tr></thead><tbody>'+
+      run.targets.map(function(t){
+        if (t.skipped) return '<tr><td>'+esc(t.model)+'</td><td colspan="4">skipped: '+esc(t.skipped)+'</td></tr>';
+        return t.checks.map(function(k){
+          return '<tr><td>'+esc(t.model)+'</td><td>'+esc(k.check)+'</td><td class="'+(k.ok ? 'ok' : 'bad')+'">'+(k.ok ? 'ok' : 'failed')+'</td>'+
+            '<td>'+esc(k.detail)+'</td><td>'+esc(k.latencyMs === undefined ? '' : dur(k.latencyMs))+'</td></tr>';
+        }).join('');
+      }).join('')+'</tbody></table>';
+  }
+  el('conformance').innerHTML = h;
 }
 async function refreshDead(){
   const d = await quiet('/api/exporter/dead');
@@ -271,6 +293,7 @@ async function refresh(){
     await refreshBudget();
     await refreshSessions();
     await refreshDead();
+    await refreshConformance();
   } catch (err) { console.error(err); }
 }
 refresh();

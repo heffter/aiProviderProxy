@@ -6,6 +6,13 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Live conformance probe (Task 124), off by default: minimal requests to
+  the models you list check completion, usage, streaming, tool calls and
+  the error shape, on a schedule or with `aipp conformance run`. Every
+  run is priced first and held to an approved amount; subscription logins
+  are never used. Results are in `aipp conformance status`,
+  `aipp doctor`, the dashboard and `GET /api/conformance`, and a new
+  failure raises an alert. See `docs/conformance-probe.md`.
 - Dashboard, second generation (Task 123): budget and overflow spend,
   requests and cost per local key, sessions with a timeline (the time
   between requests, tokens, the part read from cache), a live tail of

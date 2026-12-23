@@ -16,7 +16,7 @@ import type { AnomalyDetail } from '../anomaly/detector.js';
 
 /** A kind of alert. */
 export type AlertType =
-  'threshold' | 'anomaly' | 'breach' | 'subscription' | 'cache';
+  'threshold' | 'anomaly' | 'breach' | 'subscription' | 'cache' | 'conformance';
 
 /** Alert severity. */
 export type AlertSeverity = 'info' | 'warning' | 'critical';
@@ -218,6 +218,29 @@ export class AlertManager {
    * provider, period and threshold once; the period is in the dedup key, so
    * a new period alerts again.
    */
+  /**
+   * A conformance check that passed before and fails now, or fails the
+   * first time it is seen (Task 124). One alert per model and check within
+   * the cooldown.
+   */
+  fireConformance(a: {
+    model: string;
+    check: string;
+    kind: string;
+    detail: string;
+  }): Alert | null {
+    const key = `conformance:${a.model}:${a.check}`;
+    if (!this.config.enabled || this.isDuplicate(key)) {
+      return null;
+    }
+    return this.createAlert(
+      'conformance',
+      `Conformance: ${a.model} fails the ${a.check} check (${a.detail})`,
+      'warning',
+      { ...a },
+    );
+  }
+
   fireProviderLimit(a: {
     provider: string;
     threshold: number;
@@ -292,6 +315,7 @@ export class AlertManager {
       breach: 0,
       subscription: 0,
       cache: 0,
+      conformance: 0,
     };
     const rows = this.db
       .prepare('SELECT type, COUNT(*) AS c FROM alerts GROUP BY type')

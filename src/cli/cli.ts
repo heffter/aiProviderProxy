@@ -25,6 +25,7 @@ import { type CliDeps, defaultIO } from './shared.js';
 import { cmdVersion, cmdStart } from './commands/start.js';
 import { cmdStop } from './commands/stop.js';
 import { cmdKey } from './commands/key.js';
+import { cmdConformance } from './commands/conformance.js';
 import { cmdConfigShow, cmdContentLog, cmdMigrate } from './commands/config.js';
 import { cmdPreset } from './commands/preset.js';
 import { cmdTokemetry } from './commands/tokemetry.js';
@@ -65,6 +66,7 @@ export const COMMANDS = [
   'policy',
   'preset',
   'key',
+  'conformance',
   'alerts',
   'cache',
   'budget',
@@ -109,6 +111,7 @@ function helpText(): string {
     '  policy classes [--days N] What the session-class shadow log recorded',
     '  policy secrets [--days N] What the outbound secret scan found (counts only)',
     '  key create|list|revoke    Local keys: an identity and limits per client',
+    '  conformance status|run    Live probe of the configured providers for API drift',
     '  preset list|show|use|clear',
     '                            List the routing presets, switch to one, or go back',
     '  alerts recent|counts      Show recent alerts or counts by type',
@@ -193,6 +196,8 @@ export async function runCli(
       return cmdPreset(args, io, file);
     case 'key':
       return cmdKey(args, io, deps.key);
+    case 'conformance':
+      return cmdConformance(args, io, file, deps);
     case 'tokemetry':
       return cmdTokemetry(args, io, deps, file);
     case 'policy':

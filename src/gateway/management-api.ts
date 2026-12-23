@@ -27,6 +27,7 @@ import {
   sessionTimeline,
 } from '../ops/dashboard/index.js';
 import { ratesFor } from '../ops/pricing/snapshot.js';
+import { CONFORMANCE_FILE, statusFromFile } from '../ops/conformance/index.js';
 import { dataFile, DATA_FILES } from '../ops/trackers/paths.js';
 import { chatError } from '../protocols/openai-chat/index.js';
 import { gatewayAuthorized } from './gateway-auth.js';
@@ -127,6 +128,9 @@ export class ManagementApi {
     }
     if (request.method === 'POST' && path === '/api/council') {
       return this.handleCouncil(request);
+    }
+    if (request.method === 'POST' && path === '/api/conformance/run') {
+      return this.handleConformanceRun(request);
     }
     if (request.method === 'POST' && path === '/api/shutdown') {
       return this.handleShutdown(request);
@@ -273,6 +277,15 @@ export class ManagementApi {
         this.deps.outbox
           ? deadLetterView(this.deps.outbox)
           : { total: 0, byError: [], rows: [] },
+      );
+    }
+    if (path === '/api/conformance') {
+      // Task 124: the last probe of the configured providers.
+      const cfg = this.deps.config.conformance;
+      return json(
+        200,
+        this.deps.conformance?.status() ??
+          statusFromFile(cfg, dataFile(CONFORMANCE_FILE, this.deps.dataDir)),
       );
     }
     if (path === '/api/overflow') {
@@ -464,6 +477,46 @@ export class ManagementApi {
    * `POST /api/council` (Task 74.2): run the council on one question. Every
    * stage goes back through {@link handle} as an ordinary request.
    */
+  /**
+   * `POST /api/conformance/run` (Task 124): probe the configured targets
+   * now. Without `approveUsd` in the body nothing is sent: the answer is
+   * the plan and its cost estimate. With it, the run starts when the
+   * estimate is within that amount.
+   */
+  private async handleConformanceRun(
+    request: GatewayRequest,
+  ): Promise<GatewayResponse> {
+    const service = this.deps.conformance;
+    if (!service) {
+      return json(501, { error: 'this gateway has no conformance probe' });
+    }
+    let approveUsd: unknown;
+    try {
+      const body = JSON.parse(request.body === '' ? '{}' : request.body) as {
+        approveUsd?: unknown;
+      } | null;
+      approveUsd = body?.approveUsd;
+    } catch {
+      return json(400, { error: 'the body is not JSON' });
+    }
+    if (approveUsd === undefined) {
+      return json(200, {
+        ran: false,
+        reason: 'not approved',
+        plan: service.plan(),
+      });
+    }
+    if (
+      typeof approveUsd !== 'number' ||
+      !Number.isFinite(approveUsd) ||
+      approveUsd <= 0
+    ) {
+      return json(400, { error: 'approveUsd must be a positive number' });
+    }
+    const outcome = await service.run('manual', approveUsd);
+    return json(outcome.ran ? 200 : 409, outcome);
+  }
+
   /**
    * `POST /api/shutdown` (Task 128): start the orderly stop a stop signal
    * starts. The caller must present the control token of this run, which

@@ -518,6 +518,20 @@ size.
 
 See [budget.md](budget.md).
 
+## `conformance`
+
+The live conformance probe (Task 124). Every run spends a little API money.
+See [conformance-probe.md](conformance-probe.md).
+
+| Key                          | Default | Meaning                                                                             |
+| ---------------------------- | ------- | ----------------------------------------------------------------------------------- |
+| `conformance.enabled`        | `false` | Run on a schedule; approves runs of up to `maxUsdPerRun` each.                      |
+| `conformance.intervalHours`  | `168`   | Hours between scheduled runs.                                                       |
+| `conformance.targets`        | `[]`    | Models to probe: `{"model": "...", "project": "..."}`; `project` is optional.       |
+| `conformance.maxUsdPerRun`   | `0.05`  | A scheduled run estimated above this does not start.                                |
+| `conformance.maxTokens`      | `64`    | Output limit of each probe request.                                                 |
+| `conformance.timeoutSeconds` | `60`    | Longest one probe request may take.                                                 |
+
 ## `council`
 
 The council (Task 74): several answers to one hard question, ranked by judges

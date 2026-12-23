@@ -1278,6 +1278,39 @@ export const councilSchema = z
   })
   .strict();
 
+/**
+ * The live conformance probe (Task 124): a few minimal requests to each
+ * target model on a schedule, to notice a provider changing its API. Off
+ * by default because every run spends API money, a little. Switching it
+ * on approves scheduled runs of up to `maxUsdPerRun` each.
+ */
+export const conformanceSchema = z
+  .object({
+    /** The schedule. A run on request needs only `targets`. */
+    enabled: z.boolean().default(false),
+    /** Time between scheduled runs; a week by default. */
+    intervalHours: z.number().positive().default(168),
+    /** The models to probe, as a client names them. None by default. */
+    targets: z
+      .array(
+        z
+          .object({
+            model: z.string().min(1),
+            /** Sent as `x-aipp-project`, for providers that need one. */
+            project: z.string().min(1).optional(),
+          })
+          .strict(),
+      )
+      .default([]),
+    /** A scheduled run whose estimate is above this does not start. */
+    maxUsdPerRun: z.number().positive().default(0.05),
+    /** Output limit of each probe request. */
+    maxTokens: z.number().int().positive().default(64),
+    /** Longest one probe request may take. */
+    timeoutSeconds: z.number().int().positive().default(60),
+  })
+  .strict();
+
 /** Mesh is local-only in v1: no remote URL is accepted. */
 export const meshSchema = z
   .object({ enabled: z.boolean().default(false) })
@@ -1502,6 +1535,7 @@ export const configSchema = z
     anomaly: anomalySchema.prefault({}),
     cacheHealth: cacheHealthSchema.prefault({}),
     council: councilSchema.prefault({}),
+    conformance: conformanceSchema.prefault({}),
     contentLog: contentLogSchema.prefault({}),
     logs: logsSchema.prefault({}),
     metrics: metricsSchema.prefault({}),

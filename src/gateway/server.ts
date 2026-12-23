@@ -151,6 +151,7 @@ import {
   type KeyRefusal,
   type LocalKeyRecord,
 } from '../clients/local-keys.js';
+import type { ConformanceService } from '../ops/conformance/index.js';
 import { checkRequestLimits, type LimitPolicy } from './limits.js';
 import {
   handleCodexPassthrough,
@@ -370,6 +371,8 @@ export interface GatewayDeps {
    * gateway runs in a runtime that can be stopped.
    */
   control?: { token: string; requestStop(force: boolean): void };
+  /** The live conformance probe (Task 124); absent: its routes say so. */
+  conformance?: ConformanceService;
   /** The local keys (Task 122); without it no key is asked for or read. */
   localKeys?: LocalKeyGate;
   /** Live overflow decisions per session (Task 73); present in live mode. */
@@ -1468,6 +1471,8 @@ export class Gateway {
         // Stopping the gateway (Task 128): the access token here, before it
         // is taken off the headers, and the control token in the route.
         (incoming.method === 'POST' && path === '/api/shutdown') ||
+        // A conformance run spends API money, like inference.
+        (incoming.method === 'POST' && path === '/api/conformance/run') ||
         // The dashboard's one change (Task 123), for the same reason.
         (incoming.method === 'POST' && path === '/api/exporter/redrive')) &&
       !gatewayAuthorized(incoming.headers, this.deps.config, this.accessToken)

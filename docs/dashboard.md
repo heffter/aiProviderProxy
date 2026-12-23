@@ -18,6 +18,7 @@ gateway access token (see [operator.md](operator.md)).
 | Prompt cache            | Per session, the share of the prompt read from cache, and the likely cause when it is low.          | `/api/cache-health`               |
 | Exporter health         | The Tokemetry outbox: queued, exported, dead-lettered.                                              | `/api/exporter`                   |
 | Dead letters            | Only when there are any: how many events could not be delivered, grouped by their last error, the oldest 50 one by one, and a button that puts them back in the queue. | `/api/exporter/dead`, `POST /api/exporter/redrive` |
+| Provider conformance | Only when targets are configured: each check of the last probe ([conformance-probe.md](conformance-probe.md)). | `/api/conformance` |
 | Local keys              | Requests and cost per local key ([local-keys.md](local-keys.md)).                                   | `/api/summary` (`byClientKey`)    |
 | Sessions                | The sessions among the newest 5,000 requests, most recently active first: requests, failures, models, tokens, cost, local key. | `/api/sessions`                   |
 | Recent requests         | The newest 100 requests. With **live tail** ticked, new requests appear on top every two seconds (up to 300 rows). | `/api/runs`                       |

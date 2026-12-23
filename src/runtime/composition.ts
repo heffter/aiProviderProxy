@@ -55,6 +55,13 @@ import {
   type WindowSnapshot,
 } from '../ops/subscription/windows.js';
 import { dataFile } from '../ops/trackers/paths.js';
+import {
+  CONFORMANCE_CLIENT_LABEL,
+  CONFORMANCE_FILE,
+  ConformanceService,
+} from '../ops/conformance/index.js';
+import { estimateChat } from '../gateway/openai-endpoints.js';
+import { ratesFor } from '../ops/pricing/snapshot.js';
 import { registryFromCatalogue } from '../models/catalogue.js';
 import {
   CATALOGUE_FILE,
@@ -470,6 +477,8 @@ export function createGatewayRuntime(
     (config.budget.enabled ||
       anomalyOn ||
       limitBudgetsOn ||
+      // The conformance probe bounds a run's cost from these prices.
+      config.conformance.targets.length > 0 ||
       config.routing.dynamic.mode !== 'off')
   ) {
     const tk = config.integrations.tokemetry;
@@ -525,6 +534,7 @@ export function createGatewayRuntime(
       config.budget.enabled ||
       config.subscriptionWindows.enabled ||
       config.cacheHealth.enabled ||
+      config.conformance.targets.length > 0 ||
       limitBudgetsOn)
   ) {
     alerts = new AlertManager(config.alerts, {
@@ -955,8 +965,65 @@ export function createGatewayRuntime(
       ),
     );
   }
+  // --- Live conformance probe (Task 124) -------------------------------------
+  // Built whenever a target is configured, so a run can be asked for; the
+  // schedule itself starts only with conformance.enabled. Its requests go
+  // through the gateway's own handler with no credential of their own, so
+  // only a provider's configured key is ever used, and their usage is
+  // counted like any other request's.
+  let conformance: ConformanceService | undefined;
+  if (config.conformance.targets.length > 0) {
+    const probeToken = resolveSecret(config.server.accessToken);
+    const probeClient = {
+      id: 'internal',
+      label: CONFORMANCE_CLIENT_LABEL,
+      hash: '',
+      createdAt: new Date(now()).toISOString(),
+    };
+    const alertSink = alerts;
+    conformance = new ConformanceService({
+      settings: config.conformance,
+      file: dataFile(CONFORMANCE_FILE, home),
+      // The gateway's own request, not a client's: it is not asked for a
+      // local key, and is recorded under the probe's label.
+      handle: (request) => gateway.handle({ ...request, client: probeClient }),
+      estimateUsd: (body) => {
+        const snapshot = pricing?.current();
+        const estimate = estimateChat(body as { model: string }, {
+          overrides: config.models.overrides,
+          providers: registry.customIds?.(),
+          price: (model, provider) => {
+            const rates = snapshot && ratesFor(snapshot, provider, model);
+            return rates?.input !== undefined && rates.output !== undefined
+              ? {
+                  inputPerM: rates.input * 1_000_000,
+                  outputPerM: rates.output * 1_000_000,
+                  source: 'tokemetry' as const,
+                }
+              : undefined;
+          },
+        });
+        return estimate ? estimate.estimated_cost_usd : undefined;
+      },
+      ...(probeToken ? { headers: { 'x-aipp-token': probeToken } } : {}),
+      onChanges: (changes) => {
+        for (const change of changes) {
+          if (change.kind === 'recovered') {
+            continue;
+          }
+          warn(
+            `conformance: ${change.model} fails the ${change.check} check: ${change.detail}`,
+          );
+          alertSink?.fireConformance(change);
+        }
+      },
+      warn,
+      now,
+    });
+  }
   const gateway = createGateway({
     config,
+    ...(conformance ? { conformance } : {}),
     readiness: () => runReadiness(readinessProbes),
     ...(metrics ? { metrics } : {}),
     ...(policyRead ? { routingPolicy: policyRead.policy } : {}),
@@ -1148,6 +1215,8 @@ export function createGatewayRuntime(
         pruneTimer.unref?.();
       }
       await startProxy(bound.host, bound.port);
+      // Like retention, the probe's schedule runs only for a serving gateway.
+      conformance?.start();
       // Task 128: where `aipp stop` finds this gateway. Not being able to
       // write it costs the stop command, not the gateway.
       try {
@@ -1285,6 +1354,7 @@ export function createGatewayRuntime(
     if (pruneTimer) {
       clearInterval(pruneTimer);
     }
+    conformance?.close();
     configWatcher?.stop();
     // A running prune finishes its rewrite before the sinks drain; it can
     // take a minute on a large log, so say why shutdown waits.
