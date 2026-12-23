@@ -61,7 +61,7 @@ Ground rules kept overnight:
 | 135  | Codex part done: `aipp connect codex --key-env NAME`. The Claude Code part waits for the owner. | `6283060` |
 | 131  | Done. Canonical response model: one reader per upstream, one writer per client. No behaviour change; the translation matrix is byte-identical. | `4c23740` |
 | 92   | Code done in the Tokemetry repository, on branch `feat/provider-aliases`; not merged or deployed. Prices for five more providers. Two steps on the live server wait for the owner. | Tokemetry `761fdb2` |
-| 136  | Done. A routing preset per local key; two keys get different routes in one gateway. | (this commit) |
+| 136  | Done. A routing preset per local key; two keys get different routes in one gateway. | `c98254e` |
 
 ## Decisions taken
 
@@ -1730,7 +1730,20 @@ Committed in parts, each with the gate green.
 - **A key whose preset is gone is refused**, not routed by the general
   settings: the preset may be what keeps that client on cheap models.
 
+### Not started: tasks 132 and 121
+
+- **Task 132** (canonical stream events) rewrites the path every streamed
+  answer takes and changes nothing a client can see. None of the work since
+  Task 115 has run in the live gateway yet. I would restart and use that
+  first, so that a fault can be traced to one change.
+- **Task 121** (operating-system credential store) decides where provider
+  keys are kept. It is low priority, and the choice is the owner's.
+
 ## Waiting for the owner
+
+- **First: restart the gateway** (build, then stop and start). Everything
+  from Task 115 on is tested but has not run live, the dashboard has not been
+  looked at in a browser, and `aipp stop` works only after this restart.
 
 - Task 92: merge `feat/provider-aliases` in Tokemetry, deploy, run the
   rate-card import, then reprice the five providers. Separately, decide on
