@@ -45,7 +45,8 @@ Ground rules kept overnight:
 | 113  | Done. One retention (`logs.retentionDays` 90, `logs.maxBytes` 256 MiB) for the routing, window-burn and shadow logs, pruned by the running gateway with the history log's streamed rewrite. History, routing, burn and shadow logs and the window readings file are written by a buffered asynchronous writer and flushed on stop. Anomaly repetition check counts cached tokens; buffer size, alert retention and the window write interval are config. | `215966b` |
 | 114  | Done, in five commits. One SQLite migration mechanism on `user_version` for all seven stores. Provider adapters share one header lookup, SSE splitter and health probe, and a health check needs a 2xx answer to a request that carries the key. A provider can be defined in config (`providers.<id>.kind: "openai-compatible"`); the routing policy still applies to it. `cli.ts` is split into ten command modules with one option reader; behaviour pinned by 61 argument lists written against the old code first. Dead code decided case by case: one getter removed, `updateConfig` and `healthCheck` kept for Task 115, sixteen test-only exports listed for the owner. Found and fixed a build failure I introduced in Task 109 (`npm run build` exited 2); the gate now checks the production compiler settings. | `ed47478`, `dc4fabf`, `704b0d0`, `73dd178`, `b424ca1` |
 | 115  | Done, in four commits. `GET /readyz` reports whether the gateway can do its work (stores, price snapshot, proxy certificate, outbox). `GET /metrics` gives local metrics in the Prometheus text format, with a cap on the number of series. The running gateway takes valid changes from its configuration file for an allow-list of settings and names the rest as waiting for a restart; an invalid file changes nothing. `aipp doctor` checks the Node.js version, the configuration file, the proxy certificate, the price snapshot's age, unpriced models seen and the outbox, and `--check-providers` asks each provider whether the gateway's own key works. Not tried against the live gateway or real providers: see the Task 115 section. | `3614475`, `ff35aed`, `ca79115`, `140671c` |
-| 116  | Done, in three commits. Each subscription window gets a forecast (holds until its reset, or runs out and when) in `aipp quota status`, the dashboard and `/api/subscription-windows`, from the damped projection the routing already uses; the method was chosen by comparing four on the recorded log, and `aipp window-burn --forecast-check` repeats the comparison. `aipp statusline` prints one line for Claude Code's status line and starts in 0.3 s instead of 1.8 s. An optional desktop notification shows a crossed threshold locally. The 7-day forecast is rough (33 points mean error on two finished windows) and the docs say so. | `acd92d3`, `2e6a794`, (this commit) |
+| 116  | Done, in three commits. Each subscription window gets a forecast (holds until its reset, or runs out and when) in `aipp quota status`, the dashboard and `/api/subscription-windows`, from the damped projection the routing already uses; the method was chosen by comparing four on the recorded log, and `aipp window-burn --forecast-check` repeats the comparison. `aipp statusline` prints one line for Claude Code's status line and starts in 0.3 s instead of 1.8 s. An optional desktop notification shows a crossed threshold locally. The 7-day forecast is rough (33 points mean error on two finished windows) and the docs say so. | `acd92d3`, `2e6a794`, `fb5c5f1` |
+| 117  | Done. `aipp mcp` serves `quota_status`, `budget_status` and `route_explain` beside the council. Each runs the command of the same name in-process and returns its text; read-only, free, no network, no gateway needed. | (this commit) |
 
 ## Decisions taken
 
@@ -1259,6 +1260,29 @@ Committed in parts, each with the gate green.
 - **Task 116 as a whole**: the forecast is in `aipp quota status`, the
   dashboard and the API; pacing is the `pace` value in the API (use
   against an even pace); the status line and the notification are done.
+
+### Task 117: status tools over MCP
+
+- **Each tool runs its CLI command in-process and returns the text**
+  (`aipp quota status`, `aipp budget status`, `aipp policy explain`).
+  I chose this over calling the gateway's API, as the council tool does,
+  for three reasons: a tool and its command cannot drift apart; the
+  commands are already read-only and local; and an agent can ask about
+  headroom while the gateway is down, which is when it matters.
+- **Text, not JSON.** The reader is a model, and the reports are short.
+  If you want structured output for a program, say so; the commands
+  would need a JSON form first.
+- **`route_explain` takes a model, a surface and a sample prompt only.**
+  The command's `--body <file>` and `--header` options are not offered:
+  a tool that reads a file an agent names is a file-read primitive, and
+  headers choose policy. Unknown arguments are refused.
+- **A report with exit code 1 is still an answer** (`quota status` exits
+  1 while a call is unresolved). A tool error is only a command that
+  printed no report.
+- **The council tool is still listed when the council is off**, as
+  before; calling it then answers with the reason. I left that alone.
+- Tests stub the network and check that nothing is fetched and no file
+  is created in the data directory.
 
 ## Waiting for the owner
 

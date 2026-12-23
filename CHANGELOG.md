@@ -6,6 +6,12 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- `aipp mcp` serves three read-only status tools beside the council
+  (Task 117): `quota_status` (budget and subscription windows with their
+  forecast), `budget_status` and `route_explain` (where a request for a
+  model would go). Each returns what the command of the same name prints.
+  They cost nothing, send nothing to a provider and need no running
+  gateway.
 - Desktop notification when a subscription window crosses a threshold
   (Task 116), with the forecast in its text. Off by default
   (`subscriptionWindows.desktopNotifications.enabled`). Local only: it

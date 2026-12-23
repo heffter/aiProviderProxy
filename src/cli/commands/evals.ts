@@ -16,6 +16,7 @@ import { PRODUCT_VERSION } from '../../identity.js';
 import { homedir } from 'node:os';
 import { isLoopbackHost } from '../../config/loader.js';
 import { gatewayCouncil, serveMcp } from '../../council/mcp.js';
+import { statusTools } from '../status-tools.js';
 import { familyOf } from '../../council/host.js';
 import {
   DEFAULT_JUDGE_MAX_TOKENS,
@@ -83,6 +84,8 @@ export async function cmdMcp(
       }),
       version: PRODUCT_VERSION,
       ...(defaultProject ? { defaultProject } : {}),
+      // Task 117: read-only status tools beside the council.
+      tools: statusTools(file),
     },
   );
   return 0;

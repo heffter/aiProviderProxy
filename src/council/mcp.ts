@@ -65,6 +65,33 @@ export interface CouncilToolArgs {
   maxCostUsd?: number;
 }
 
+/** What a tool call gives back: text the model reads. */
+export interface McpToolResult {
+  text: string;
+  /** True when the text is a failure message, not an answer. */
+  isError: boolean;
+}
+
+/** Thrown by a tool for arguments it cannot use; the message is sent back. */
+export class McpInvalidArguments extends Error {}
+
+/** A tool served beside the council (Task 117). */
+export interface McpTool {
+  /** The tool as `tools/list` describes it. */
+  definition: {
+    name: string;
+    title: string;
+    description: string;
+    inputSchema: Record<string, unknown>;
+    annotations?: Record<string, unknown>;
+  };
+  /**
+   * Run the tool.
+   * @throws {McpInvalidArguments} for arguments it cannot use.
+   */
+  call(args: unknown): Promise<McpToolResult>;
+}
+
 /** What the server needs: a way to run the council. */
 export interface McpServerDeps {
   /** Resolves to the council's result, or rejects with a readable message. */
@@ -72,6 +99,8 @@ export interface McpServerDeps {
   version: string;
   /** Default project when the call names none (AIPP_PROJECT). */
   defaultProject?: string;
+  /** Further tools, listed after the council in this order (Task 117). */
+  tools?: readonly McpTool[];
 }
 
 type JsonRpcId = string | number | null;
@@ -189,8 +218,36 @@ export async function handleMcpMessage(
     case 'ping':
       return reply(id, {});
     case 'tools/list':
-      return reply(id, { tools: [COUNCIL_TOOL] });
+      return reply(id, {
+        tools: [COUNCIL_TOOL, ...(deps.tools ?? []).map((t) => t.definition)],
+      });
     case 'tools/call': {
+      const extra = (deps.tools ?? []).find(
+        (t) => t.definition.name === params.name,
+      );
+      if (extra) {
+        try {
+          const result = await extra.call(params.arguments ?? {});
+          return reply(id, {
+            content: [{ type: 'text', text: result.text }],
+            isError: result.isError,
+          });
+        } catch (err) {
+          if (err instanceof McpInvalidArguments) {
+            return fail(id, INVALID_PARAMS, err.message);
+          }
+          // As for the council: a failed call is a result the model reads.
+          return reply(id, {
+            content: [
+              {
+                type: 'text',
+                text: `${extra.definition.name} failed: ${err instanceof Error ? err.message : String(err)}`,
+              },
+            ],
+            isError: true,
+          });
+        }
+      }
       if (params.name !== COUNCIL_TOOL.name) {
         return fail(id, INVALID_PARAMS, `unknown tool: ${String(params.name)}`);
       }

@@ -72,9 +72,10 @@ disagreement can trigger the revision round.
 
 ## Using it from Claude Code or Codex: `aipp mcp`
 
-`aipp mcp` is a stdio MCP server with one tool, `council`. It relays each
-call to the running gateway's `POST /api/council`, so the gateway must be up.
-Register it once:
+`aipp mcp` is a stdio MCP server. Its `council` tool relays each call to
+the running gateway's `POST /api/council`, so the gateway must be up for
+it. It also serves three read-only [status tools](#status-tools-task-117),
+which need no gateway. Register it once:
 
 ```bash
 claude mcp add --scope user council -- aipp mcp
@@ -100,6 +101,41 @@ back as a tool error with the reason, not as a protocol error.
 The server handles `initialize`, `ping`, `tools/list` and `tools/call`
 itself, with no MCP SDK dependency, and speaks protocol revisions
 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05.
+
+### Status tools (Task 117)
+
+The same server lets an agent look at its headroom before it starts a
+long job:
+
+| Tool            | Arguments                                              | Answer                                                                                                  |
+| --------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `quota_status`  | none                                                   | What `aipp quota status` prints: the spend budget and the subscription windows with their forecast.      |
+| `budget_status` | none                                                   | What `aipp budget status` prints: spend booked and open for this hour, today and this month.            |
+| `route_explain` | `model` (required), `surface`, `prompt`                | What `aipp policy explain <model>` prints: where the request would go, the fallbacks, and the admission. |
+
+`surface` is `messages` (the default), `responses` or `chat`. `prompt` is a
+sample of the request text, for routing that depends on difficulty.
+
+What they are and are not:
+
+- **Read-only and free.** Each tool runs the command of the same name
+  inside the server and returns its text. They read the configuration and
+  the files in aipp's data directory, send nothing to a provider, and
+  write nothing. They are marked `readOnlyHint` in the tool list.
+- **No gateway needed.** They answer while the gateway is stopped, from
+  the last recorded state.
+- **No request content.** None of them returns prompts or answers. An
+  account appears as the first characters of its fingerprint, as in the
+  commands. `route_explain` cannot be given a file or a header: the
+  `--body` and `--header` options of the command are not offered.
+- **A failure is a tool error** with the command's message (an unknown
+  model, a configuration that does not load). Arguments a tool does not
+  know are refused as invalid parameters.
+- `quota_status` answers also when a call is still unresolved; the text
+  names it, as the command does.
+
+The forecast in `quota_status` is an estimate; see
+[subscription-windows.md](subscription-windows.md#forecast-task-116).
 
 ## `POST /api/council`
 
