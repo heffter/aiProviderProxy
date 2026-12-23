@@ -6,6 +6,14 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- The response cache and the budget downgrade work on `/v1/chat/completions`
+  and `/v1/responses` too (Task 108); before, both existed on `/v1/messages`
+  only. A cached chat completion is replayed to a streaming client as chat
+  chunks. A streamed Responses request is never answered from the cache. An
+  answer is never shared between surfaces. **Visible change** with
+  `routing.downgrade.enabled` or `budget.onBreach: downgrade`: Chat and
+  Responses requests are now moved to the cheaper model as well, and carry
+  `x-aipp-downgraded`.
 - Claude on Amazon Bedrock and on Google Vertex AI (Task 107), with the
   Anthropic Messages body and no translation. Ask for a Bedrock inference
   profile id (`us.anthropic.claude-sonnet-5-5`) or `vertex/<model>`. Bedrock
@@ -314,6 +322,17 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Changed
 
+- The gateway's request loop exists once (Task 108). `/v1/messages`,
+  `/v1/responses` and `/v1/chat/completions` each carried a copy of the hop
+  loop; now one loop serves all three and each surface supplies only how its
+  bodies are built and rendered. The HTTP listener and the management
+  endpoints moved out of the `Gateway` class. No behaviour change by itself;
+  see `docs/architecture/gateway-structure.md`.
+- `providers.anthropic.subscriptionPassthrough: false` now refuses a Claude
+  subscription token on `/v1/responses` and `/v1/chat/completions` as well
+  (403, code `subscription_passthrough_off`). Before, those surfaces removed
+  the token and served the request on the configured API key without saying
+  so. With the default (passthrough on) nothing changes.
 - `aipp connect claude` uses proxy mode by default (Task 82); `--base-url`
   keeps the previous behaviour. Connecting in one mode undoes the other for
   the same scope, and `aipp connect --status` names the mode and whether

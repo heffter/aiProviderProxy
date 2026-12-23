@@ -1475,6 +1475,22 @@ export class Gateway {
   private subscriptionRefusal(
     kind: ClientCredentialKind,
   ): GatewayResponse | undefined {
+    const message = this.subscriptionRefusalMessage(kind);
+    return message === undefined
+      ? undefined
+      : errorResponse(anthropicError('permission_error', message));
+  }
+
+  /**
+   * Why a request with this credential is refused by the subscription gate,
+   * or undefined when it is not. The same rule on every surface (Task 108):
+   * before, `/v1/responses` and `/v1/chat/completions` did not ask, removed
+   * the token and served the request on the operator's API key, so a client
+   * that believed it was using its plan was billed per token without a word.
+   */
+  private subscriptionRefusalMessage(
+    kind: ClientCredentialKind,
+  ): string | undefined {
     if (kind !== 'anthropic-subscription') {
       return undefined;
     }
@@ -1483,16 +1499,75 @@ export class Gateway {
     if (enabled) {
       return undefined;
     }
-    return errorResponse(
-      anthropicError(
-        'permission_error',
-        'This request carries a Claude subscription (OAuth) credential, and ' +
-          'aipp is configured not to forward subscription credentials ' +
-          '(providers.anthropic.subscriptionPassthrough is false). Use an ' +
-          'Anthropic API key, or set the flag after reading ' +
-          'docs/subscription-credentials.md.',
-      ),
+    return (
+      'This request carries a Claude subscription (OAuth) credential, and ' +
+      'aipp is configured not to forward subscription credentials ' +
+      '(providers.anthropic.subscriptionPassthrough is false). Use an ' +
+      'Anthropic API key, or set the flag after reading ' +
+      'docs/subscription-credentials.md.'
     );
+  }
+
+  /**
+   * The response-cache key of a request, or undefined when the cache is off
+   * or the request bypasses it (Task 29; every surface since Task 108).
+   */
+  private cacheKeyFor(
+    surface: 'anthropic_messages' | 'openai_responses' | 'openai_chat',
+    body: Record<string, unknown>,
+    headers: Record<string, string>,
+    primaryHop: RoutingHop,
+    toolsDenied: string | undefined,
+  ): string | undefined {
+    if (!this.deps.cache || this.deps.cache.shouldBypass(body)) {
+      return undefined;
+    }
+    return computeCacheKey(body, {
+      ...cacheScopeFor(headers, primaryHop),
+      toolsDenied,
+      ...(surface === 'anthropic_messages' ? {} : { surface }),
+    });
+  }
+
+  /**
+   * A cached answer for the key, if there is one. Records the hit: it used
+   * no provider tokens, so its event stays local and is not exported.
+   */
+  private cachedAnswer(
+    key: string | undefined,
+    ctx: RequestContext,
+    route: RoutingDecision,
+    primaryHop: RoutingHop,
+    upstreamProtocol: Parameters<
+      RequestContext['startAttempt']
+    >[0]['upstreamProtocol'],
+  ): { body: unknown; headers: Record<string, string> } | undefined {
+    if (!this.deps.cache || !key) {
+      return undefined;
+    }
+    const cached = this.deps.cache.get(key);
+    if (cached === undefined) {
+      return undefined;
+    }
+    const attempt = ctx.startAttempt({
+      provider: primaryHop.provider,
+      upstreamProtocol,
+      routedModel: primaryHop.model,
+      nativeModel: primaryHop.model,
+      routing: this.hopRouting(route, primaryHop),
+    });
+    attempt.complete('success');
+    ctx.complete('success');
+    this.emit(ctx, attempt, {
+      notDispatched: true,
+      success: true,
+      outcome: 'cache_hit',
+      skipExport: true,
+    });
+    return {
+      body: cached,
+      headers: { 'content-type': 'application/json', 'x-aipp-cache': 'hit' },
+    };
   }
 
   private planRouteFor(
@@ -1923,7 +1998,7 @@ export class Gateway {
    * ceiling under onBreach 'downgrade' routes to budget.downgradeTo (Task
    * 60.2); the threshold downgrade wins.
    */
-  private messagesDowngrade(
+  private budgetDowngrade(
     route: RoutingDecision,
     budget: BudgetDowngradeState,
   ): DowngradeResult {
@@ -2012,11 +2087,13 @@ export class Gateway {
       return null;
     }
     const route = planned.route;
-    // The budget downgrade exists on /v1/messages only, as on the live path.
-    const downgrade = messages
-      ? this.messagesDowngrade(route, input.budget ?? this.liveBudgetState())
-      : undefined;
-    const primary = downgrade?.downgraded
+    // The budget downgrade applies on every surface, as on the live path
+    // (Task 108).
+    const downgrade = this.budgetDowngrade(
+      route,
+      input.budget ?? this.liveBudgetState(),
+    );
+    const primary = downgrade.downgraded
       ? this.downgradedPrimary(route.primary, downgrade)
       : route.primary;
     const clientProtocol =
@@ -3126,10 +3203,9 @@ export class Gateway {
       const parsedResponse = adapter.parseResponse(transportResponse);
       // Task 67: a refusal (429) carries the window readings too, and is the
       // reading that matters most, so this runs before the status check.
-      if (
-        codec.observeSubscriptionWindows &&
-        hopAuth.credentialClass === 'subscription'
-      ) {
+      // On every surface (Task 108); only a hop that carries the
+      // subscription token has such readings.
+      if (hopAuth.credentialClass === 'subscription') {
         this.deps.subscriptionWindows?.observe(
           transportResponse.headers,
           subscriptionAccount(request.headers),
@@ -3359,7 +3435,7 @@ export class Gateway {
           newModel: resolved.model,
           reason: '',
         }
-      : this.messagesDowngrade(route, this.liveBudgetState());
+      : this.budgetDowngrade(route, this.liveBudgetState());
     // Ordered hop queue: the overflow or (possibly downgraded) primary, then
     // the capability-filtered cross-provider fallbacks from the routing
     // decision (none for a pinned subscription route).
@@ -3508,59 +3584,40 @@ export class Gateway {
     // after tool authorization, and the tool decision is part of the key, so
     // a cached answer never reaches a request the policy refuses or strips
     // differently (Task 54.10).
-    const cacheBody = parsed.request.raw as Record<string, unknown>;
-    const cacheKey =
-      this.deps.cache && !this.deps.cache.shouldBypass(cacheBody)
-        ? computeCacheKey(cacheBody, {
-            ...cacheScopeFor(request.headers, primaryHop),
-            toolsDenied: toolsDeniedHeader,
-          })
-        : undefined;
-    if (this.deps.cache && cacheKey) {
-      const cached = this.deps.cache.get(cacheKey);
-      if (cached !== undefined) {
-        const attempt = ctx.startAttempt({
-          provider: primaryHop.provider,
-          upstreamProtocol: speaksAnthropicMessages(
-            primaryHop.provider,
-            primaryHop.model,
-          )
-            ? 'anthropic'
-            : 'openai_chat',
-          routedModel: primaryHop.model,
-          nativeModel: primaryHop.model,
-          routing: this.hopRouting(route, primaryHop),
-        });
-        attempt.complete('success');
-        ctx.complete('success');
-        this.emit(ctx, attempt, {
-          notDispatched: true,
-          success: true,
-          outcome: 'cache_hit',
-          skipExport: true,
-        });
-        const hitHeaders: Record<string, string> = {
-          'content-type': 'application/json',
-          'x-aipp-cache': 'hit',
-        };
-        // A streaming client gets the same wire format as on the miss path:
-        // the cached message re-synthesized as an Anthropic SSE transcript.
-        if (parsed.request.stream) {
-          applySseHeaders(hitHeaders);
-          return {
-            status: 200,
-            headers: hitHeaders,
-            body: encodeAnthropicStream(
-              streamEventsForAnthropicMessage(cached, primaryHop.model),
-            ),
-          };
-        }
+    const cacheKey = this.cacheKeyFor(
+      'anthropic_messages',
+      parsed.request.raw as Record<string, unknown>,
+      request.headers,
+      primaryHop,
+      toolsDeniedHeader,
+    );
+    const hit = this.cachedAnswer(
+      cacheKey,
+      ctx,
+      route,
+      primaryHop,
+      speaksAnthropicMessages(primaryHop.provider, primaryHop.model)
+        ? 'anthropic'
+        : 'openai_chat',
+    );
+    if (hit) {
+      // A streaming client gets the same wire format as on the miss path:
+      // the cached message re-synthesized as an Anthropic SSE transcript.
+      if (parsed.request.stream) {
+        applySseHeaders(hit.headers);
         return {
           status: 200,
-          headers: hitHeaders,
-          body: JSON.stringify(cached),
+          headers: hit.headers,
+          body: encodeAnthropicStream(
+            streamEventsForAnthropicMessage(hit.body, primaryHop.model),
+          ),
         };
       }
+      return {
+        status: 200,
+        headers: hit.headers,
+        body: JSON.stringify(hit.body),
+      };
     }
 
     // The attempt loop is shared by the three surfaces (Task 108); this
@@ -3575,7 +3632,6 @@ export class Gateway {
       exclusions,
       codec: {
         pinned,
-        observeSubscriptionWindows: true,
         nativeFor: (h) => h.provider === 'anthropic',
         admissible,
         failure: (category, message) =>
@@ -4020,6 +4076,18 @@ export class Gateway {
     if (!parsed.ok) {
       return responsesErrorResponse(parsed.status, parsed.error);
     }
+    // Task 108: the subscription gate of /v1/messages, here too.
+    const gate = this.subscriptionRefusalMessage(
+      classifyClientCredential(request.headers),
+    );
+    if (gate !== undefined) {
+      return responsesErrorResponse(
+        403,
+        responsesError('permission_error', gate, {
+          code: 'subscription_passthrough_off',
+        }),
+      );
+    }
 
     const route = this.planRouteFor(
       parsed.request.model,
@@ -4108,15 +4176,6 @@ export class Gateway {
     // Ordered hop queue (Task 38): the primary, then the fallbacks, minus
     // the hops that cannot carry the request's bound state or its hosted
     // tools, so no failure can fall back onto one.
-    const primaryHop: RoutingHop = {
-      provider: route.primary.provider,
-      model: route.primary.model,
-    };
-    const primaryAccounts = this.accountsFor(primaryHop.provider);
-    if (primaryAccounts.length > 0) {
-      primaryHop.accountLabel = primaryAccounts[0];
-    }
-    this.stickyAccount(primaryHop, session.origin);
     const exclusions: string[] = [];
     const nativeFor = (provider: string): boolean =>
       this.speaks(provider, 'openai_responses');
@@ -4172,6 +4231,43 @@ export class Gateway {
       }
       return d.action === 'allow';
     };
+    // Task 108: the budget downgrade of /v1/messages applies here too. It
+    // never turns a servable request into a failure: when the cheaper model
+    // cannot carry this request (hosted tools, bound reasoning state, no
+    // translation), the request keeps its model.
+    let downgrade = this.budgetDowngrade(route, this.liveBudgetState());
+    let primaryHop = this.downgradedPrimary(route.primary, downgrade);
+    if (downgrade.downgraded) {
+      const mark = exclusions.length;
+      const flag = noMessagesTranslation;
+      const servable =
+        admissible(primaryHop) &&
+        decideHostedTools(parsed.request.hostedTools, {
+          upstreamProvider: primaryHop.provider,
+          allowedHostedTools:
+            this.deps.config.protocols.openaiResponses.allowedHostedTools,
+        }).action !== 'reject';
+      // The trial leaves no trace in the request's exclusion list.
+      exclusions.length = mark;
+      noMessagesTranslation = flag;
+      if (!servable) {
+        downgrade = {
+          downgraded: false,
+          originalModel: route.primary.model,
+          newModel: route.primary.model,
+          reason: '',
+        };
+        primaryHop = {
+          provider: route.primary.provider,
+          model: route.primary.model,
+        };
+      }
+    }
+    const primaryAccounts = this.accountsFor(primaryHop.provider);
+    if (primaryAccounts.length > 0) {
+      primaryHop.accountLabel = primaryAccounts[0];
+    }
+    this.stickyAccount(primaryHop, session.origin);
     const queue = this.admissibleQueue(
       guard,
       [
@@ -4240,6 +4336,27 @@ export class Gateway {
       );
     }
 
+    // Response cache (Task 108), as on /v1/messages, for a request that is
+    // not streamed: a cached Responses object cannot be replayed as the
+    // event stream the provider would have sent, and nothing is made up.
+    const cacheKey = parsed.request.stream
+      ? undefined
+      : this.cacheKeyFor(
+          'openai_responses',
+          parsed.request.raw as Record<string, unknown>,
+          request.headers,
+          primaryHop,
+          toolsDeniedHeader,
+        );
+    const hit = this.cachedAnswer(cacheKey, ctx, route, primaryHop, 'unknown');
+    if (hit) {
+      return {
+        status: 200,
+        headers: hit.headers,
+        body: JSON.stringify(hit.body),
+      };
+    }
+
     // The attempt loop is shared by the three surfaces (Task 108): every
     // hop is a distinct attempt with its own eligibility check, continuation
     // check and budget admission.
@@ -4253,7 +4370,6 @@ export class Gateway {
       exclusions,
       codec: {
         pinned: false,
-        observeSubscriptionWindows: false,
         nativeFor: (h) => nativeFor(h.provider),
         admissible,
         failure: (category, message) => {
@@ -4412,6 +4528,13 @@ export class Gateway {
                 outHeaders['x-aipp-tools-denied'] = toolsDeniedHeader;
               }
               applyTransformHeader(outHeaders, outbound.transforms);
+              applyDowngradeHeaders(outHeaders, downgrade);
+              // Populate the response cache from a complete answer.
+              const remember = (answer: unknown): void => {
+                if (this.deps.cache && cacheKey && !transportResponse.stream) {
+                  this.deps.cache.set(cacheKey, resolved.model, answer);
+                }
+              };
 
               // Native upstream: forward the Responses body verbatim (object or SSE). A
               // streamed body is piped through chunk by chunk (Task 17).
@@ -4442,6 +4565,7 @@ export class Gateway {
                 if (parsed.request.stream) {
                   applySseHeaders(outHeaders);
                 }
+                remember(parsedResponse.body);
                 return {
                   status: 200,
                   headers: outHeaders,
@@ -4506,6 +4630,7 @@ export class Gateway {
                 now: this.deps.now,
                 echo,
               });
+              remember(obj);
               return {
                 status: 200,
                 headers: outHeaders,
@@ -4530,6 +4655,18 @@ export class Gateway {
     const parsed = parseChatRequest(request.body);
     if (!parsed.ok) {
       return chatErrorResponse(parsed.status, parsed.error);
+    }
+    // Task 108: the subscription gate of /v1/messages, here too.
+    const gate = this.subscriptionRefusalMessage(
+      classifyClientCredential(request.headers),
+    );
+    if (gate !== undefined) {
+      return chatErrorResponse(
+        403,
+        chatError('permission_error', gate, {
+          code: 'subscription_passthrough_off',
+        }),
+      );
     }
 
     // Legacy rp:/relayplane: aliases still resolve, with a deprecation warning
@@ -4621,10 +4758,9 @@ export class Gateway {
     }
 
     // Ordered hop queue: the primary, then the fallbacks.
-    const primaryHop: RoutingHop = {
-      provider: route.primary.provider,
-      model: route.primary.model,
-    };
+    // Task 108: the budget downgrade of /v1/messages applies here too.
+    const downgrade = this.budgetDowngrade(route, this.liveBudgetState());
+    const primaryHop = this.downgradedPrimary(route.primary, downgrade);
     const primaryAccounts = this.accountsFor(primaryHop.provider);
     if (primaryAccounts.length > 0) {
       primaryHop.accountLabel = primaryAccounts[0];
@@ -4635,6 +4771,40 @@ export class Gateway {
       ...route.fallbacks.map((f) => ({ provider: f.provider, model: f.model })),
     ];
     const exclusions: string[] = [];
+
+    // Response cache (Task 108), as on /v1/messages: an exact-match hit is
+    // replayed without an upstream call, after tool authorization.
+    const cacheKey = this.cacheKeyFor(
+      'openai_chat',
+      parsed.request.raw as Record<string, unknown>,
+      request.headers,
+      primaryHop,
+      toolsDeniedHeader,
+    );
+    const hit = this.cachedAnswer(cacheKey, ctx, route, primaryHop, 'unknown');
+    if (hit) {
+      if (deprecations.length > 0) {
+        hit.headers['x-aipp-deprecation'] = deprecations.join('; ');
+      }
+      // A streaming client gets an event stream, as on the miss path: the
+      // cached completion re-synthesized as chat chunks.
+      if (parsed.request.stream) {
+        applySseHeaders(hit.headers);
+        return {
+          status: 200,
+          headers: hit.headers,
+          body: encodeChatStream(
+            streamEventsForChatResult(chatCompletionToCanonical(hit.body)),
+            { genId: this.deps.genId, now: this.deps.now },
+          ),
+        };
+      }
+      return {
+        status: 200,
+        headers: hit.headers,
+        body: JSON.stringify(hit.body),
+      };
+    }
 
     // The attempt loop is shared by the three surfaces (Task 108): every
     // hop is a distinct attempt with its own eligibility check and budget
@@ -4649,7 +4819,6 @@ export class Gateway {
       exclusions,
       codec: {
         pinned: false,
-        observeSubscriptionWindows: false,
         // Only a hop forwarded verbatim may carry the client's credential.
         nativeFor: (h) => this.speaks(h.provider, 'openai_chat'),
         failure: (category, message) => {
@@ -4842,9 +5011,16 @@ export class Gateway {
                 outHeaders['x-aipp-tools-denied'] = toolsDeniedHeader;
               }
               applyTransformHeader(outHeaders, outbound.transforms);
+              applyDowngradeHeaders(outHeaders, downgrade);
               if (deprecations.length > 0) {
                 outHeaders['x-aipp-deprecation'] = deprecations.join('; ');
               }
+              // Populate the response cache from a complete chat.completion.
+              const remember = (answer: unknown): void => {
+                if (this.deps.cache && cacheKey) {
+                  this.deps.cache.set(cacheKey, resolved.model, answer);
+                }
+              };
 
               // Verbatim upstream: forward the chat body unchanged (object or SSE). A
               // streamed body is piped through chunk by chunk (Task 17).
@@ -4875,6 +5051,8 @@ export class Gateway {
                 emitSuccess(parsedResponse.usage);
                 if (parsed.request.stream) {
                   applySseHeaders(outHeaders);
+                } else {
+                  remember(parsedResponse.body);
                 }
                 return {
                   status: 200,
@@ -4948,6 +5126,18 @@ export class Gateway {
               }
 
               if (parsed.request.stream) {
+                // A complete answer is stored for the next identical request,
+                // which is streamed too and gets it replayed as chunks.
+                if (cacheKey) {
+                  remember(
+                    chatMode === 'anthropic'
+                      ? buildChatCompletion(result, {
+                          genId: this.deps.genId,
+                          now: this.deps.now,
+                        })
+                      : parsedResponse.body,
+                  );
+                }
                 // The transcript is complete, but it is still an event stream to
                 // whatever sits between: no caching, no buffering (Task 98).
                 applySseHeaders(outHeaders);
@@ -4967,12 +5157,14 @@ export class Gateway {
                   genId: this.deps.genId,
                   now: this.deps.now,
                 });
+                remember(obj);
                 return {
                   status: 200,
                   headers: outHeaders,
                   body: JSON.stringify(obj),
                 };
               }
+              remember(parsedResponse.body);
               return {
                 status: 200,
                 headers: outHeaders,

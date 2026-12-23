@@ -333,6 +333,9 @@ See [budget.md](budget.md).
 
 Response cache: exact-match, gated on determinism. Off by default, because
 coding-agent turns almost never repeat exactly while a wrong replay is costly.
+It applies to `/v1/messages`, to `/v1/chat/completions` and to
+`/v1/responses` requests that are not streamed (Task 108). An answer is
+never shared between surfaces, credentials or tool-policy decisions.
 
 | Field                                   | Default | Meaning                                                 |
 | --------------------------------------- | ------- | ------------------------------------------------------- |

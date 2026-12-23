@@ -85,8 +85,6 @@ export interface SurfaceCodec {
    * fallback, and never refused for cooling.
    */
   pinned: boolean;
-  /** Feed the subscription-window tracker from a subscription hop's answer. */
-  observeSubscriptionWindows: boolean;
   /**
    * Is the hop served in the client's own protocol? Decides whether it may
    * carry the client's credential (Task 33).

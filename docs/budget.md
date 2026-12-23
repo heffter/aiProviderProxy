@@ -158,12 +158,14 @@ How it works:
    - `block` (the default, OD-6): HTTP 429 with code `budget_exceeded`, and
      nothing is sent;
    - `downgrade`: while the hourly, daily or monthly ceiling is reached, a
-     `/v1/messages` request is routed to `downgradeTo` instead of its model
-     (Task 60.2). The response carries `x-aipp-downgraded`,
-     `x-aipp-original-model` and `x-aipp-downgrade-reason`. A policy rule
-     with `neverDowngrade` keeps its model, `routing.downgrade` (the
-     percent-threshold downgrade) takes precedence, and Responses and Chat
-     requests are admitted unchanged;
+     request is routed to `downgradeTo` instead of its model (Task 60.2;
+     on `/v1/responses` and `/v1/chat/completions` too since Task 108).
+     The response carries `x-aipp-downgraded`, `x-aipp-original-model` and
+     `x-aipp-downgrade-reason`. A policy rule with `neverDowngrade` keeps
+     its model, and `routing.downgrade` (the percent-threshold downgrade)
+     takes precedence. On `/v1/responses` a cheaper model that cannot
+     serve the request (hosted tools, reasoning state bound to another
+     provider, no translation) is not used: the request keeps its model;
    - `warn` and `alert`: the request is admitted unchanged. The breach is
      reported only as a breach alert, which needs `alerts.enabled`.
 4. When the hop's usage event arrives, the reservation is settled:

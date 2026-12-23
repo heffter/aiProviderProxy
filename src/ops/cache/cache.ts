@@ -38,6 +38,13 @@ export interface CacheScope {
    * the same body but different tool decisions must not share an answer.
    */
   toolsDenied?: string;
+  /**
+   * The client surface, when it is not `/v1/messages` (Task 108). The same
+   * JSON can be a valid Messages body and a valid Chat Completions body;
+   * their answers differ in format and must not be shared. Left out for
+   * Messages so that keys stored before this field existed still match.
+   */
+  surface?: string;
 }
 
 /** A one-way, non-reversible fingerprint of a credential for cache scoping. */
@@ -70,6 +77,7 @@ export function computeCacheKey(
       anthropicBeta: scope.anthropicBeta ?? null,
       anthropicVersion: scope.anthropicVersion ?? null,
       toolsDenied: scope.toolsDenied ?? null,
+      ...(scope.surface ? { surface: scope.surface } : {}),
     },
   };
   return createHash('sha256').update(JSON.stringify(scoped)).digest('hex');

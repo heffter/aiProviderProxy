@@ -59,6 +59,10 @@ default when unset for this personal deployment:
   operator's key would serve it (Task 59).
 - If the requested model is not an Anthropic model, the token is not used and
   the request is routed normally with configured keys.
+- On `/v1/responses` and `/v1/chat/completions` the token is never
+  forwarded: it travels only on `/v1/messages`, unchanged, to Anthropic. A
+  request that carries it there is served with configured keys, which is
+  API spend.
 - The tool policy (`tools`) still applies.
 
 When it is `false`, `/v1/messages` and `/v1/messages/count_tokens` refuse such

@@ -30,6 +30,23 @@ Representative single run:
 [perf] exporter throughput    160726 events/sec (5000 in 0.031s)
 ```
 
+## Measurement of 2026-12-23 (Task 108)
+
+Taken before and after the three per-surface request loops became one, on
+the same Windows machine, three alternating runs each:
+
+| Metric                            | Before            | After             |
+| --------------------------------- | ----------------- | ----------------- |
+| Non-streaming overhead, p50       | 0.177 to 0.193 ms | 0.183 to 0.197 ms |
+| Non-streaming overhead, p95       | 0.265 to 0.288 ms | 0.279 to 0.297 ms |
+| Streaming relay (205 chunks), p50 | 2.48 to 2.84 ms   | 2.63 to 2.93 ms   |
+
+The change is inside the spread between runs. Both columns are about ten
+times the 0.03 ms recorded above when the benchmark was first written. That
+difference predates this measurement and was not investigated here; the
+request path has gained per-hop eligibility, cooldown, continuation and
+session steps since. The figure remains far below the 50 ms target.
+
 ## Notes
 
 - The gateway's per-request overhead (parse -> route -> translate -> emit) is
