@@ -82,6 +82,9 @@ export class ManagementApi {
     if (request.method === 'POST' && path === '/api/council') {
       return this.handleCouncil(request);
     }
+    if (request.method === 'GET' && path === '/metrics') {
+      return this.handleMetrics(request);
+    }
     if (
       request.method === 'GET' &&
       (path === '/v1/mesh/stats' ||
@@ -113,6 +116,33 @@ export class ManagementApi {
       return this.handleDashboardApi(request, path);
     }
     return undefined;
+  }
+
+  /**
+   * `GET /metrics` (Task 115): the process's metrics in the Prometheus
+   * text format, behind the management-auth rule like the dashboard. They
+   * hold no content and no identifiers, but they do tell which providers
+   * are used and how much.
+   */
+  private handleMetrics(request: GatewayRequest): GatewayResponse {
+    if (
+      !gatewayAuthorized(request.headers, this.deps.config, this.accessToken)
+    ) {
+      return json(403, { error: 'metrics require authorization' });
+    }
+    if (!this.deps.metrics) {
+      return json(404, {
+        error: 'metrics are off; set metrics.enabled to true',
+      });
+    }
+    return {
+      status: 200,
+      headers: {
+        'content-type': 'text/plain; version=0.0.4; charset=utf-8',
+        'cache-control': 'no-store',
+      },
+      body: this.deps.metrics.render(),
+    };
   }
 
   /**

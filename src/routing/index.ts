@@ -83,6 +83,7 @@ export {
   type CooldownConfig,
   type CooldownAdmission,
   type CooldownBlock,
+  type OpenBreaker,
   type CooldownScope,
   type CooldownTarget,
 } from './cooldown.js';

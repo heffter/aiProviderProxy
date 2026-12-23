@@ -313,6 +313,42 @@ Anyone else gets `{"status":"..."}` alone. Unlike `/health`, `/readyz` is
 subject to the `Host` and `Origin` checks, so address it as `127.0.0.1`
 or `localhost` (or a name in `server.allowedHosts`).
 
+### Metrics
+
+`GET /metrics` gives counters, histograms and gauges for this process in
+the Prometheus text format (version 0.0.4), so any collector that reads
+that format can scrape it, and `curl` shows it as plain text. The gateway
+only answers the request: it sends metrics nowhere. They are kept in
+memory and start from zero with each start of the gateway.
+
+The route follows the same rule as the dashboard: open to every caller of
+a loopback-bound gateway, and off loopback only with the access token.
+
+| Metric | Type | Labels | Meaning |
+| ------ | ---- | ------ | ------- |
+| `aipp_requests_total` | counter | `surface`, `outcome` | Client requests. Errors by category are the outcomes other than `success` (`budget_exceeded`, `policy_rejected`, `client_cancelled`, ...). |
+| `aipp_request_duration_seconds` | histogram | `surface` | Duration of a client request: the durations of its attempts added up. Waiting between attempts is not included. |
+| `aipp_attempts_total` | counter | `provider`, `outcome` | Attempts. A request has one for each upstream call it made; a request refused before any call has one too, with the refusal as its outcome. |
+| `aipp_attempt_duration_seconds` | histogram | `provider` | Duration of one attempt. |
+| `aipp_time_to_first_token_seconds` | histogram | `provider` | Time from the start of an attempt to its first token, where it was measured. |
+| `aipp_tokens_total` | counter | `provider`, `kind` | Tokens the providers reported: `input`, `output`, `cache_read`, `cache_write_short`, `cache_write_long`. |
+| `aipp_active_requests` | gauge | | Client requests being handled now. |
+| `aipp_cooldowns_open` | gauge | | Circuit breakers open now. |
+| `aipp_cooldown_retry_seconds` | gauge | `provider`, `model`, `account`, `scope`, `reason` | Seconds until an open breaker lets a probe through. Present only while a breaker is open. |
+| `aipp_sink_queue_depth` | gauge | `sink` | Usage events waiting to be written by each local tracker. |
+| `aipp_sink_dropped_events`, `aipp_sink_errors` | gauge | `sink` | Events a tracker dropped, and its write errors, since start. |
+| `aipp_outbox_events` | gauge | `state` | Events in the Tokemetry outbox, `pending` and `dead`. Only when the Tokemetry export is on. |
+| `aipp_build_info` | gauge | `version` | Always 1; the label carries the running version. |
+
+`surface` is `anthropic_messages`, `openai_responses` or `openai_chat`.
+Model names, sessions, projects and anything from a request's content are
+never labels: every distinct label value is kept in memory until the
+gateway stops. As a backstop, a metric that reaches `metrics.maxSeries`
+label combinations counts further ones under `other`.
+
+The buckets of the histograms are settings
+(`metrics.durationBucketsSeconds`, `metrics.firstTokenBucketsSeconds`).
+
 ### All routes
 
 Every route the gateway serves. The gateway listens on `server.host` and
@@ -333,12 +369,13 @@ How an unauthorized request is refused differs by route:
 - Inference routes (`POST /v1/*`, `GET /v1/models`, `POST /api/council`):
   401 `authentication_error`, in the error shape of the surface.
 - The Codex pass-through: 401.
-- The dashboard, `/api/*` and the mesh and memory routes: 403.
+- The dashboard, `/api/*`, `/metrics` and the mesh and memory routes: 403.
 
 | Method | Path                        | Returns                                                                                                                                                                                                                                                                                                       | Auth off loopback |
 | ------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
 | GET    | `/health`, `/healthz`       | `{"status":"ok","service":"aiproviderproxy"}`. `/healthz` is an alias.                                                                                                                                                                                                                                        | None              |
 | GET    | `/readyz`                   | Readiness: `{"status":"ready"}`, `"degraded"` or `"not_ready"`. 200 unless a check failed, then 503. With authorization the answer also lists each check. See [Health and readiness](#health-and-readiness). |
+| GET    | `/metrics`                  | The process's metrics in the Prometheus text format. 404 when `metrics.enabled` is off. See [Metrics](#metrics). |
 | POST   | `/v1/messages`              | Anthropic Messages request.                                                                                                                                                                                                                                                                                   | Token             |
 | POST   | `/v1/messages/count_tokens` | Token count for an Anthropic Messages body; the body must be JSON with a string `model`.                                                                                                                                                                                                                      | Token             |
 | POST   | `/v1/responses`             | OpenAI Responses request.                                                                                                                                                                                                                                                                                     | Token             |

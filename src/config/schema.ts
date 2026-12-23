@@ -945,6 +945,43 @@ export const anomalySchema = z
   })
   .passthrough();
 
+/** An ascending list of histogram bucket bounds in seconds. */
+const bucketsSchema = z
+  .array(z.number().positive())
+  .min(1)
+  .max(40)
+  .refine((list) => list.every((b, i) => i === 0 || b > list[i - 1]), {
+    message: 'bucket bounds must be in ascending order, without repeats',
+  });
+
+/**
+ * Local metrics (Task 115): `GET /metrics` in the Prometheus text format,
+ * behind the management-auth rule. Held in memory; nothing is sent
+ * anywhere.
+ */
+export const metricsSchema = z
+  .object({
+    /** Collect metrics and serve them. Off: the route answers 404. */
+    enabled: z.boolean().default(true),
+    /**
+     * Histogram buckets, in seconds, for request and attempt durations.
+     * The default reaches ten minutes, because a long agent turn does.
+     */
+    durationBucketsSeconds: bucketsSchema.default([
+      0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600,
+    ]),
+    /** Histogram buckets, in seconds, for the time to the first token. */
+    firstTokenBucketsSeconds: bucketsSchema.default([
+      0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60,
+    ]),
+    /**
+     * The most series one metric keeps. Past it, new label combinations
+     * are counted under `other`, so memory stays bounded.
+     */
+    maxSeries: z.number().int().min(10).max(100_000).default(1000),
+  })
+  .strict();
+
 /**
  * The local JSON-lines logs other than the history log (Task 113): the
  * routing log, the window-burn log and the dynamic shadow log. The history
@@ -1244,6 +1281,7 @@ export const configSchema = z
     council: councilSchema.prefault({}),
     contentLog: contentLogSchema.prefault({}),
     logs: logsSchema.prefault({}),
+    metrics: metricsSchema.prefault({}),
     mesh: meshSchema.prefault({}),
     tools: toolsSchema.prefault({}),
     integrations: integrationsSchema.prefault({}),

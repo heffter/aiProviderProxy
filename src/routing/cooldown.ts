@@ -83,6 +83,17 @@ export interface CooldownBlock {
   reason: 'failures' | 'rate_limited' | 'probing';
 }
 
+/** One open breaker, as {@link CooldownManager.openBreakers} lists it. */
+export interface OpenBreaker {
+  provider: string;
+  model?: string;
+  account?: string;
+  scope: CooldownScope;
+  reason: 'failures' | 'rate_limited';
+  /** When a probe will be allowed, in epoch ms. */
+  retryAt: number;
+}
+
 /** The answer to "may this call go out". */
 export type CooldownAdmission =
   { admitted: true; probe: boolean } | ({ admitted: false } & CooldownBlock);
@@ -272,6 +283,33 @@ export class CooldownManager {
       }
     }
     return { admitted: true, probe };
+  }
+
+  /**
+   * Every breaker that is open now (Task 115), for status displays and
+   * metrics. Read-only, like {@link isAvailable}.
+   */
+  openBreakers(): OpenBreaker[] {
+    if (!this.config.enabled) {
+      return [];
+    }
+    const now = this.now();
+    const open: OpenBreaker[] = [];
+    for (const [key, breaker] of this.breakers) {
+      if (breaker.openUntil === null || breaker.openUntil <= now) {
+        continue;
+      }
+      const [provider, account, model] = key.split('\u0000');
+      open.push({
+        provider,
+        ...(model ? { model } : {}),
+        ...(account ? { account } : {}),
+        scope: model ? (account ? 'target' : 'model') : 'provider',
+        reason: breaker.reason,
+        retryAt: breaker.openUntil,
+      });
+    }
+    return open;
   }
 
   /**

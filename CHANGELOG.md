@@ -6,6 +6,13 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- `GET /metrics` (Task 115): requests and errors by surface and outcome,
+  attempts and tokens by provider, durations and time to first token as
+  histograms, active requests, open circuit breakers, tracker queues and
+  the Tokemetry outbox, in the Prometheus text format. Behind the
+  management-auth rule, kept in memory, sent nowhere. Model names and
+  sessions are never labels. New `metrics` settings (`enabled`, the two
+  bucket lists, `maxSeries`); on by default.
 - `GET /readyz` (Task 115): readiness, apart from `/health`. It checks
   that each local store answers a query, that the price snapshot is
   current, that the Claude Code proxy listens with a valid certificate and

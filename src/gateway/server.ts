@@ -62,6 +62,7 @@ import {
   backoffDelayMs,
   shouldPreStreamRetry,
   CooldownManager,
+  type OpenBreaker,
   type CooldownBlock,
   type CooldownTarget,
   type RoutingDecision,
@@ -279,6 +280,12 @@ export interface GatewayDeps {
    * has nothing to check and reports ready.
    */
   readiness?: () => ReadinessReport;
+  /**
+   * The metrics `GET /metrics` serves (Task 115), in the Prometheus text
+   * format. Absent when `metrics.enabled` is off: the route then answers
+   * 404.
+   */
+  metrics?: { render(): string };
   transport?: Transport;
   /** Local Tokemetry price snapshot (Task 25); used by /v1/estimate. */
   pricing?: PriceSource;
@@ -4037,6 +4044,11 @@ export class Gateway {
   /** Start a node:http server bound to the configured host/port. */
   listen(): Promise<{ host: string; port: number }> {
     return this.front.listen();
+  }
+
+  /** The circuit breakers that are open now (Task 115). */
+  openBreakers(): OpenBreaker[] {
+    return this.cooldown.openBreakers();
   }
 
   /** How many requests are being handled right now (Task 105). */

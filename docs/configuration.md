@@ -486,6 +486,20 @@ sent to Tokemetry does not depend on these files. A command that reads a log
 while the gateway runs (`aipp savings`, `aipp policy replay`) can be that
 much behind.
 
+
+## `metrics`
+
+Local metrics, served on `GET /metrics` in the Prometheus text format.
+Kept in memory, sent nowhere. See
+[operator.md](operator.md#metrics) for the list of metrics.
+
+| Field | Default | Meaning |
+| ----- | ------- | ------- |
+| `metrics.enabled` | `true` | Collect metrics and serve them. `false`: nothing is collected and the route answers 404. |
+| `metrics.durationBucketsSeconds` | `[0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600]` | Histogram buckets for request and attempt durations, in seconds, ascending. At most 40. |
+| `metrics.firstTokenBucketsSeconds` | `[0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60]` | Histogram buckets for the time to the first token, in seconds, ascending. At most 40. |
+| `metrics.maxSeries` | `1000` | The most label combinations one metric keeps (10-100000). Further ones are counted under `other`. |
+
 ## `mesh`
 
 The local mesh learning store. Mesh is local-only in v1: no remote URL is

@@ -336,3 +336,57 @@ describe('half-open probe', () => {
     expect(cd.isAvailable(sonnetA)).toBe(false);
   });
 });
+
+describe('openBreakers (Task 115)', () => {
+  it('lists nothing while every breaker is closed', () => {
+    const { cd } = manager();
+    cd.recordFailure('anthropic');
+    expect(cd.openBreakers()).toEqual([]);
+  });
+
+  it('lists an open provider breaker with its reason and retry time', () => {
+    const { cd } = manager();
+    for (let i = 0; i < 3; i += 1) {
+      cd.recordFailure('anthropic');
+    }
+    expect(cd.openBreakers()).toEqual([
+      {
+        provider: 'anthropic',
+        scope: 'provider',
+        reason: 'failures',
+        retryAt: 1_000_000 + 120_000,
+      },
+    ]);
+  });
+
+  it('names the model and the account of a narrower breaker', () => {
+    const { cd } = manager();
+    cd.recordRateLimit(sonnetA, 60_000);
+    const open = cd.openBreakers();
+    expect(open).toHaveLength(1);
+    expect(open[0]).toMatchObject({
+      provider: 'anthropic',
+      model: 'sonnet',
+      account: 'key-a',
+      scope: 'target',
+      reason: 'rate_limited',
+    });
+  });
+
+  it('drops a breaker once its time has passed', () => {
+    const { cd, c } = manager();
+    for (let i = 0; i < 3; i += 1) {
+      cd.recordFailure('anthropic');
+    }
+    c.advance(120_000);
+    expect(cd.openBreakers()).toEqual([]);
+  });
+
+  it('lists nothing when cooldowns are switched off', () => {
+    const { cd } = manager({ enabled: false });
+    for (let i = 0; i < 5; i += 1) {
+      cd.recordFailure('anthropic');
+    }
+    expect(cd.openBreakers()).toEqual([]);
+  });
+});

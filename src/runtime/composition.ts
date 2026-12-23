@@ -103,6 +103,11 @@ import {
   type ReadinessProbe,
 } from '../ops/readiness/readiness.js';
 import {
+  MetricsRegistry,
+  MetricsSink,
+  type GaugeSample,
+} from '../ops/metrics/metrics.js';
+import {
   TokemetryOutbox,
   TokemetryBatcher,
   TokemetryLimitPusher,
@@ -269,6 +274,18 @@ export function createGatewayRuntime(
 
   // --- Event sink registry: observability trackers (always on) ---------------
   const sinks = new EventSinkRegistry();
+  // Local metrics (Task 115): fed by the usage events like any tracker,
+  // plus gauges that are read when the metrics are asked for.
+  let metrics: MetricsRegistry | undefined;
+  if (config.metrics.enabled) {
+    metrics = new MetricsRegistry({ maxSeries: config.metrics.maxSeries });
+    sinks.register(
+      new MetricsSink(metrics, {
+        duration: config.metrics.durationBucketsSeconds,
+        firstToken: config.metrics.firstTokenBucketsSeconds,
+      }),
+    );
+  }
   // Local-only content buffer: the gateway records the winning attempt's
   // request/response here (when content logging is on) and the HistorySink
   // drains it. Content lives only in this buffer and history.jsonl -- never in
@@ -783,6 +800,7 @@ export function createGatewayRuntime(
   const gateway = createGateway({
     config,
     readiness: () => runReadiness(readinessProbes),
+    ...(metrics ? { metrics } : {}),
     ...(policyRead ? { routingPolicy: policyRead.policy } : {}),
     registry,
     transport,
@@ -808,6 +826,74 @@ export function createGatewayRuntime(
     contentBuffer,
     modelRegistry: registryFromCatalogue(modelCatalogue),
   });
+
+  if (metrics) {
+    metrics.gauge(
+      'aipp_build_info',
+      'The running version; the value is always 1.',
+      () => [{ labels: { version: PRODUCT_VERSION }, value: 1 }],
+    );
+    metrics.gauge(
+      'aipp_active_requests',
+      'Client requests being handled right now.',
+      () => [{ value: gateway.activeRequests() }],
+    );
+    metrics.gauge(
+      'aipp_cooldowns_open',
+      'Circuit breakers that are open now.',
+      () => [{ value: gateway.openBreakers().length }],
+    );
+    metrics.gauge(
+      'aipp_cooldown_retry_seconds',
+      'Seconds until an open circuit breaker lets a probe through.',
+      () =>
+        gateway.openBreakers().map((b) => ({
+          labels: {
+            provider: b.provider,
+            model: b.model ?? '',
+            account: b.account ?? '',
+            scope: b.scope,
+            reason: b.reason,
+          },
+          value: Math.max(0, (b.retryAt - now()) / 1000),
+        })),
+    );
+    const sinkGauge =
+      (field: 'queued' | 'dropped' | 'errors') => (): GaugeSample[] =>
+        sinks.names().map((sink) => ({
+          labels: { sink },
+          value: sinks.getStats(sink)?.[field] ?? 0,
+        }));
+    metrics.gauge(
+      'aipp_sink_queue_depth',
+      'Usage events waiting to be written by each local tracker.',
+      sinkGauge('queued'),
+    );
+    metrics.gauge(
+      'aipp_sink_dropped_events',
+      'Usage events each local tracker dropped since start.',
+      sinkGauge('dropped'),
+    );
+    metrics.gauge(
+      'aipp_sink_errors',
+      'Write errors of each local tracker since start.',
+      sinkGauge('errors'),
+    );
+    if (outbox) {
+      const box = outbox;
+      metrics.gauge(
+        'aipp_outbox_events',
+        'Events in the Tokemetry outbox, by state.',
+        () => {
+          const counts = box.counts();
+          return [
+            { labels: { state: 'pending' }, value: counts.pending },
+            { labels: { state: 'dead' }, value: counts.dead },
+          ];
+        },
+      );
+    }
+  }
 
   // The Claude Code proxy (Task 82): started with the gateway when enabled
   // and bound to loopback. A failure to start it is reported and never

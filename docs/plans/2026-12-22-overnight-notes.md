@@ -1071,6 +1071,27 @@ Committed in parts, each with the gate green.
   - No check uses the network. Provider reachability is not part of
     readiness; it comes as an opt-in doctor check.
   - Each store got a `ping()` (one trivial query) for this.
+- **`/metrics`.** Prometheus text format, because every collector reads
+  it and it is readable with `curl`; no dependency added (the format is a
+  few lines to write). Decisions:
+  - On by default (`metrics.enabled`). It is in memory, local and behind
+    the management-auth rule, and switching it on later would need the
+    restart this task is trying to avoid. Say if you want it off.
+  - Labels are surface, provider and outcome only. Model names come from
+    clients and sessions are unbounded, and every label value stays in
+    memory, so they are not labels. A cap (`metrics.maxSeries`, 1000)
+    folds anything beyond it into `other`.
+  - It is fed by the usage events, like the other trackers, so the
+    request path has no new code. I first assumed one event per upstream
+    call plus one per request; an end-to-end test showed the last attempt
+    rides on the request's event. Attempts are therefore counted from
+    both, and a request's duration is the sum of its attempts (waiting
+    between attempts is not in it; the docs say so).
+  - "Errors by category" is the `outcome` label of
+    `aipp_requests_total`, not a second counter with the same numbers.
+  - "Queue depth" is the queue of each local tracker and the Tokemetry
+    outbox; the gateway has no request queue.
+  - Counters start at zero with each start. Nothing is persisted.
 - **A timing test that failed under load.** The full gate failed once on
   `test/gateway/sse.test.ts` ("does not rescan a long frame"): 1064 ms
   against a limit of 1000 ms, in a file I had not touched; it passed

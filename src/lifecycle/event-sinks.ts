@@ -94,6 +94,11 @@ export class EventSinkRegistry {
     this.sinks.delete(name);
   }
 
+  /** The names of the registered sinks, in registration order. */
+  names(): string[] {
+    return [...this.sinks.keys()];
+  }
+
   /** Current counters for a sink, or undefined if not registered. */
   getStats(name: string): SinkStats | undefined {
     const state = this.sinks.get(name);

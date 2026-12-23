@@ -3512,6 +3512,65 @@
       },
       "additionalProperties": false
     },
+    "metrics": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "durationBucketsSeconds": {
+          "default": [
+            0.25,
+            0.5,
+            1,
+            2.5,
+            5,
+            10,
+            30,
+            60,
+            120,
+            300,
+            600
+          ],
+          "minItems": 1,
+          "maxItems": 40,
+          "type": "array",
+          "items": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        },
+        "firstTokenBucketsSeconds": {
+          "default": [
+            0.1,
+            0.25,
+            0.5,
+            1,
+            2.5,
+            5,
+            10,
+            30,
+            60
+          ],
+          "minItems": 1,
+          "maxItems": 40,
+          "type": "array",
+          "items": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        },
+        "maxSeries": {
+          "default": 1000,
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 100000
+        }
+      },
+      "additionalProperties": false
+    },
     "mesh": {
       "default": {},
       "type": "object",
