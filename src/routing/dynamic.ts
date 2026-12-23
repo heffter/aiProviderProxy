@@ -78,7 +78,7 @@ export const BUILTIN_QUALITY: Readonly<Record<string, QualityEntry>> = {
   'openai/gpt-6.2-sol': scored('frontier', 475_000, 61.5),
   'openai/gpt-6.1-sol': scored('frontier', 475_000, 60.9),
   'anthropic/claude-haiku-5-5': vendorFast(1_000_000),
-  'openai/gpt-5-mini': vendorFast(400_000),
+  'openai/gpt-6-luna': vendorFast(1_050_000),
   'google/gemini-2.5-flash': vendorFast(1_048_576),
 };
 

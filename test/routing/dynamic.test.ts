@@ -35,7 +35,7 @@ const q = (tier: 'fast' | 'strong' | 'frontier') => ({
   contextTokens: 1_000_000,
 });
 const cands: Candidate[] = [
-  { id: 'openai/gpt-5-mini', quality: q('fast'), rates: per(0.25, 2) },
+  { id: 'openai/gpt-6-luna', quality: q('fast'), rates: per(0.25, 2) },
   { id: 'google/gemini-2.5-pro', quality: q('strong'), rates: per(1.25, 10) },
   { id: 'openai/gpt-5', quality: q('strong'), rates: per(1.25, 10) },
 ];
@@ -171,7 +171,7 @@ describe('chooseDynamic', () => {
   it('moves simple work first as the window fills', () => {
     const pressure = { factor: 0.3, window: '7d', projected: 0.86 };
     const simple = chooseDynamic(req(), OPUS, cands, pressure);
-    expect(simple.choice).toBe('openai/gpt-5-mini');
+    expect(simple.choice).toBe('openai/gpt-6-luna');
     expect(simple.reason).toContain('7d window projected at 86%');
     // Moderate needs a strong model, which still costs more than the shadow price.
     const moderate = chooseDynamic(
@@ -442,9 +442,9 @@ describe('same model on another platform first (Task 107)', () => {
     expect(d.stay).toBe(false);
     expect(d.choice).toBe(twin.id);
     expect(d.reason).toContain('same model on bedrock is preferred');
-    expect(d.reason).toContain('over the cheaper openai/gpt-5-mini');
+    expect(d.reason).toContain('over the cheaper openai/gpt-6-luna');
     // Every option is still listed, cheapest first.
-    expect(d.options[0].id).toBe('openai/gpt-5-mini');
+    expect(d.options[0].id).toBe('openai/gpt-6-luna');
     expect(d.options.find((o) => o.id === twin.id)?.sameModel).toBe(true);
   });
 
@@ -463,13 +463,13 @@ describe('same model on another platform first (Task 107)', () => {
       window: '7d',
       projected: 0.9,
     });
-    expect(d.choice).toBe('openai/gpt-5-mini');
+    expect(d.choice).toBe('openai/gpt-6-luna');
     expect(d.reason).toContain('meets the fast floor for less');
   });
 
   it('takes the cheaper model when no platform is set up', () => {
     const d = chooseDynamic(req(), OPUS, cands, exhausted);
-    expect(d.choice).toBe('openai/gpt-5-mini');
+    expect(d.choice).toBe('openai/gpt-6-luna');
   });
 
   it('is the only way out for a complex turn no other model is rated for', () => {
@@ -503,6 +503,6 @@ describe('same model on another platform first (Task 107)', () => {
 
   it('can be switched off', () => {
     const d = chooseDynamic(req(), OPUS, withTwin, exhausted, false);
-    expect(d.choice).toBe('openai/gpt-5-mini');
+    expect(d.choice).toBe('openai/gpt-6-luna');
   });
 });

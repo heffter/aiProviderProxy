@@ -31,7 +31,8 @@ const snapshot: PriceSnapshot = {
   activeOn: '2026-12-11',
   models: {
     'anthropic/claude-opus-5-5': per(4, 20),
-    'openai/gpt-5-mini': per(0.25, 2),
+    'openai/gpt-6-luna': per(0.25, 2),
+    'openai/gone-mini': per(0.01, 0.02),
     'openai/gpt-5': per(1.25, 10),
     'google/gemini-2.5-flash': per(0.3, 2.5),
     'deepseek/deepseek-v4-flash': per(0.05, 0.2),
@@ -68,18 +69,6 @@ function setup(
 ) {
   const config = attestNoTraining(defaultConfig());
   config.routing.dynamic.mode = 'shadow';
-  // Task 109: gpt-5-mini stands in for "a cheap keyed model" here. It is no
-  // longer in the shipped catalogue, so the test declares it, the way an
-  // owner would in models.catalogue.overrides.
-  config.models.catalogue.overrides.push({
-    provider: 'openai',
-    id: 'gpt-5-mini',
-    capabilities: {
-      tools: 'supported',
-      vision: 'supported',
-      reasoning: 'supported',
-    },
-  });
   tweak(config);
   const sent: TransportRequest[] = [];
   const transport: Transport = async (req) => {
@@ -176,7 +165,7 @@ describe('dynamic routing shadow mode', () => {
     await send('next');
     const rec = records().find((r) => r.sessionId === 'next');
     expect(rec).toMatchObject({
-      choice: 'openai/gpt-5-mini',
+      choice: 'openai/gpt-6-luna',
       stay: false,
       pressure: null,
       window: '5h',
@@ -190,36 +179,42 @@ describe('dynamic routing shadow mode', () => {
   });
 
   it('never proposes a model the catalogue does not hold (Task 109)', async () => {
-    // Without the owner record the fixture adds, gpt-5-mini is a name in
-    // the quality table that no catalogue layer knows: it has a price and
-    // a key, and is still not an option.
+    // A name in the quality table that no catalogue layer knows: it is
+    // the cheapest of all and has a key, and is still not an option.
     const exhausted = {
       'anthropic-ratelimit-unified-5h-utilization': '1.0',
       'anthropic-ratelimit-unified-5h-status': 'rejected',
     };
     const { send, records } = setup(exhausted, (c) => {
-      c.models.catalogue.overrides = [];
+      c.routing.dynamic.qualityTiers = {
+        'openai/gone-mini': {
+          tier: 'fast',
+          tools: true,
+          vision: true,
+          contextTokens: 400_000,
+        },
+      };
     });
     await send('warm');
     await send('next');
     const rec = records().find((r) => r.sessionId === 'next');
-    expect(rec?.options.some((o) => o.id === 'openai/gpt-5-mini')).toBe(false);
-    expect(rec?.choice).not.toBe('openai/gpt-5-mini');
+    expect(rec?.options.some((o) => o.id === 'openai/gone-mini')).toBe(false);
+    expect(rec?.choice).not.toBe('openai/gone-mini');
     // Also for a request that needs nothing of its model: no tool, no
     // image. Being unknown is enough.
     await send('bare', 'fix the typo in README', {}, { tools: undefined });
     const bare = records().find((r) => r.sessionId === 'bare');
     expect(bare).toBeDefined();
-    expect(bare?.options.some((o) => o.id === 'openai/gpt-5-mini')).toBe(false);
+    expect(bare?.options.some((o) => o.id === 'openai/gone-mini')).toBe(false);
 
     // A record that says the model takes no tools keeps it out of these
-    // requests, which carry a tool. (With the fixture's record, which says
-    // it takes tools, the tests above see it chosen.)
+    // requests, which carry a tool. (With the
+    // shipped record, which says it takes tools, others see it chosen.)
     const noTools = setup(exhausted, (c) => {
       c.models.catalogue.overrides = [
         {
           provider: 'openai',
-          id: 'gpt-5-mini',
+          id: 'gpt-6-luna',
           capabilities: { tools: 'unsupported' },
         },
       ];
@@ -227,7 +222,7 @@ describe('dynamic routing shadow mode', () => {
     await noTools.send('warm');
     await noTools.send('plain');
     const plain = noTools.records().find((r) => r.sessionId === 'plain');
-    expect(plain?.options.some((o) => o.id === 'openai/gpt-5-mini')).toBe(
+    expect(plain?.options.some((o) => o.id === 'openai/gpt-6-luna')).toBe(
       false,
     );
   });
@@ -252,7 +247,7 @@ describe('dynamic routing shadow mode', () => {
       // Priced from the Anthropic card plus the regional 10 percent, so it
       // is listed after the cheaper models it was preferred to.
       const ids = rec?.options.map((o) => o.id) ?? [];
-      expect(ids.indexOf('openai/gpt-5-mini')).toBeLessThan(
+      expect(ids.indexOf('openai/gpt-6-luna')).toBeLessThan(
         ids.indexOf('bedrock/us.anthropic.claude-opus-5-5'),
       );
       // Shadow mode: nothing was sent to AWS.
@@ -283,7 +278,7 @@ describe('dynamic routing shadow mode', () => {
       await send('warm');
       await send('next');
       const rec = records().find((r) => r.sessionId === 'next');
-      expect(rec?.choice).toBe('openai/gpt-5-mini');
+      expect(rec?.choice).toBe('openai/gpt-6-luna');
       expect(rec?.options.some((o) => o.id.startsWith('bedrock/'))).toBe(false);
       expect(rec?.options.some((o) => o.id.startsWith('vertex/'))).toBe(false);
     });
@@ -299,7 +294,7 @@ describe('dynamic routing shadow mode', () => {
       await send('warm');
       await send('next');
       expect(records().find((r) => r.sessionId === 'next')?.choice).toBe(
-        'openai/gpt-5-mini',
+        'openai/gpt-6-luna',
       );
     });
   });
@@ -332,7 +327,7 @@ describe('dynamic routing shadow mode', () => {
     await send('none');
     await send('oss', 'fix the typo in README', { 'x-aipp-project': 'oss' });
     const none = records().find((r) => r.sessionId === 'none');
-    expect(none?.choice).toBe('openai/gpt-5-mini');
+    expect(none?.choice).toBe('openai/gpt-6-luna');
     expect(none?.options.some((o) => o.id.startsWith('deepseek/'))).toBe(false);
     const oss = records().find((r) => r.sessionId === 'oss');
     expect(oss?.choice).toBe('deepseek/deepseek-v4-flash');
@@ -362,7 +357,7 @@ describe('dynamic routing shadow mode', () => {
     await send('warm');
     await send('oss', 'fix the typo in README', { 'x-aipp-project': 'oss' });
     const oss = records().find((r) => r.sessionId === 'oss');
-    expect(oss?.choice).toBe('openai/gpt-5-mini');
+    expect(oss?.choice).toBe('openai/gpt-6-luna');
     expect(oss?.options.some((o) => o.id.startsWith('deepseek/'))).toBe(false);
   });
 
@@ -383,7 +378,7 @@ describe('dynamic routing shadow mode', () => {
     expect(own.records().find((r) => r.sessionId === 'own-next')).toMatchObject(
       {
         stay: false,
-        choice: 'openai/gpt-5-mini',
+        choice: 'openai/gpt-6-luna',
       },
     );
   });

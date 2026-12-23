@@ -1781,13 +1781,10 @@ Committed in parts, each with the gate green.
   `responsesFunctionToolsToChat`, `serializeForDiagnostics`,
   `buildSmartAliases`, `scrubJson`.
 
-- **A fast-tier OpenAI model for overflow (Task 130).** `openai/gpt-5-mini`
-  is gone from both public lists. Both list `gpt-5.4-mini`; LiteLLM names
-  `gpt-6.1-terra` as the successor. Rate one in
-  `routing.dynamic.qualityTiers` (or tell me which to put in the built-in
-  table). Until then the fast tier has no OpenAI candidate. If
-  `gpt-5-mini` still works for your account, an owner record in
-  `models.catalogue.overrides` brings it back at once.
+- **Decided 2026-12-23 (Task 130):** `openai/gpt-6-luna` replaces
+  `openai/gpt-5-mini` as the fast OpenAI model for overflow ($0.10 in,
+  $0.50 out per million tokens). It has no independent quality score, so it
+  serves simple requests only.
 - **Ten more names in the routing tables that the catalogue lacks
   (Task 130):** `openai/gpt-5-nano`, `openai/o3`,
   `deepseek/deepseek-chat`, `deepseek/deepseek-reasoner` (all past their

@@ -14,7 +14,7 @@ spends a little API money.
   "conformance": {
     "enabled": false,
     "intervalHours": 168,
-    "targets": [{ "model": "gpt-5-mini" }],
+    "targets": [{ "model": "gpt-6-luna" }],
     "maxUsdPerRun": 0.05,
     "maxTokens": 64,
     "timeoutSeconds": 60

@@ -34,7 +34,7 @@ const snapshot: PriceSnapshot = {
   activeOn: '2026-12-11',
   models: {
     'anthropic/claude-opus-5-5': per(4, 20),
-    'openai/gpt-5-mini': per(0.25, 2),
+    'openai/gpt-6-luna': per(0.25, 2),
   },
 };
 const pricing: PriceSource = {
@@ -62,7 +62,7 @@ const chatBody = JSON.stringify({
   id: 'chatcmpl-1',
   object: 'chat.completion',
   created: 1,
-  model: 'gpt-5-mini',
+  model: 'gpt-6-luna',
   choices: [
     {
       index: 0,
@@ -93,18 +93,6 @@ function setup(
   const config = attestNoTraining(defaultConfig());
   config.routing.dynamic.mode = 'live';
   config.routing.dynamic.canaryPercent = 100;
-  // Task 109: gpt-5-mini stands in for "a cheap keyed model" here. It is no
-  // longer in the shipped catalogue, so the test declares it, the way an
-  // owner would in models.catalogue.overrides.
-  config.models.catalogue.overrides.push({
-    provider: 'openai',
-    id: 'gpt-5-mini',
-    capabilities: {
-      tools: 'supported',
-      vision: 'supported',
-      reasoning: 'supported',
-    },
-  });
   tweak(config);
   const sent: TransportRequest[] = [];
   const transport: Transport = async (req) => {
@@ -212,7 +200,7 @@ describe('x-aipp-dynamic: shadow (Task 119)', () => {
     // No decision was taken for the session: without the header it moves.
     expect(decisions.get('held', 'anthropic/claude-opus-5-5')).toBeUndefined();
     const moved = await send('held');
-    expect(moved.headers['x-aipp-overflow']).toBe('openai/gpt-5-mini');
+    expect(moved.headers['x-aipp-overflow']).toBe('openai/gpt-6-luna');
   });
 });
 
@@ -224,18 +212,18 @@ describe('live overflow (Task 73)', () => {
     expect(res.status).toBe(200);
     const last = sent.at(-1) as TransportRequest;
     expect(last.url).toContain('api.openai.com');
-    expect(JSON.parse(last.body ?? '{}').model).toBe('gpt-5-mini');
+    expect(JSON.parse(last.body ?? '{}').model).toBe('gpt-6-luna');
     // D-012: the token went to Anthropic only, never to the overflow hop.
     expect(carriesToken(last)).toBe(false);
     expect(last.headers.authorization).toBe('Bearer sk-openai');
     expect(
       sent.filter(carriesToken).every((r) => r.url.includes('anthropic.com')),
     ).toBe(true);
-    expect(res.headers['x-aipp-overflow']).toBe('openai/gpt-5-mini');
+    expect(res.headers['x-aipp-overflow']).toBe('openai/gpt-6-luna');
     expect(res.headers['x-aipp-original-model']).toBe('claude-opus-5-5');
     expect(decisions.get('s1', 'anthropic/claude-opus-5-5')).toMatchObject({
       outcome: 'moved',
-      choice: 'openai/gpt-5-mini',
+      choice: 'openai/gpt-6-luna',
       complexity: 'simple',
     });
   });
@@ -245,7 +233,7 @@ describe('live overflow (Task 73)', () => {
     // is native, so only the overflow marking keeps the token off it.
     const { send, sent, decisions, warm } = setup(
       (c) => {
-        c.routing.dynamic.qualityTiers = { 'openai/gpt-5-mini': null };
+        c.routing.dynamic.qualityTiers = { 'openai/gpt-6-luna': null };
       },
       0,
       { ANTHROPIC_API_KEY: 'sk-ant-api03-aipp-key' },
@@ -343,7 +331,7 @@ describe('live overflow (Task 73)', () => {
     expect(sent.at(-1)?.url).toContain('anthropic.com');
     expect(decisions.get('s1', 'anthropic/claude-opus-5-5')).toMatchObject({
       outcome: 'cap',
-      choice: 'openai/gpt-5-mini',
+      choice: 'openai/gpt-6-luna',
     });
   });
 
@@ -354,7 +342,7 @@ describe('live overflow (Task 73)', () => {
       sessionId: 's1',
       requested: 'anthropic/claude-opus-5-5',
       outcome: 'moved',
-      choice: 'openai/gpt-5-mini',
+      choice: 'openai/gpt-6-luna',
     });
     const res = await send('s1');
     expect(res.status).toBe(429);
@@ -392,7 +380,7 @@ describe('live overflow (Task 73)', () => {
         sessionId,
         requested: 'anthropic/claude-opus-5-5',
         outcome: 'moved',
-        choice: 'openai/gpt-5-mini',
+        choice: 'openai/gpt-6-luna',
       });
     }
     const both = [send('s1'), send('s2')];

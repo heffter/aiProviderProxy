@@ -6,6 +6,8 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Dynamic routing offers `openai/gpt-6-luna` for simple requests in place of
+  `openai/gpt-5-mini`, which is gone from the public model lists (Task 130).
 - Private files on Windows also lose access that names another account
   explicitly. Dropping inheritance alone left such entries in place, for
   example those a sandbox tool adds to the state directory.

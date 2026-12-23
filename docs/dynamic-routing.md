@@ -140,7 +140,7 @@ model `strong` in `routing.dynamic.qualityTiers`. `aipp doctor` and
 | `openai/gpt-6.2-astra`                                                       | 62.1               | frontier |
 | `openai/gpt-6.2-sol`                                                         | 61.5               | frontier |
 | `openai/gpt-6.1-sol`                                                         | 60.9               | frontier |
-| `anthropic/claude-haiku-5-5`, `openai/gpt-5-mini`, `google/gemini-2.5-flash` | none               | fast     |
+| `anthropic/claude-haiku-5-5`, `openai/gpt-6-luna`, `google/gemini-2.5-flash` | none               | fast     |
 
 Context windows are the vendor's for Claude. For OpenAI they are what Codex
 reports for the model (measured 2026-12-12). The following are left out until
@@ -222,7 +222,7 @@ loads whenever dynamic routing is on (it needs
 
 ```text
 Dynamic routing (shadow): 42 session(s) decided, 9 would move.
-  -> openai/gpt-5-mini: 7
+  -> openai/gpt-6-luna: 7
   -> google/gemini-2.5-pro: 2
   off the subscription: 1830000 token(s) of window use freed ($9.4100 at list price) for $0.8200 of API spend
 ```
