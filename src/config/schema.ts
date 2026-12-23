@@ -1304,8 +1304,8 @@ export const conformanceSchema = z
       .default([]),
     /** A scheduled run whose estimate is above this does not start. */
     maxUsdPerRun: z.number().positive().default(0.05),
-    /** Output limit of each probe request. */
-    maxTokens: z.number().int().positive().default(64),
+    /** Output limit of each probe request; models that think need room. */
+    maxTokens: z.number().int().positive().default(512),
     /** Longest one probe request may take. */
     timeoutSeconds: z.number().int().positive().default(60),
   })

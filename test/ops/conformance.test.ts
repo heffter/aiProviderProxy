@@ -79,7 +79,7 @@ describe('the probe bodies', () => {
       max_tokens: 32,
       tool_choice: { type: 'function', function: { name: PROBE_TOOL } },
     });
-    const tools = b.toolCall.tools as Array<{
+    const tools = b.toolCall?.tools as Array<{
       function: { name: string; parameters: { required: string[] } };
     }>;
     expect(tools).toHaveLength(1);
@@ -89,6 +89,42 @@ describe('the probe bodies', () => {
       ...b.completion,
       temperature: PROBE_BAD_TEMPERATURE,
     });
+  });
+});
+
+describe('what is known of a model', () => {
+  it('names the output limit as its endpoint does, and asks for no tool it lacks', () => {
+    const b = probeBodies('m', 32, {
+      limitField: 'max_completion_tokens',
+      tools: false,
+    });
+    expect(b).not.toHaveProperty('toolCall');
+    for (const body of Object.values(b) as Array<Record<string, unknown>>) {
+      expect(body.max_completion_tokens).toBe(32);
+      expect(body).not.toHaveProperty('max_tokens');
+    }
+  });
+
+  it('is asked for when a run is planned and when it is made', async () => {
+    const priced: unknown[] = [];
+    const { svc, seen } = service({
+      settings: settings({ targets: [{ model: 'm1' }] }),
+      traits: () => ({ tools: false }),
+      estimateUsd: (body) => {
+        priced.push(body);
+        return 0.001;
+      },
+    });
+    const outcome = await svc.run('manual', 1);
+    if (!outcome.ran) throw new Error(outcome.reason);
+    expect(priced).toHaveLength(3);
+    expect(seen).toHaveLength(3);
+    expect(outcome.run.targets[0].checks.map((c) => c.check)).toEqual([
+      'completion',
+      'usage',
+      'streaming',
+      'error_shape',
+    ]);
   });
 });
 
@@ -177,7 +213,7 @@ describe('judging an answer', () => {
     }
   });
 
-  it('a stream needs text, a finish reason and the end marker', () => {
+  it('a stream needs text and a finish reason', () => {
     expect(judgeStreaming(200, STREAM)).toEqual({
       ok: true,
       detail: '2 chunk(s)',
@@ -211,9 +247,11 @@ describe('judging an answer', () => {
         sse(DELTA, { choices: [{ delta: {}, finish_reason: null }] }, '[DONE]'),
       ).detail,
     ).toBe('no chunk carries a finish reason');
-    expect(judgeStreaming(200, sse(DELTA, STOP)).detail).toBe(
-      'the stream does not end with [DONE]',
-    );
+    // Some providers never send the closing line (seen live, 2026-12-23).
+    expect(judgeStreaming(200, sse(DELTA, STOP))).toEqual({
+      ok: true,
+      detail: '2 chunk(s), without a closing [DONE]',
+    });
     expect(judgeStreaming(200, sse(DELTA, '{torn', '[DONE]')).detail).toBe(
       'a chunk is not JSON',
     );
@@ -259,7 +297,7 @@ describe('judging an answer', () => {
     );
   });
 
-  it('a refused request needs a 4xx and an error with message and type', () => {
+  it('a refused request needs a 4xx that says what was wrong', () => {
     expect(judgeErrorShape(400, refusal())).toEqual({
       ok: true,
       detail: 'HTTP 400, invalid_request_error',
@@ -274,16 +312,23 @@ describe('judging an answer', () => {
     for (const body of [
       '',
       '{}',
-      '{"error":"text"}',
-      '{"error":{"message":"m"}}',
+      '{"error":""}',
       '{"error":{"type":"t"}}',
       '{"error":{"message":1,"type":"t"}}',
     ]) {
       expect(judgeErrorShape(422, body)).toEqual({
         ok: false,
-        detail: 'HTTP 422 without an error object with message and type',
+        detail: 'HTTP 422 without an error message',
       });
     }
+    // Forms xAI and Z.ai answer with (seen live, 2026-12-23).
+    expect(judgeErrorShape(400, '{"code":"c","error":"text"}')).toEqual({
+      ok: true,
+      detail: 'HTTP 400, the error is plain text',
+    });
+    expect(
+      judgeErrorShape(400, '{"error":{"code":"1210","message":"m"}}'),
+    ).toEqual({ ok: true, detail: 'HTTP 400, no error type' });
   });
 });
 

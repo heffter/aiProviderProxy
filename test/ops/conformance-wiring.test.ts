@@ -72,7 +72,7 @@ describe('the configuration', () => {
       intervalHours: 168,
       targets: [],
       maxUsdPerRun: 0.05,
-      maxTokens: 64,
+      maxTokens: 512,
       timeoutSeconds: 60,
     });
   });
@@ -253,10 +253,10 @@ describe('through the gateway', () => {
         };
         expect(plan.targets).toHaveLength(1);
         expect(plan.targets[0].model).toBe('gpt-5-mini');
-        // Four requests of at most 64 tokens out at $2 per million, plus
+        // Four requests of at most 512 tokens out at $2 per million, plus
         // a few tokens in: a fraction of a cent.
-        expect(plan.estimateUsd).toBeGreaterThan(4 * 64 * 2e-6 * 0.99);
-        expect(plan.estimateUsd).toBeLessThan(0.001);
+        expect(plan.estimateUsd).toBeGreaterThan(4 * 512 * 2e-6 * 0.99);
+        expect(plan.estimateUsd).toBeLessThan(0.005);
         expect(plan.targets[0].estimateUsd).toBe(plan.estimateUsd);
       }
       const bad: Array<[string, unknown]> = [
@@ -310,6 +310,10 @@ describe('through the gateway', () => {
       for (const request of upstream) {
         expect(request.url).toContain('/chat/completions');
         expect(request.headers.authorization).toBe(`Bearer ${providerKey}`);
+        // OpenAI refuses max_tokens (seen live, 2026-12-23).
+        const sent = JSON.parse(request.body ?? '{}') as object;
+        expect(sent).toHaveProperty('max_completion_tokens', 512);
+        expect(sent).not.toHaveProperty('max_tokens');
         // Nothing of the gateway's own travels upstream.
         expect(
           Object.keys(request.headers).filter((h) =>
@@ -330,9 +334,12 @@ describe('through the gateway', () => {
               clientKey?: string;
               credentialClass?: string;
               provider: string;
+              costEstimateUsd?: number;
             },
         );
       expect(history).toHaveLength(4);
+      // 12 tokens in and 1 out at the snapshot's price.
+      expect(history[0].costEstimateUsd).toBeCloseTo(14e-6, 9);
       for (const entry of history) {
         expect(entry.clientKey).toBe(CONFORMANCE_CLIENT_LABEL);
         expect(entry.credentialClass).toBe('configured');

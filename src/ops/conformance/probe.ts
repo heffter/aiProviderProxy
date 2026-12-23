@@ -64,50 +64,62 @@ export interface ProbeResponse {
   stream?: AsyncIterable<string>;
 }
 
+/** What is known of a model that changes how it is asked. */
+export interface ProbeTraits {
+  /** The field its endpoint takes the output limit in. */
+  limitField?: 'max_tokens' | 'max_completion_tokens';
+  /** False when the model is known to take no tools: it is not asked. */
+  tools?: boolean;
+}
+
 /** The request bodies of one target. */
 export interface ProbeBodies {
   completion: Record<string, unknown>;
   streaming: Record<string, unknown>;
-  toolCall: Record<string, unknown>;
+  toolCall?: Record<string, unknown>;
   errorShape: Record<string, unknown>;
 }
 
-/** Build the four Chat Completions bodies sent to one model. */
-export function probeBodies(model: string, maxTokens: number): ProbeBodies {
+/** Build the Chat Completions bodies sent to one model. */
+export function probeBodies(
+  model: string,
+  maxTokens: number,
+  traits: ProbeTraits = {},
+): ProbeBodies {
   const messages = [{ role: 'user', content: PROBE_PROMPT }];
-  return {
-    completion: { model, max_tokens: maxTokens, messages },
-    streaming: { model, max_tokens: maxTokens, messages, stream: true },
-    toolCall: {
-      model,
-      max_tokens: maxTokens,
-      messages: [
-        {
-          role: 'user',
-          content: `Call the ${PROBE_TOOL} tool with status "ok".`,
-        },
-      ],
-      tools: [
-        {
-          type: 'function',
-          function: {
-            name: PROBE_TOOL,
-            description: 'Report a status.',
-            parameters: {
-              type: 'object',
-              properties: { status: { type: 'string' } },
-              required: ['status'],
-            },
+  const base = { model, [traits.limitField ?? 'max_tokens']: maxTokens };
+  const toolCall = {
+    ...base,
+    messages: [
+      {
+        role: 'user',
+        content: `Call the ${PROBE_TOOL} tool with status "ok".`,
+      },
+    ],
+    tools: [
+      {
+        type: 'function',
+        function: {
+          name: PROBE_TOOL,
+          description: 'Report a status.',
+          parameters: {
+            type: 'object',
+            properties: { status: { type: 'string' } },
+            required: ['status'],
           },
         },
-      ],
-      tool_choice: { type: 'function', function: { name: PROBE_TOOL } },
-    },
+      },
+    ],
+    tool_choice: { type: 'function', function: { name: PROBE_TOOL } },
+  };
+  return {
+    completion: { ...base, messages },
+    streaming: { ...base, messages, stream: true },
+    ...(traits.tools === false ? {} : { toolCall }),
     // A refusal is not billed. A provider that ignores the value answers,
     // and bills, like the first request: the estimate counts it in full.
     errorShape: {
-      model,
-      max_tokens: maxTokens,
+      ...base,
       messages,
       temperature: PROBE_BAD_TEMPERATURE,
     },
@@ -128,12 +140,16 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+/** A string with something in it. */
+const text = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.trim() !== '' ? value : undefined;
+
 /** The error text of an error body, cut short and with secrets masked. */
 function errorText(body: string): string {
   const error = record(parse(body))?.error;
   const message = record(error)?.message ?? error;
-  const text = typeof message === 'string' ? message : body;
-  return redactString(text.replace(/\s+/g, ' ').trim()).slice(
+  const said = typeof message === 'string' ? message : body;
+  return redactString(said.replace(/\s+/g, ' ').trim()).slice(
     0,
     DETAIL_MAX_CHARS,
   );
@@ -190,7 +206,11 @@ export function judgeUsage(status: number, body: string): Verdict {
   };
 }
 
-/** A stream: 200, text in at least one chunk, a finish reason, `[DONE]`. */
+/**
+ * A stream: 200, text in at least one chunk, and a finish reason. The
+ * closing `[DONE]` is reported when it is missing, not required: some
+ * providers never send it, and clients also stop when the stream closes.
+ */
 export function judgeStreaming(status: number, text: string): Verdict {
   if (status !== 200) {
     return { ok: false, detail: refused(status, text) };
@@ -235,10 +255,10 @@ export function judgeStreaming(status: number, text: string): Verdict {
   if (!finished) {
     return { ok: false, detail: 'no chunk carries a finish reason' };
   }
-  if (!done) {
-    return { ok: false, detail: 'the stream does not end with [DONE]' };
-  }
-  return { ok: true, detail: `${chunks} chunk(s)` };
+  return {
+    ok: true,
+    detail: `${chunks} chunk(s)${done ? '' : ', without a closing [DONE]'}`,
+  };
 }
 
 /** A forced tool call: the named tool, with arguments that are an object. */
@@ -263,7 +283,10 @@ export function judgeToolCall(status: number, body: string): Verdict {
   return { ok: true, detail: 'called the tool with JSON arguments' };
 }
 
-/** A refused request: a 4xx with an error object a client can read. */
+/**
+ * A refused request: a 4xx that says what was wrong, as an error object with
+ * a message or as plain text. Providers differ in the other fields.
+ */
 export function judgeErrorShape(status: number, body: string): Verdict {
   if (status < 400 || status > 499) {
     return {
@@ -271,24 +294,25 @@ export function judgeErrorShape(status: number, body: string): Verdict {
       detail: `an invalid temperature was answered with HTTP ${status}, not a 4xx`,
     };
   }
-  const error = record(record(parse(body))?.error);
-  if (
-    !error ||
-    typeof error.message !== 'string' ||
-    typeof error.type !== 'string'
-  ) {
-    return {
-      ok: false,
-      detail: `HTTP ${status} without an error object with message and type`,
-    };
+  const error = record(parse(body))?.error;
+  const type = record(error)?.type;
+  if (text(error) !== undefined) {
+    return { ok: true, detail: `HTTP ${status}, the error is plain text` };
   }
-  return { ok: true, detail: `HTTP ${status}, ${error.type}` };
+  if (text(record(error)?.message) === undefined) {
+    return { ok: false, detail: `HTTP ${status} without an error message` };
+  }
+  return {
+    ok: true,
+    detail: `HTTP ${status}, ${typeof type === 'string' ? type : 'no error type'}`,
+  };
 }
 
 /** What a probe of one target needs. */
 export interface ProbeOptions {
   model: string;
   maxTokens: number;
+  traits?: ProbeTraits;
   /** Longest one check may take. */
   timeoutMs: number;
   /** The gateway's own request handler. */
@@ -327,14 +351,14 @@ async function drain(res: ProbeResponse): Promise<string> {
 }
 
 /**
- * Probe one model: three small requests and one that must be refused.
+ * Probe one model: up to three small requests and one that must be refused.
  * Never throws; a failure of any kind is a failed check.
  */
 export async function probeTarget(
   options: ProbeOptions,
 ): Promise<CheckResult[]> {
   const now = options.now ?? Date.now;
-  const bodies = probeBodies(options.model, options.maxTokens);
+  const bodies = probeBodies(options.model, options.maxTokens, options.traits);
   const headers = {
     'content-type': 'application/json',
     // The probe is about this model at this provider: an answer from the
@@ -405,7 +429,9 @@ export async function probeTarget(
   // The usage check reads the same answer: no second request is paid for.
   judged('usage', completion, judgeUsage, false);
   judged('streaming', await send(bodies.streaming), judgeStreaming);
-  judged('tool_call', await send(bodies.toolCall), judgeToolCall);
+  if (bodies.toolCall) {
+    judged('tool_call', await send(bodies.toolCall), judgeToolCall);
+  }
   judged('error_shape', await send(bodies.errorShape), judgeErrorShape);
   return results;
 }

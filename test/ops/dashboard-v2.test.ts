@@ -1087,6 +1087,23 @@ describe('the page: requests, their route and a session timeline', () => {
     expect(p.elements['#runs tbody'].innerHTML).not.toContain('<img');
   });
 
+  it('tells a plan request and an unknown cost from a free one', async () => {
+    const free = { costEstimateUsd: undefined };
+    const p = page({
+      '/api/runs': [
+        entry({ id: 'a', ...free, credentialClass: 'subscription' }),
+        entry({ id: 'b', ...free, credentialClass: 'configured' }),
+        entry({ id: 'c', costEstimateUsd: 0 }),
+      ],
+    });
+    await p.settle();
+    const cells = p.elements['#runs tbody'].innerHTML
+      .split('</tr>')
+      .filter(Boolean)
+      .map((row) => row.slice(row.lastIndexOf('<td>') + 4, -5));
+    expect(cells).toEqual(['plan', '?', '0.0000']);
+  });
+
   it('opens a request: what it was, the route it took, and its content when there is any', async () => {
     const p = page({
       '/api/runs': runs,

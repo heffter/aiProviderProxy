@@ -6,6 +6,9 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- The request history records what a request on an API key cost, from the
+  budget's price snapshot. It recorded none before, so the dashboard showed
+  $0. A subscription request shows as "plan", an unknown cost as "?".
 - Dynamic routing offers `openai/gpt-6-luna` for simple requests in place of
   `openai/gpt-5-mini`, which is gone from the public model lists (Task 130).
 - Private files on Windows also lose access that names another account

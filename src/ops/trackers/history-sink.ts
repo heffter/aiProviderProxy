@@ -92,6 +92,11 @@ export interface HistorySinkOptions {
   contentLogEnabled?: boolean;
   /** Supplies local-only content for an event when content logging is enabled. */
   getContent?: (event: CanonicalUsageEvent) => HistoryContent | undefined;
+  /**
+   * The cost of a request in USD, for an event that carries none. Undefined
+   * when it is not known or nothing was charged per token (a subscription).
+   */
+  price?: (event: CanonicalUsageEvent) => number | undefined;
   /** Time an entry waits in memory before it is written, ms (Task 113). */
   flushIntervalMs?: number;
   /** Told when the log cannot be written. */
@@ -105,6 +110,7 @@ export class HistorySink implements UsageEventSink {
   private readonly getContent?: (
     event: CanonicalUsageEvent,
   ) => HistoryContent | undefined;
+  private readonly price?: HistorySinkOptions['price'];
 
   constructor(options: HistorySinkOptions = {}) {
     // Owner-only on creation: the log may hold full prompt and response
@@ -119,6 +125,7 @@ export class HistorySink implements UsageEventSink {
     });
     this.contentLogEnabled = options.contentLogEnabled ?? false;
     this.getContent = options.getContent;
+    this.price = options.price;
   }
 
   onLogicalRequestFinal(event: CanonicalUsageEvent): void {
@@ -151,7 +158,7 @@ export class HistorySink implements UsageEventSink {
       sessionId: event.sessionId,
       agentId: event.agentId,
       ...(event.clientKey ? { clientKey: event.clientKey } : {}),
-      costEstimateUsd: event.costEstimateUsd,
+      costEstimateUsd: event.costEstimateUsd ?? this.price?.(event),
       ...promptShapeOf(event),
     };
 

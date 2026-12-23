@@ -529,7 +529,7 @@ See [conformance-probe.md](conformance-probe.md).
 | `conformance.intervalHours`  | `168`   | Hours between scheduled runs.                                                       |
 | `conformance.targets`        | `[]`    | Models to probe: `{"model": "...", "project": "..."}`; `project` is optional.       |
 | `conformance.maxUsdPerRun`   | `0.05`  | A scheduled run estimated above this does not start.                                |
-| `conformance.maxTokens`      | `64`    | Output limit of each probe request.                                                 |
+| `conformance.maxTokens`      | `512`   | Output limit of each probe request. Models that think first need room.                                                 |
 | `conformance.timeoutSeconds` | `60`    | Longest one probe request may take.                                                 |
 
 ## `council`

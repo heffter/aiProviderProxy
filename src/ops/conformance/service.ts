@@ -13,6 +13,7 @@ import {
   probeTarget,
   type ProbeRequest,
   type ProbeResponse,
+  type ProbeTraits,
 } from './probe.js';
 import {
   appendRun,
@@ -81,6 +82,8 @@ export interface ConformanceServiceOptions {
    * has no price. `undefined`: the gateway does not know the model.
    */
   estimateUsd: (body: Record<string, unknown>) => number | null | undefined;
+  /** What is known of a model that changes how it is asked. */
+  traits?: (model: string) => ProbeTraits;
   /** Headers every probe request carries (the gateway token). */
   headers?: Record<string, string>;
   /** Told of every run's changes; there may be none. */
@@ -146,7 +149,11 @@ export class ConformanceService {
     const { settings, estimateUsd } = this.options;
     let total = 0;
     const targets = settings.targets.map(({ model }) => {
-      const bodies = probeBodies(model, settings.maxTokens);
+      const bodies = probeBodies(
+        model,
+        settings.maxTokens,
+        this.options.traits?.(model),
+      );
       let sum = 0;
       for (const body of Object.values(bodies)) {
         const cost = estimateUsd(body as Record<string, unknown>);
@@ -218,6 +225,7 @@ export class ConformanceService {
           checks: await probeTarget({
             model: planned.model,
             maxTokens: settings.maxTokens,
+            traits: this.options.traits?.(planned.model),
             timeoutMs: settings.timeoutSeconds * 1000,
             handle: this.options.handle,
             headers: {

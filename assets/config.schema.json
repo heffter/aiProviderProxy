@@ -3873,7 +3873,7 @@
           "exclusiveMinimum": 0
         },
         "maxTokens": {
-          "default": 64,
+          "default": 512,
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991

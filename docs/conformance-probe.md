@@ -16,7 +16,7 @@ spends a little API money.
     "intervalHours": 168,
     "targets": [{ "model": "gpt-6-luna" }],
     "maxUsdPerRun": 0.05,
-    "maxTokens": 64,
+    "maxTokens": 512,
     "timeoutSeconds": 60
   }
 }
@@ -28,7 +28,7 @@ spends a little API money.
 | `intervalHours`  | `168`   | Time between scheduled runs, counted from the last run of either kind.                    |
 | `targets`        | `[]`    | The models to probe, as a client names them. `project` is optional, for data-region rules. |
 | `maxUsdPerRun`   | `0.05`  | A scheduled run whose estimate is above this does not start.                              |
-| `maxTokens`      | `64`    | Output limit of each request.                                                             |
+| `maxTokens`      | `512`   | Output limit of each request. Models that think first need room.                                                             |
 | `timeoutSeconds` | `60`    | Longest one request may take.                                                             |
 
 Changes need a gateway restart.
@@ -41,9 +41,9 @@ Four requests per model, on the Chat Completions surface:
 | ------------- | -------------------------------------------------------------------------------------------- |
 | `completion`  | HTTP 200 with text.                                                                          |
 | `usage`       | That same answer counts both prompt and completion tokens.                                   |
-| `streaming`   | Chunks with text, a finish reason, and `[DONE]` at the end.                                  |
-| `tool_call`   | A forced tool call names the tool and has a JSON object as arguments.                        |
-| `error_shape` | A temperature of -1 is refused with a 4xx and an error object with `message` and `type`.     |
+| `streaming`   | Chunks with text and a finish reason. A missing closing `[DONE]` is noted.                                  |
+| `tool_call`   | A forced tool call names the tool and has a JSON object as arguments. Not asked of a model the catalogue lists without tools.                        |
+| `error_shape` | A temperature of -1 is refused with a 4xx that says what was wrong.     |
 
 The prompt is fixed; no session content is sent. The response cache and
 fallback models are switched off for these requests.

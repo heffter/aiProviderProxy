@@ -1756,9 +1756,13 @@ Committed in parts, each with the gate green.
 - Task 133: done, see below.
 - **Decided 2026-12-23 (Task 135):** `aipp connect claude` does not write a
   local key. Closed.
-- Task 124: choose `conformance.targets`, look at the plan, and approve the
-  first paid run.
-
+- **Task 124, first live run 2026-12-23** over six models, approved by the
+  owner, $0.0032 spent: 17 of 30 checks passed. No failure was aipp's
+  translation; the probe itself was too strict. It now names the output limit
+  as the endpoint does, gives models that think room (512 tokens), skips
+  tools a model lacks, accepts each provider's error form and does not
+  require a closing `[DONE]`. The run also showed that the history held no
+  cost for paid requests; fixed. Open: a second run, and the schedule.
 - **Task 119 / 134, session classes.** Shadow mode is built and off.
   To get data: set `routing.sessionClasses.mode` to `shadow`, add the
   routes you are considering, restart. After two weeks,

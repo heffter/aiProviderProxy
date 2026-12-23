@@ -83,10 +83,12 @@ function meter(label, used, limit){
 // The requests the table shows, newest first.
 let shown = [];
 const SHOWN_MAX = 300;
+// A plan request costs nothing per token; an unknown cost is not $0.
+function costOf(r){ return r.costEstimateUsd == null ? (r.credentialClass === 'subscription' ? 'plan' : '?') : esc(Number(r.costEstimateUsd).toFixed(4)); }
 function runRow(r){
   return '<tr class="pick" data-run="'+esc(r.id)+'"><td>'+esc(r.timestamp)+'</td><td>'+esc(r.provider)+'</td><td>'+esc(r.routedModel)+'</td>'+
     '<td class="'+(r.success?'ok':'bad')+'">'+esc(r.outcome)+'</td>'+
-    '<td>'+(r.inputTokens==null?'?':esc(r.inputTokens))+'/'+(r.outputTokens==null?'?':esc(r.outputTokens))+'</td><td>'+esc((Number(r.costEstimateUsd)||0).toFixed(4))+'</td></tr>';
+    '<td>'+(r.inputTokens==null?'?':esc(r.inputTokens))+'/'+(r.outputTokens==null?'?':esc(r.outputTokens))+'</td><td>'+costOf(r)+'</td></tr>';
 }
 function renderRuns(){ document.querySelector('#runs tbody').innerHTML = shown.map(runRow).join(''); }
 // Live tail: only what is newer than the newest row is asked for.
@@ -203,7 +205,7 @@ async function showSession(id){
       before = at;
       return '<tr class="pick" data-run="'+esc(r.id)+'"><td>'+esc(r.timestamp)+'</td><td>'+esc(gap)+'</td><td>'+esc(r.routedModel)+'</td>'+
         '<td class="'+(r.success?'ok':'bad')+'">'+esc(r.outcome)+'</td><td>'+count(r.inputTokens)+'/'+count(r.outputTokens)+'</td>'+
-        '<td>'+count(r.cacheReadTokens)+'</td><td>'+esc(dur(r.latencyMs))+'</td><td>'+esc((Number(r.costEstimateUsd)||0).toFixed(4))+'</td></tr>';
+        '<td>'+count(r.cacheReadTokens)+'</td><td>'+esc(dur(r.latencyMs))+'</td><td>'+costOf(r)+'</td></tr>';
     }).join('')+'</tbody></table>'));
 }
 async function showRun(id){
@@ -216,7 +218,7 @@ async function showRun(id){
   else {
     h += '<table><tbody>'+field('time', run.timestamp)+field('asked for', run.requestedModel)+field('served by', run.provider+' / '+run.routedModel)+
       field('outcome', run.outcome)+field('tokens in / out', (run.inputTokens == null ? '?' : run.inputTokens)+' / '+(run.outputTokens == null ? '?' : run.outputTokens))+
-      field('read from cache', run.cacheReadTokens)+field('took', dur(run.latencyMs))+field('cost estimate', (Number(run.costEstimateUsd)||0).toFixed(4))+
+      field('read from cache', run.cacheReadTokens)+field('took', dur(run.latencyMs))+field('cost estimate', costOf(run))+
       field('credential', run.credentialClass)+field('session', run.sessionId)+field('local key', run.clientKey)+'</tbody></table>';
     if (run.sessionId) h += '<p><button data-session="'+esc(run.sessionId)+'">show its session</button></p>';
   }

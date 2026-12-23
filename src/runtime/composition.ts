@@ -63,6 +63,7 @@ import {
 import { estimateChat } from '../gateway/openai-endpoints.js';
 import { ratesFor } from '../ops/pricing/snapshot.js';
 import { registryFromCatalogue } from '../models/catalogue.js';
+import { resolveModel } from '../models/aliases.js';
 import {
   CATALOGUE_FILE,
   catalogueInEffect,
@@ -107,6 +108,7 @@ import {
   BudgetManager,
   BudgetSink,
   estimateEventCost,
+  priceEvent,
   estimateLiability,
   ResponseCache,
   MeshStore,
@@ -363,6 +365,12 @@ export function createGatewayRuntime(
     dir: home,
     contentLogEnabled: config.contentLog.enabled,
     getContent: (event) => contentBuffer.take(event.logicalRequestId),
+    // From the budget's price snapshot, without its fallback price: a cost
+    // that is not known stays unknown here.
+    price: (event) =>
+      event.routing?.credentialClass === 'subscription'
+        ? undefined
+        : priceEvent(event, pricing?.current()).usd,
     ...logWriter,
   });
   sinks.register(historySink);
@@ -974,6 +982,7 @@ export function createGatewayRuntime(
   // through the gateway's own handler with no credential of their own, so
   // only a provider's configured key is ever used, and their usage is
   // counted like any other request's.
+  const modelRegistry = registryFromCatalogue(modelCatalogue);
   let conformance: ConformanceService | undefined;
   if (config.conformance.targets.length > 0) {
     const probeToken = resolveSecret(config.server.accessToken);
@@ -990,9 +999,27 @@ export function createGatewayRuntime(
       // The gateway's own request, not a client's: it is not asked for a
       // local key, and is recorded under the probe's label.
       handle: (request) => gateway.handle({ ...request, client: probeClient }),
-      estimateUsd: (body) => {
+      traits: (model) => {
+        const resolved = resolveModel(model, {
+          overrides: config.models.overrides,
+          providers: registry.customIds?.(),
+        });
+        const adapter = resolved && registry.get(resolved.provider);
+        return {
+          limitField: adapter?.chatMaxTokensField,
+          tools:
+            !resolved ||
+            modelRegistry.find(resolved.provider, resolved.model)?.capabilities
+              .tools !== 'unsupported',
+        };
+      },
+      estimateUsd: ({ max_completion_tokens: cap, ...body }) => {
         const snapshot = pricing?.current();
-        const estimate = estimateChat(body as { model: string }, {
+        const request = {
+          ...body,
+          ...(typeof cap === 'number' ? { max_tokens: cap } : {}),
+        };
+        const estimate = estimateChat(request as { model: string }, {
           overrides: config.models.overrides,
           providers: registry.customIds?.(),
           price: (model, provider) => {
@@ -1078,7 +1105,7 @@ export function createGatewayRuntime(
     pricing,
     dataDir: home,
     contentBuffer,
-    modelRegistry: registryFromCatalogue(modelCatalogue),
+    modelRegistry,
   });
 
   if (metrics) {
