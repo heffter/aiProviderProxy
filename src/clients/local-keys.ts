@@ -74,6 +74,8 @@ export interface LocalKeyRecord {
   dailyUsd?: number;
   /** Most API spend per UTC calendar month, USD. Absent: no limit. */
   monthlyUsd?: number;
+  /** The routing preset its requests are routed with (Task 136). */
+  preset?: string;
 }
 
 /** The limits a key is made with. */
@@ -81,6 +83,7 @@ export interface LocalKeyLimits {
   models?: string[];
   dailyUsd?: number;
   monthlyUsd?: number;
+  preset?: string;
 }
 
 /** A problem the caller can fix (a taken label, an unknown key). */
@@ -153,6 +156,7 @@ function cleanRecord(r: LocalKeyRecord): LocalKeyRecord {
     ...(models && models.length > 0 ? { models } : {}),
     ...(dailyUsd !== undefined ? { dailyUsd } : {}),
     ...(monthlyUsd !== undefined ? { monthlyUsd } : {}),
+    ...(typeof r.preset === 'string' ? { preset: r.preset } : {}),
   };
 }
 

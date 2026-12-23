@@ -370,6 +370,11 @@ export interface GatewayDeps {
   control?: { token: string; requestStop(force: boolean): void };
   /** The live conformance probe (Task 124); absent: its routes say so. */
   conformance?: ConformanceService;
+  /**
+   * The routing settings of a preset a local key names (Task 136);
+   * undefined when there is no such preset.
+   */
+  presetRouting?: (name: string) => Config['routing'] | undefined;
   /** The local keys (Task 122); without it no key is asked for or read. */
   localKeys?: LocalKeyGate;
   /** Live overflow decisions per session (Task 73); present in live mode. */
@@ -718,6 +723,8 @@ export interface RoutingHop {
 
 /** One request's session context (Task 38). */
 export interface RequestSession {
+  /** The routing configuration it was planned under; its pin is valid there. */
+  policyVersion: string;
   /** The binding key; absent when the client sent no session id. */
   key?: string;
   /** The model-independent origin record's key (Task 55). */
@@ -1218,6 +1225,7 @@ export class Gateway {
     const downgrade = this.routes.budgetDowngrade(
       route,
       input.budget ?? this.routes.liveBudgetState(),
+      headers,
     );
     const primary = downgrade.downgraded
       ? this.routes.downgradedPrimary(route.primary, downgrade)
@@ -1422,6 +1430,23 @@ export class Gateway {
           headers: { 'content-type': 'application/json' },
           body: surfaceErrorBody(path, 'invalid_request_error', taken.error),
         },
+      };
+    }
+    const { client } = request;
+    if (
+      client?.preset !== undefined &&
+      !this.routes.usePreset(taken.headers, client.preset)
+    ) {
+      // Not routed by the general settings instead: the preset may be what
+      // keeps this client on cheap models.
+      return {
+        refusal: keyRefusalResponse(path, {
+          status: 403,
+          kind: 'permission',
+          message:
+            `the key "${client.label}" is routed by the preset ` +
+            `"${client.preset}", which the configuration no longer has`,
+        }),
       };
     }
     return { request: { ...request, headers: taken.headers } };
@@ -2558,7 +2583,11 @@ export class Gateway {
           newModel: resolved.model,
           reason: '',
         }
-      : this.routes.budgetDowngrade(route, this.routes.liveBudgetState());
+      : this.routes.budgetDowngrade(
+          route,
+          this.routes.liveBudgetState(),
+          request.headers,
+        );
     // Ordered hop queue: the overflow or (possibly downgraded) primary, then
     // the capability-filtered cross-provider fallbacks from the routing
     // decision (none for a pinned subscription route).
@@ -3362,6 +3391,7 @@ export class Gateway {
     let downgrade = this.routes.budgetDowngrade(
       route,
       this.routes.liveBudgetState(),
+      request.headers,
     );
     let primaryHop = this.routes.downgradedPrimary(route.primary, downgrade);
     if (downgrade.downgraded) {
@@ -3935,6 +3965,7 @@ export class Gateway {
     const downgrade = this.routes.budgetDowngrade(
       route,
       this.routes.liveBudgetState(),
+      request.headers,
     );
     const primaryHop = this.routes.downgradedPrimary(route.primary, downgrade);
     const primaryAccounts = this.routes.accountsFor(primaryHop.provider);

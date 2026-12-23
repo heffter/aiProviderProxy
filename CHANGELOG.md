@@ -6,6 +6,9 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- A routing preset per local key (Task 136): `aipp key create LABEL --preset
+  NAME` routes that client's requests with its own preset, and
+  `aipp policy explain --key LABEL` shows the result.
 - `aipp connect codex --key-env NAME` has Codex present a local key read
   from an environment variable; the key itself is not written (Task 135).
 - Tool policy per local key (Task 137): `tools.clients.<label>` selects the

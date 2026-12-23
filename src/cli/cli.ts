@@ -195,7 +195,7 @@ export async function runCli(
     case 'preset':
       return cmdPreset(args, io, file);
     case 'key':
-      return cmdKey(args, io, deps.key);
+      return cmdKey(args, io, { configFile: file, ...deps.key });
     case 'conformance':
       return cmdConformance(args, io, file, deps);
     case 'tokemetry':

@@ -4,7 +4,7 @@
  * `aipp key`.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   existsSync,
   mkdtempSync,
@@ -17,6 +17,7 @@ import { join } from 'node:path';
 
 import { defaultConfig, type Config } from '../../src/config/index.js';
 import { configSchema } from '../../src/config/schema.js';
+import { routingForKey } from '../../src/config/presets.js';
 import { isHotSetting } from '../../src/config/reload.js';
 import { STATE_FILES, isRestrictedToUser } from '../../src/config/security.js';
 import {
@@ -615,6 +616,190 @@ function gateway(setup: (config: Config) => void = () => undefined) {
   return { runtime, sent, warnings, messages };
 }
 
+describe('the routing preset of a local key (Task 136)', () => {
+  const presets = {
+    small: {
+      mode: 'complexity',
+      complexity: {
+        enabled: true,
+        simple: 'claude-haiku-4-5',
+        moderate: 'claude-haiku-4-5',
+        complex: 'claude-haiku-4-5',
+        expert: 'claude-haiku-4-5',
+      },
+      retry: { maxRetries: 9 },
+    },
+    asis: { mode: 'passthrough' },
+  };
+  const withPresets = (config: Config) => {
+    (config.routing as Record<string, unknown>).presets = presets;
+  };
+  const modelOf = (request: TransportRequest) =>
+    (JSON.parse(request.body ?? '{}') as { model: string }).model;
+
+  it('routes two keys differently in one gateway, and no key as before', async () => {
+    const small = createLocalKey(home, 'script', { preset: 'small' }).key;
+    const asis = createLocalKey(home, 'editor', { preset: 'asis' }).key;
+    const { runtime, sent, messages } = gateway(withPresets);
+    try {
+      await messages({ [LOCAL_KEY_HEADER]: small }, 'claude-opus-5-5');
+      await messages({ [LOCAL_KEY_HEADER]: asis }, 'claude-opus-5-5');
+      await messages({}, 'claude-opus-5-5');
+      await messages({ [LOCAL_KEY_HEADER]: small }, 'claude-opus-5-5');
+      expect(sent.map(modelOf)).toEqual([
+        'claude-haiku-4-5',
+        'claude-opus-5-5',
+        'claude-opus-5-5',
+        'claude-haiku-4-5',
+      ]);
+    } finally {
+      await runtime.stop();
+    }
+  });
+
+  it("goes before the gateway's own preset", async () => {
+    const asis = createLocalKey(home, 'editor', { preset: 'asis' }).key;
+    const { runtime, sent, messages } = gateway((config) => {
+      withPresets(config);
+      config.routing.preset = 'small';
+    });
+    try {
+      await messages({ [LOCAL_KEY_HEADER]: asis }, 'claude-opus-5-5');
+      await messages({}, 'claude-opus-5-5');
+      expect(sent.map(modelOf)).toEqual([
+        'claude-opus-5-5',
+        'claude-haiku-4-5',
+      ]);
+    } finally {
+      await runtime.stop();
+    }
+  });
+
+  it('refuses a key whose preset is gone, and follows a reload', async () => {
+    const { key } = createLocalKey(home, 'script', { preset: 'small' });
+    const { runtime, sent, messages } = gateway();
+    try {
+      const refused = await messages({ [LOCAL_KEY_HEADER]: key });
+      expect(refused.status).toBe(403);
+      expect(refused.body).toContain('preset \\"small\\"');
+      expect(sent).toEqual([]);
+      const next = defaultConfig();
+      next.proxy.enabled = false;
+      withPresets(next);
+      runtime.reload(configSchema.parse(next));
+      const res = await messages(
+        { [LOCAL_KEY_HEADER]: key },
+        'claude-opus-5-5',
+      );
+      expect(res.status).toBe(200);
+      expect(sent.map(modelOf)).toEqual(['claude-haiku-4-5']);
+    } finally {
+      await runtime.stop();
+    }
+  });
+
+  it('is laid over the settings as written, not the preset in force', async () => {
+    // "partial" says nothing of the models: those come from the settings
+    // as written, whatever preset the gateway itself runs with.
+    const tiers = (model: string) => ({
+      enabled: true,
+      simple: model,
+      moderate: model,
+      complex: model,
+      expert: model,
+    });
+    const { key } = createLocalKey(home, 'script', { preset: 'partial' });
+    const setup = (written: string) => (config: Config) => {
+      Object.assign(config.routing, {
+        complexity: tiers(written),
+        presets: {
+          partial: { mode: 'complexity' },
+          other: { complexity: tiers('claude-opus-5-5') },
+        },
+        preset: 'other',
+      });
+    };
+    const { runtime, sent, messages } = gateway(setup('claude-haiku-4-5'));
+    try {
+      await messages({ [LOCAL_KEY_HEADER]: key }, 'claude-opus-5-5');
+      const next = defaultConfig();
+      next.proxy.enabled = false;
+      setup('claude-sonnet-4-5')(next);
+      runtime.reload(configSchema.parse(next));
+      await messages({ [LOCAL_KEY_HEADER]: key }, 'claude-opus-5-5');
+      expect(sent.map(modelOf)).toEqual([
+        'claude-haiku-4-5',
+        'claude-sonnet-4-5',
+      ]);
+    } finally {
+      await runtime.stop();
+    }
+  });
+
+  it('leaves the statuses that count as a failure to the gateway', () => {
+    const config = defaultConfig();
+    (config.routing as Record<string, unknown>).presets = {
+      x: { crossProviderCascade: { enabled: true, triggerStatuses: [418] } },
+    };
+    const parsed = configSchema.parse(config).routing;
+    const own = routingForKey(parsed, parsed, 'x');
+    expect(own?.crossProviderCascade.enabled).toBe(true);
+    expect(own?.crossProviderCascade.triggerStatuses).toEqual(
+      parsed.crossProviderCascade.triggerStatuses,
+    );
+  });
+
+  it('changes only how a request is routed', () => {
+    const config = defaultConfig();
+    withPresets(config);
+    const parsed = configSchema.parse(config).routing;
+    const own = routingForKey(parsed, parsed, 'small');
+    if (!own) throw new Error('no routing');
+    expect(own.mode).toBe('complexity');
+    expect(own.preset).toBe('small');
+    for (const key of Object.keys(parsed) as Array<keyof typeof parsed>) {
+      if (!['mode', 'complexity', 'preset'].includes(key)) {
+        expect(own[key], key).toEqual(parsed[key]);
+      }
+    }
+    expect(routingForKey(parsed, parsed, 'none')).toBeUndefined();
+    expect(routingForKey(parsed, parsed, 'constructor')).toBeUndefined();
+  });
+
+  it('is checked when the key is made, listed, and used by explain', async () => {
+    vi.stubEnv('AIPP_HOME', home);
+    const file = join(home, 'config.json');
+    writeFileSync(file, JSON.stringify({ routing: { presets } }));
+    const out: string[] = [];
+    const err: string[] = [];
+    const run = (...args: string[]) =>
+      runCli(args, {
+        io: { out: (l) => out.push(l), err: (l) => err.push(l) },
+        configFile: file,
+        key: { home },
+      });
+    expect(await run('key', 'create', 'x', '--preset', 'none')).toBe(1);
+    expect(err.join()).toContain('there are: small, asis');
+    expect(readLocalKeys(home)).toEqual([]);
+    expect(await run('key', 'create', 'x', '--preset', 'small')).toBe(0);
+    expect(readLocalKeys(home)[0].preset).toBe('small');
+    out.length = 0;
+    await run('key', 'list');
+    expect(out[0]).toContain('PRESET');
+    expect(out[1]).toContain('small');
+    out.length = 0;
+    expect(
+      await run('policy', 'explain', 'claude-opus-5-5', '--key', 'x'),
+    ).toBe(0);
+    expect(out.join('\n')).toContain('claude-haiku-4-5');
+    expect(out.join('\n')).toContain('small');
+    expect(
+      await run('policy', 'explain', 'claude-opus-5-5', '--key', 'nobody'),
+    ).toBe(1);
+    vi.unstubAllEnvs();
+  });
+});
+
 describe('the tool policy of a local key (Task 137)', () => {
   const bodies: Array<[string, Record<string, unknown>]> = [
     [
@@ -1084,6 +1269,7 @@ describe('aipp key', () => {
       'ID',
       'STATE',
       'MODELS',
+      'PRESET',
       'TODAY',
       'THIS MONTH',
       'REQUESTS (MONTH)',
@@ -1093,6 +1279,7 @@ describe('aipp key', () => {
       a.record.id,
       'valid',
       'gpt-*',
+      '-',
       '$0.50 / $2.00',
       '$1.50',
       '4 (1 on a subscription) (1 without a price)',
@@ -1102,6 +1289,7 @@ describe('aipp key', () => {
       b.record.id,
       'revoked',
       'all',
+      '-',
       '$4.00',
       '$4.00 / $10.00',
       '1',
@@ -1119,6 +1307,7 @@ describe('aipp key', () => {
       models: ['gpt-*'],
       dailyUsd: 2,
       monthlyUsd: null,
+      preset: null,
       today: { requests: 3, usd: 0.5, subscription: 1, unpriced: 1 },
       month: { requests: 4, usd: 1.5, subscription: 1, unpriced: 1 },
     });

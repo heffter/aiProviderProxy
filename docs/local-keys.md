@@ -167,6 +167,27 @@ label's spend for the day and month.
 A council run (`POST /api/council`) is recorded under the caller's key,
 and so is each request the council makes for it.
 
+## A routing preset per key
+
+```sh
+aipp key create nightly-script --preset small
+aipp policy explain claude-opus-5-5 --key nightly-script   # how it is routed
+```
+
+The key's requests are routed with that [preset](routing-control.md#routing-presets)
+instead of the one in force for the gateway. Other clients are not affected.
+
+- It sets `mode`, `complexity`, `classifier`, `cascade`,
+  `crossProviderCascade` and `downgrade`. A preset's `retry` and
+  `cooldown`, and the cascade's `triggerStatuses`, stay the gateway's:
+  they steer the circuit breakers, which all clients share.
+- The rules for data and money are never part of a preset.
+- An override header of the request still goes first.
+- A key whose preset is no longer in the configuration is refused (403).
+  Routing it by the general settings could send it to a dearer model.
+- The preset is fixed when the key is made. To change it, revoke the key and
+  make another with the same label.
+
 ## A tool policy per key
 
 With [tool authorization](configuration.md) on, `tools.clients` gives a key
@@ -204,4 +225,3 @@ the policy of its surface; `aipp doctor` warns about that.
   in Claude Code's settings file, which is the owner's decision (Task 135).
   In proxy mode set `proxy.clientKey` instead: the proxy presents the key.
   `aipp connect codex --key-env NAME` writes only the variable's name.
-- A routing preset per key (Task 136).

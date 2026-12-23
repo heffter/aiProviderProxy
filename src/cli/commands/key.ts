@@ -3,7 +3,12 @@
  * each client of the gateway an identity.
  */
 
-import { configHome, redactError } from '../../config/index.js';
+import {
+  configHome,
+  configPath,
+  loadConfig,
+  redactError,
+} from '../../config/index.js';
 import {
   LOCAL_KEY_HEADER,
   LocalKeyError,
@@ -17,7 +22,7 @@ import { type CliIO } from '../shared.js';
 import { lastValue, parseOptions } from '../args.js';
 
 const KEY_USAGE =
-  'usage: aipp key create LABEL [--models PATTERN[,PATTERN...]] [--daily-usd N] [--monthly-usd N]\n' +
+  'usage: aipp key create LABEL [--models PATTERN[,PATTERN...]] [--daily-usd N] [--monthly-usd N] [--preset NAME]\n' +
   '       aipp key list [--json]\n' +
   '       aipp key revoke LABEL|ID';
 
@@ -25,6 +30,8 @@ const KEY_USAGE =
 export interface KeyDeps {
   home?: string;
   now?: () => number;
+  /** The configuration file, to check a preset's name against. */
+  configFile?: string;
 }
 
 /** A budget in USD: a number above zero. */
@@ -59,6 +66,7 @@ function cmdCreate(args: string[], io: CliIO, deps: KeyDeps): number {
       '--models': (raw) => modelList(raw) !== undefined,
       '--daily-usd': (raw) => usd(raw) !== undefined,
       '--monthly-usd': (raw) => usd(raw) !== undefined,
+      '--preset': (raw) => raw !== undefined && raw !== '',
     },
     flags: [],
     positionals: 1,
@@ -70,6 +78,18 @@ function cmdCreate(args: string[], io: CliIO, deps: KeyDeps): number {
   const models = modelList(lastValue(options, '--models'));
   const dailyUsd = usd(lastValue(options, '--daily-usd'));
   const monthlyUsd = usd(lastValue(options, '--monthly-usd'));
+  const preset = lastValue(options, '--preset');
+  if (preset !== undefined) {
+    const { routing } = loadConfig(deps.configFile ?? configPath()).config;
+    if (!Object.hasOwn(routing.presets, preset)) {
+      const names = Object.keys(routing.presets);
+      io.err(
+        `error: there is no routing preset "${preset}"` +
+          (names.length > 0 ? `; there are: ${names.join(', ')}` : ''),
+      );
+      return 1;
+    }
+  }
   const { key, record } = createLocalKey(
     deps.home ?? configHome(),
     options.positionals[0],
@@ -77,6 +97,7 @@ function cmdCreate(args: string[], io: CliIO, deps: KeyDeps): number {
       ...(models ? { models } : {}),
       ...(dailyUsd !== undefined ? { dailyUsd } : {}),
       ...(monthlyUsd !== undefined ? { monthlyUsd } : {}),
+      ...(preset !== undefined ? { preset } : {}),
     },
     (deps.now ?? Date.now)(),
   );
@@ -116,6 +137,7 @@ function listed(record: LocalKeyRecord, home: string, now: number) {
     models: record.models ?? null,
     dailyUsd: record.dailyUsd ?? null,
     monthlyUsd: record.monthlyUsd ?? null,
+    preset: record.preset ?? null,
     today: use.today,
     month: use.month,
   };
@@ -144,6 +166,7 @@ function cmdList(args: string[], io: CliIO, deps: KeyDeps): number {
       'ID',
       'STATE',
       'MODELS',
+      'PRESET',
       'TODAY',
       'THIS MONTH',
       'REQUESTS (MONTH)',
@@ -153,6 +176,7 @@ function cmdList(args: string[], io: CliIO, deps: KeyDeps): number {
       r.id,
       r.state,
       r.models ? r.models.join(',') : 'all',
+      r.preset ?? '-',
       against(r.today.usd, r.dailyUsd ?? undefined),
       against(r.month.usd, r.monthlyUsd ?? undefined),
       String(r.month.requests) +

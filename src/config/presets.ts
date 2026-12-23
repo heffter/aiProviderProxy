@@ -7,9 +7,9 @@
  */
 
 import { type Config, routingSchema } from './schema.js';
-import { mergePreset, PRESET_KEYS } from './preset-merge.js';
+import { KEY_PRESET_KEYS, mergePreset, PRESET_KEYS } from './preset-merge.js';
 
-export { PRESET_KEYS, PRESET_NAME } from './preset-merge.js';
+export { KEY_PRESET_KEYS, PRESET_KEYS, PRESET_NAME } from './preset-merge.js';
 
 /**
  * The configuration with its active routing preset applied.
@@ -38,6 +38,37 @@ export function applyRoutingPreset(config: Config): Config {
     );
   }
   return { ...config, routing: merged.data };
+}
+
+/**
+ * The routing settings for requests of a local key that names a preset
+ * (Task 136). The key's preset replaces the gateway's: it is laid over the
+ * settings as written, not over the preset in force.
+ *
+ * @param written The `routing` section without any preset.
+ * @param inForce The routing settings the gateway runs with.
+ * @returns `inForce` with the settings of KEY_PRESET_KEYS from the preset,
+ *   or undefined when there is no preset of that name.
+ */
+export function routingForKey(
+  written: Config['routing'],
+  inForce: Config['routing'],
+  name: string,
+): Config['routing'] | undefined {
+  if (!Object.hasOwn(inForce.presets, name)) {
+    return undefined;
+  }
+  // Checked with the configuration, so parsing only fills in defaults.
+  const own = routingSchema.parse(mergePreset(written, inForce.presets[name]));
+  const out: Config['routing'] = { ...inForce, preset: name };
+  for (const key of KEY_PRESET_KEYS) {
+    Object.assign(out, { [key]: own[key] });
+  }
+  out.crossProviderCascade = {
+    ...own.crossProviderCascade,
+    triggerStatuses: inForce.crossProviderCascade.triggerStatuses,
+  };
+  return out;
 }
 
 /** The routing settings a preset sets, for a listing. */

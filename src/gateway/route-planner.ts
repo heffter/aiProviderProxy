@@ -69,6 +69,7 @@ import {
 import { lacksCapability } from '../routing/engine.js';
 import { modelAliasNotice, type ResolvedModel } from '../models/aliases.js';
 import type { CapabilityName } from '../models/capabilities.js';
+import type { Config } from '../config/index.js';
 import { type ModelRegistry } from '../models/registry.js';
 import {
   type OverflowDecision,
@@ -148,6 +149,8 @@ export class RoutePlanner {
   private readonly aliasNotices = new WeakMap<object, string>();
   /** The overrides of a request, by its headers object (Task 119). */
   private readonly overrides = new WeakMap<object, RequestOverrides>();
+  /** Routing settings of a local key's preset, by the headers object. */
+  private readonly keyRouting = new WeakMap<object, Config['routing']>();
   private readonly sessionOverrides: SessionOverrideStore;
 
   /** The alias notice of a planned request, see {@link modelAliasNotice}. */
@@ -177,7 +180,8 @@ export class RoutePlanner {
   private readonly routingPolicy: RoutingPolicy | null;
   /** Session pins and last-served hops (Task 38). */
   private readonly sessions: SessionBindingStore;
-  private cachedPolicyVersion?: string;
+  /** By the preset in force; the empty name stands for none. */
+  private readonly cachedPolicyVersions = new Map<string, string>();
 
   constructor(deps: GatewayDeps) {
     this.deps = deps;
@@ -257,6 +261,26 @@ export class RoutePlanner {
       this.overrides.set(reading.headers, overrides);
     }
     return { headers: reading.headers };
+  }
+
+  /**
+   * Route a request with the preset its local key names (Task 136).
+   * @returns False when the configuration has no such preset.
+   */
+  usePreset(headers: object, name: string): boolean {
+    const routing = this.deps.presetRouting?.(name);
+    if (!routing) {
+      return false;
+    }
+    this.keyRouting.set(headers, routing);
+    return true;
+  }
+
+  /** The routing settings for a request: its key's preset, or the general. */
+  routingFor(headers?: object): Config['routing'] {
+    return (
+      (headers && this.keyRouting.get(headers)) ?? this.deps.config.routing
+    );
   }
 
   /** The overrides in force for a request, by its headers object. */
@@ -466,17 +490,22 @@ export class RoutePlanner {
    * request instead of living on (found with Task 119).
    */
   configChanged(): void {
-    this.cachedPolicyVersion = undefined;
+    this.cachedPolicyVersions.clear();
   }
 
   /** Routing configuration a session pin is valid under. */
-  private policyVersion(): string {
-    this.cachedPolicyVersion ??= policyVersion(
-      this.deps.config.routing,
-      this.deps.config.models.overrides,
-      this.routingPolicy,
-    );
-    return this.cachedPolicyVersion;
+  private policyVersion(routing: Config['routing']): string {
+    const name = routing.preset ?? '';
+    let version = this.cachedPolicyVersions.get(name);
+    if (version === undefined) {
+      version = policyVersion(
+        routing,
+        this.deps.config.models.overrides,
+        this.routingPolicy,
+      );
+      this.cachedPolicyVersions.set(name, version);
+    }
+    return version;
   }
 
   /**
@@ -496,13 +525,16 @@ export class RoutePlanner {
     pinnable: boolean,
   ): RequestSession {
     const sessionId = RoutePlanner.sessionIdOf(headers);
+    const routing = this.routingFor(headers);
     const canPin =
       pinnable &&
-      PINNING_MODES.has(this.deps.config.routing.mode) &&
+      PINNING_MODES.has(routing.mode) &&
       !route.policy.startsWith('policy:') &&
       // Task 119: a model named by the caller is not the session's pin.
       !route.override;
+    const version = this.policyVersion(routing);
     const base: RequestSession = {
+      policyVersion: version,
       surface,
       messageCount,
       canPin,
@@ -519,7 +551,7 @@ export class RoutePlanner {
       this.deps.config.routing.session?.breakOnCompaction ?? false;
     if (
       binding &&
-      (binding.policyVersion !== this.policyVersion() ||
+      (binding.policyVersion !== version ||
         (breakOnCompaction && messageCount < binding.messageCount))
     ) {
       this.sessions.delete(key);
@@ -587,7 +619,7 @@ export class RoutePlanner {
       ...(pin ? { pin } : {}),
       lastServed,
       surface: session.surface,
-      policyVersion: this.policyVersion(),
+      policyVersion: session.policyVersion,
       messageCount: session.messageCount,
       createdAt: existing?.createdAt ?? now,
       lastUsedAt: now,
@@ -596,7 +628,7 @@ export class RoutePlanner {
       this.sessions.set(session.originKey, {
         lastServed,
         surface: session.surface,
-        policyVersion: this.policyVersion(),
+        policyVersion: session.policyVersion,
         messageCount: session.messageCount,
         createdAt: existing?.createdAt ?? now,
         lastUsedAt: now,
@@ -900,6 +932,7 @@ export class RoutePlanner {
         this.aliasNotices.set(headers, notice);
       }
     }
+    const routing = this.routingFor(headers);
     const decision = planRoute(
       {
         requestedModel,
@@ -912,14 +945,14 @@ export class RoutePlanner {
         routing:
           pin || named
             ? {
-                ...this.deps.config.routing,
+                ...routing,
                 mode: 'passthrough',
                 crossProviderCascade: {
-                  ...this.deps.config.routing.crossProviderCascade,
+                  ...routing.crossProviderCascade,
                   enabled: false,
                 },
               }
-            : this.deps.config.routing,
+            : routing,
         overrides: this.deps.config.models.overrides,
         registry: this.modelRegistry,
         // The engine resolves cascade, complexity and fallback entries
@@ -972,7 +1005,7 @@ export class RoutePlanner {
     const complexity =
       decision.complexity ??
       classifyComplexity(messages, {
-        settings: this.deps.config.routing.classifier,
+        settings: this.routingFor(headers).classifier,
         signals,
       }).complexity;
     const resolution = resolvePolicy(
@@ -1141,7 +1174,7 @@ export class RoutePlanner {
         )
       : { factor: 0 };
     const signals = requestSignals(body, estimateInputTokens);
-    const classifier = this.deps.config.routing.classifier;
+    const classifier = this.routingFor(headers).classifier;
     const complexity = classifyComplexity(messages, {
       settings: classifier,
       signals,
@@ -1373,6 +1406,7 @@ export class RoutePlanner {
   budgetDowngrade(
     route: RoutingDecision,
     budget: BudgetDowngradeState,
+    headers?: object,
   ): DowngradeResult {
     const model = route.primary.model;
     if (route.neverDowngrade) {
@@ -1382,7 +1416,7 @@ export class RoutePlanner {
         mapping: {},
       });
     }
-    const dgCfg = this.deps.config.routing.downgrade;
+    const dgCfg = this.routingFor(headers).downgrade;
     const downgrade = checkDowngrade(model, budget.percent, {
       enabled: dgCfg.enabled,
       thresholdPercent: dgCfg.thresholdPercent,

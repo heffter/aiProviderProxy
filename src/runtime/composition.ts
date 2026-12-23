@@ -125,7 +125,7 @@ import {
   type ReadinessProbe,
 } from '../ops/readiness/readiness.js';
 import { planReload } from '../config/reload.js';
-import { applyRoutingPreset } from '../config/presets.js';
+import { applyRoutingPreset, routingForKey } from '../config/presets.js';
 import {
   createDesktopNotifier,
   type DesktopNotification,
@@ -378,6 +378,9 @@ export function createGatewayRuntime(
   // Task 115: the configuration in effect. It starts as the one given and
   // changes only through reload().
   let running: Config = config;
+  /** The routing settings as written, without the preset in force. */
+  let writtenRouting = written.routing;
+  const presetRoutings = new Map<string, Config['routing'] | undefined>();
   let configWatcher: ConfigWatcher | undefined;
   let anomalyDetector: AnomalyDetector | undefined;
   let pruning: Promise<unknown> | undefined;
@@ -1039,6 +1042,15 @@ export function createGatewayRuntime(
     ...(sessionClassRecorder ? { sessionClasses: sessionClassRecorder } : {}),
     secretScans: secretScanRecorder,
     localKeys,
+    presetRouting: (name) => {
+      if (!presetRoutings.has(name)) {
+        presetRoutings.set(
+          name,
+          routingForKey(writtenRouting, running.routing, name),
+        );
+      }
+      return presetRoutings.get(name);
+    },
     // Task 128: `aipp stop` presents this token to stop the gateway.
     control: {
       token: controlToken,
@@ -1250,6 +1262,10 @@ export function createGatewayRuntime(
     },
     reload(next) {
       const plan = planReload(running, applyRoutingPreset(next));
+      // Task 136. Also when nothing is applied: the gateway's own preset may
+      // cover the setting that changed, while a key's preset does not.
+      writtenRouting = next.routing;
+      presetRoutings.clear();
       if (plan.applied.length > 0) {
         // No await from here to the end: the parts change together.
         running = plan.effective;

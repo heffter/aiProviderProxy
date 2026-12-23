@@ -22,6 +22,21 @@ export const PRESET_KEYS = [
   'cooldown',
 ] as const;
 
+/**
+ * What a preset changes when a local key names it (Task 136): how a request
+ * is routed. The rest of a preset stays gateway-wide, because it steers
+ * parts all clients share: `cooldown` the circuit breakers, `retry` (and
+ * the cascade's `triggerStatuses`) how their failures are counted.
+ */
+export const KEY_PRESET_KEYS = [
+  'mode',
+  'complexity',
+  'classifier',
+  'cascade',
+  'crossProviderCascade',
+  'downgrade',
+] as const satisfies ReadonlyArray<(typeof PRESET_KEYS)[number]>;
+
 /** A preset name: letters, digits, `-` and `_`; at most 40 characters. */
 export const PRESET_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
 

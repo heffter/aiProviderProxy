@@ -5,7 +5,7 @@
  * Split out of `cli.ts` (Task 114); behaviour and output are unchanged.
  */
 
-import { loadConfig, redactError } from '../../config/index.js';
+import { configHome, loadConfig, redactError } from '../../config/index.js';
 import { dataFile, DATA_FILES } from '../../ops/index.js';
 import {
   readPolicyFile,
@@ -22,7 +22,8 @@ import { estimateLiability } from '../../ops/budget/liability.js';
 import type { WindowTotals } from '../../ops/budget/ledger.js';
 import { PriceSnapshotStore } from '../../ops/pricing/store.js';
 import { createGateway } from '../../gateway/server.js';
-import { applyRoutingPreset } from '../../config/presets.js';
+import { applyRoutingPreset, routingForKey } from '../../config/presets.js';
+import { readLocalKeys } from '../../clients/local-keys.js';
 import {
   buildProviderRegistry,
   type ProviderEntryConfig,
@@ -132,7 +133,8 @@ export function cmdPolicy(args: string[], io: CliIO): number {
 
 const EXPLAIN_USAGE =
   'usage: aipp policy explain <model> [--surface messages|responses|chat] ' +
-  '[--prompt <text>] [--body <file.json>] [--header <name>=<value>]...';
+  '[--prompt <text>] [--body <file.json>] [--header <name>=<value>]... ' +
+  '[--key <label>]';
 
 /** A minimal request body for `policy explain`, per surface. */
 function explainBody(
@@ -188,6 +190,7 @@ export async function cmdPolicyExplain(
       '--prompt': present,
       '--body': present,
       '--header': (raw) => (raw ?? '').includes('='),
+      '--key': present,
     },
     positionals: 1,
   });
@@ -215,7 +218,32 @@ export async function cmdPolicyExplain(
     }
     // Task 119: explain with the routing preset in force, as the gateway
     // routes with it.
-    const effective = applyRoutingPreset(config);
+    let effective = applyRoutingPreset(config);
+    // Task 136: and with the preset of the local key, when one is named.
+    const label = lastValue(options, '--key');
+    if (label !== undefined) {
+      const key = readLocalKeys(configHome()).find(
+        (k) => k.label === label && !k.revokedAt,
+      );
+      if (!key) {
+        io.err(`error: no valid local key with the label "${label}"`);
+        return 1;
+      }
+      if (key.preset !== undefined) {
+        const routing = routingForKey(
+          config.routing,
+          effective.routing,
+          key.preset,
+        );
+        if (!routing) {
+          io.err(
+            `error: the key "${label}" names the preset "${key.preset}", which the configuration no longer has; its requests are refused`,
+          );
+          return 1;
+        }
+        effective = { ...effective, routing };
+      }
+    }
     const gateway = createGateway({
       config: effective,
       registry: buildProviderRegistry({

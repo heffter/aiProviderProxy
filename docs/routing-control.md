@@ -141,6 +141,11 @@ A preset cannot set the rules that protect data and money: `dynamic`
 names one of them is refused when the configuration is read. Switching a
 preset can therefore never loosen those rules.
 
+### A preset for one client
+
+A [local key](local-keys.md#a-routing-preset-per-key) can name a preset for
+its own requests (`aipp key create LABEL --preset NAME`).
+
 ### How a preset is applied
 
 Each setting of the preset is laid over the setting of the same name:

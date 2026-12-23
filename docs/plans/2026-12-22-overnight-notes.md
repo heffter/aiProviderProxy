@@ -61,6 +61,7 @@ Ground rules kept overnight:
 | 135  | Codex part done: `aipp connect codex --key-env NAME`. The Claude Code part waits for the owner. | `6283060` |
 | 131  | Done. Canonical response model: one reader per upstream, one writer per client. No behaviour change; the translation matrix is byte-identical. | `4c23740` |
 | 92   | Code done in the Tokemetry repository, on branch `feat/provider-aliases`; not merged or deployed. Prices for five more providers. Two steps on the live server wait for the owner. | Tokemetry `761fdb2` |
+| 136  | Done. A routing preset per local key; two keys get different routes in one gateway. | (this commit) |
 
 ## Decisions taken
 
@@ -1718,6 +1719,16 @@ Committed in parts, each with the gate green.
   Together models), cached tokens stay unpriced.
 - **Not done:** the Settings page still lists only the old price rows (item
   8 of the task).
+
+### Task 136: routing preset per local key
+
+- **Only routing choices differ per key** (mode, complexity, classifier,
+  cascade, cross-provider cascade, downgrade). Retry and cooldown stay
+  gateway-wide, because all clients share the circuit breakers.
+- **The planner looks the settings up per request**, so session pins and
+  breakers are not split. A pin records the preset it was made under.
+- **A key whose preset is gone is refused**, not routed by the general
+  settings: the preset may be what keeps that client on cheap models.
 
 ## Waiting for the owner
 
