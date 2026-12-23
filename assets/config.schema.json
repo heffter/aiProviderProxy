@@ -1822,6 +1822,146 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "catalogue": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "refreshUrl": {
+              "default": "https://models.dev/api.json",
+              "type": "string",
+              "format": "uri"
+            },
+            "format": {
+              "default": "models-dev",
+              "type": "string",
+              "enum": [
+                "models-dev",
+                "aipp"
+              ]
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{64}$"
+            },
+            "maxAgeDays": {
+              "default": 60,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "overrides": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "lifecycle": {
+                    "type": "string",
+                    "enum": [
+                      "ga",
+                      "preview",
+                      "deprecated",
+                      "retired"
+                    ]
+                  },
+                  "contextLimit": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "outputLimit": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "capabilities": {
+                    "type": "object",
+                    "properties": {
+                      "streaming": {
+                        "type": "string",
+                        "enum": [
+                          "unknown",
+                          "supported",
+                          "unsupported",
+                          "conditional"
+                        ]
+                      },
+                      "tools": {
+                        "type": "string",
+                        "enum": [
+                          "unknown",
+                          "supported",
+                          "unsupported",
+                          "conditional"
+                        ]
+                      },
+                      "vision": {
+                        "type": "string",
+                        "enum": [
+                          "unknown",
+                          "supported",
+                          "unsupported",
+                          "conditional"
+                        ]
+                      },
+                      "documents": {
+                        "type": "string",
+                        "enum": [
+                          "unknown",
+                          "supported",
+                          "unsupported",
+                          "conditional"
+                        ]
+                      },
+                      "reasoning": {
+                        "type": "string",
+                        "enum": [
+                          "unknown",
+                          "supported",
+                          "unsupported",
+                          "conditional"
+                        ]
+                      },
+                      "structuredOutput": {
+                        "type": "string",
+                        "enum": [
+                          "unknown",
+                          "supported",
+                          "unsupported",
+                          "conditional"
+                        ]
+                      },
+                      "promptCaching": {
+                        "type": "string",
+                        "enum": [
+                          "unknown",
+                          "supported",
+                          "unsupported",
+                          "conditional"
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "provider",
+                  "id"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": {}

@@ -39,6 +39,49 @@ export interface Report {
 
 const usd = (n: number, digits = 4): string => `$${n.toFixed(digits)}`;
 
+/** The model catalogue, as `aipp doctor` and `aipp models status` show it. */
+export interface CatalogueStats {
+  models: number;
+  /** When the newest layer's facts were collected. */
+  generatedAt: string;
+  ageDays: number;
+  /** `models.catalogue.maxAgeDays`. */
+  maxAgeDays: number;
+  sources: readonly string[];
+  /** Layers that were not used, and why. */
+  problems: readonly string[];
+  /** Models the routing tables name that the catalogue does not hold. */
+  unknownNames: readonly string[];
+}
+
+/** The catalogue lines shared by `aipp doctor` and `aipp models status`. */
+export function catalogueLines(
+  stats: CatalogueStats,
+  warn: (text: string) => void,
+): string[] {
+  const lines: string[] = [];
+  const first = [
+    `  model catalogue: ${stats.models} model(s), facts of ${stats.generatedAt.slice(0, 10)} (${stats.ageDays} day(s) old)`,
+  ];
+  lines.push(...first);
+  for (const problem of stats.problems) {
+    warn(problem);
+  }
+  if (stats.ageDays > stats.maxAgeDays) {
+    warn(
+      `the model catalogue is ${stats.ageDays} days old (limit ${stats.maxAgeDays}): run "aipp models refresh"`,
+    );
+  }
+  if (stats.unknownNames.length > 0) {
+    // Not a warning: the source may simply not list a model. The effect is
+    // stated so the owner can decide.
+    lines.push(
+      `  not in the catalogue, so never chosen for a request that needs a capability: ${stats.unknownNames.join(', ')}`,
+    );
+  }
+  return lines;
+}
+
 /** Everything `aipp doctor` reads besides the config. */
 export interface DoctorContext {
   version: string;
@@ -50,6 +93,8 @@ export interface DoctorContext {
   /** Env var each provider reads its key from (absent: takes no key). */
   keyEnv: Readonly<Record<string, string>>;
   pricing?: PricingStats;
+  /** The model catalogue in effect (Task 109). Absent: not looked at. */
+  catalogue?: CatalogueStats;
   policyLoaded: boolean;
   /**
    * Private state files other users can read, and how many could not be
@@ -208,6 +253,15 @@ export function doctorReport(config: Config, ctx: DoctorContext): Report {
     if (ctx.pricing.stale) {
       warn('the price snapshot has expired');
     }
+  }
+  if (ctx.catalogue) {
+    // The summary line first, then its warnings.
+    const collected: string[] = [];
+    const rest = catalogueLines(ctx.catalogue, (text) => {
+      warnings += 1;
+      collected.push(`  WARN ${text}`);
+    });
+    lines.push(rest[0], ...collected, ...rest.slice(1));
   }
 
   const routing = config.routing;

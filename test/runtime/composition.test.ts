@@ -191,6 +191,20 @@ describe('createGatewayRuntime composition', () => {
     expect(body.events).toHaveLength(2);
   });
 
+  it('reports a damaged model catalogue file and starts on the shipped one (Task 109)', async () => {
+    writeFileSync(join(home, 'model-catalogue.json'), '{"schemaVersion":1');
+    const warnings: string[] = [];
+    const runtime = createGatewayRuntime(fullConfig(home), {
+      home,
+      transport: recordingTransport().transport,
+      warn: (m) => warnings.push(m),
+    });
+    await runtime.stop();
+    expect(warnings).toContain(
+      'models: the refreshed model catalogue is not JSON and was ignored',
+    );
+  });
+
   it('queues durably but does not export when enabled with no credential', async () => {
     // No AIPP_TEST_TOKEMETRY_TOKEN set -> credential unresolvable.
     const { transport, requests } = recordingTransport();

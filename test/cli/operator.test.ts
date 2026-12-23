@@ -83,6 +83,57 @@ describe('doctorReport', () => {
     expect(text).toContain('2 state file(s) could not be checked');
   });
 
+  it('shows the model catalogue and warns when it is old or damaged (Task 109)', () => {
+    const catalogue = {
+      models: 880,
+      generatedAt: '2026-12-23T00:00:00Z',
+      ageDays: 3,
+      maxAgeDays: 60,
+      sources: ['shipped'],
+      problems: [],
+      unknownNames: [],
+    };
+    const fresh = doctorReport(defaultConfig(), ctx({ catalogue }));
+    expect(fresh.warnings).toBe(0);
+    expect(fresh.lines.join('\n')).toContain(
+      'model catalogue: 880 model(s), facts of 2026-12-23 (3 day(s) old)',
+    );
+    expect(fresh.lines.join('\n')).not.toContain('not in the catalogue');
+
+    const old = doctorReport(
+      defaultConfig(),
+      ctx({
+        catalogue: {
+          ...catalogue,
+          ageDays: 61,
+          problems: [
+            'the refreshed model catalogue is not JSON and was ignored',
+          ],
+          unknownNames: ['openai/gpt-5-mini', 'xai/grok-3'],
+        },
+      }),
+    );
+    expect(old.warnings).toBe(2);
+    const text = old.lines.join('\n');
+    expect(text).toContain(
+      'WARN the refreshed model catalogue is not JSON and was ignored',
+    );
+    expect(text).toContain(
+      'WARN the model catalogue is 61 days old (limit 60): run "aipp models refresh"',
+    );
+    // Named, with the effect, but not a warning: the source may not list it.
+    expect(text).toContain(
+      'not in the catalogue, so never chosen for a request that needs a capability: openai/gpt-5-mini, xai/grok-3',
+    );
+    // Exactly at the limit is not yet old.
+    expect(
+      doctorReport(
+        defaultConfig(),
+        ctx({ catalogue: { ...catalogue, ageDays: 60 } }),
+      ).warnings,
+    ).toBe(0);
+  });
+
   it('never prints a secret value', () => {
     const text = doctorReport(defaultConfig(), ctx()).lines.join('\n');
     expect(text).not.toContain('sk-secret-value');

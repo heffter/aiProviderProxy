@@ -6,6 +6,37 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- A model catalogue (Task 109): capabilities, context window, output limit
+  and lifecycle for about 880 models at 14 providers, shipped with the
+  program as a snapshot of models.dev (MIT) and refreshable with
+  `aipp models refresh`, which contacts the one address in
+  `models.catalogue.refreshUrl` and is never run by the gateway itself.
+  `aipp models status` and `aipp doctor` show its age and warn after
+  `models.catalogue.maxAgeDays` (60). Your own records go in
+  `models.catalogue.overrides`. See `docs/model-catalogue.md`.
+  **Visible changes:**
+  - A model aipp chooses itself (a fallback, a cross-provider equivalent,
+    a complexity tier, a cascade step, an overflow candidate) must now be
+    shown by the catalogue to support what the request carries: tools, a
+    reasoning control, an image, a document, a JSON schema. A model with
+    no record, or a record that says nothing about a needed capability, is
+    left out. Before, only a recorded `unsupported` excluded a model. The
+    model the client asked for is still never replaced on these grounds.
+  - Images, documents and JSON schemas are now recognised as requirements,
+    on all three surfaces; before, only tools and reasoning were.
+  - An overflow candidate must be in the catalogue. `openai/gpt-5-mini`,
+    the built-in fast-tier candidate at OpenAI, is in the catalogue no
+    longer and is therefore not proposed, in shadow mode either. A
+    replacement needs a rating from the owner
+    (`docs/plans/2026-12-22-overnight-notes.md`).
+  - Responses requests translated to Chat Completions take the reasoning
+    control and `parallel_tool_calls` by the model's record instead of a
+    provider-wide setting. For Gemini 3 Flash the dropped reasoning effort
+    is now declared as `reasoning_effort(dropped)` (it was
+    `reasoning.effort(dropped)`).
+- `x-aipp-model-alias` on every response whose model name stood for
+  another model (Task 109), for example
+  `claude-opus-4-5=anthropic/claude-opus-4-6`.
 - The response cache and the budget downgrade work on `/v1/chat/completions`
   and `/v1/responses` too (Task 108); before, both existed on `/v1/messages`
   only. A cached chat completion is replayed to a streaming client as chat

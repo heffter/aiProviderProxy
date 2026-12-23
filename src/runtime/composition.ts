@@ -55,6 +55,11 @@ import {
   type WindowSnapshot,
 } from '../ops/subscription/windows.js';
 import { dataFile } from '../ops/trackers/paths.js';
+import { registryFromCatalogue } from '../models/catalogue.js';
+import {
+  CATALOGUE_FILE,
+  catalogueInEffect,
+} from '../models/catalogue-store.js';
 import {
   PROVIDER_LIMITS_FILE,
   ProviderLimitTracker,
@@ -307,6 +312,15 @@ export function createGatewayRuntime(
   const limitBudgetsOn = Object.values(limitedProviders).some(
     (l) => l.budgetUsd !== undefined,
   );
+  // Task 109: the model catalogue is read once, here. A refreshed file that
+  // fails its checks is reported and the shipped catalogue is used.
+  const { catalogue: modelCatalogue } = catalogueInEffect(
+    dataFile(CATALOGUE_FILE, home),
+    config.models.catalogue.overrides,
+  );
+  for (const problem of modelCatalogue.problems) {
+    warn(`models: ${problem.message}`);
+  }
   let pricing: PriceSnapshotStore | undefined;
   if (
     config.budget.useTokemetryPricing &&
@@ -655,6 +669,7 @@ export function createGatewayRuntime(
     pricing,
     dataDir: home,
     contentBuffer,
+    modelRegistry: registryFromCatalogue(modelCatalogue),
   });
 
   // The Claude Code proxy (Task 82): started with the gateway when enabled

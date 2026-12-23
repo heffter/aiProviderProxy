@@ -48,7 +48,11 @@ import type {
   TransportResponse,
   UpstreamProtocol,
 } from '../providers/types.js';
-import { resolveModel, speaksAnthropicMessages } from '../models/index.js';
+import {
+  MODEL_ALIAS_HEADER,
+  resolveModel,
+  speaksAnthropicMessages,
+} from '../models/index.js';
 import type { ModelRegistry } from '../models/registry.js';
 import {
   applyDowngradeHeaders,
@@ -1182,6 +1186,22 @@ export class Gateway {
   }
 
   /** Handle a single request. Never throws for ordinary errors. */
+  /**
+   * Say in a response header when the name the client sent stands for
+   * another model (Task 109). On every answer of the three surfaces, errors
+   * and cached answers included.
+   */
+  private declareAlias(
+    request: GatewayRequest,
+    response: GatewayResponse,
+  ): GatewayResponse {
+    const notice = this.routes.aliasNoticeFor(request.headers);
+    if (notice) {
+      response.headers[MODEL_ALIAS_HEADER] = notice;
+    }
+    return response;
+  }
+
   async handle(incoming: GatewayRequest): Promise<GatewayResponse> {
     const path = incoming.url.split('?')[0];
     if (
@@ -1231,16 +1251,16 @@ export class Gateway {
       }
     }
     if (request.method === 'POST' && path === '/v1/messages') {
-      return this.handleMessages(request);
+      return this.declareAlias(request, await this.handleMessages(request));
     }
     if (request.method === 'POST' && path === '/v1/messages/count_tokens') {
       return this.handleCountTokens(request);
     }
     if (request.method === 'POST' && path === '/v1/responses') {
-      return this.handleResponses(request);
+      return this.declareAlias(request, await this.handleResponses(request));
     }
     if (request.method === 'POST' && path === '/v1/chat/completions') {
-      return this.handleChat(request);
+      return this.declareAlias(request, await this.handleChat(request));
     }
     if (request.method === 'GET' && path === '/v1/models') {
       return json(200, listModels());
@@ -3138,8 +3158,20 @@ export class Gateway {
                   withChatMaxTokensField(
                     responsesToChatBody(parsed.request, resolved.model, {
                       provider: resolved.provider,
-                      reasoningCapable: adapter.capabilities.reasoning,
-                      toolsCapable: adapter.capabilities.tools,
+                      // Task 109: by the model's own record; the
+                      // provider-level flag only when it says nothing.
+                      reasoningCapable: this.routes.modelCapable(
+                        resolved.provider,
+                        resolved.model,
+                        'reasoning',
+                        adapter.capabilities.reasoning,
+                      ),
+                      toolsCapable: this.routes.modelCapable(
+                        resolved.provider,
+                        resolved.model,
+                        'tools',
+                        adapter.capabilities.tools,
+                      ),
                     }) as unknown as Record<string, unknown>,
                     adapter,
                   ),

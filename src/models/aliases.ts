@@ -199,6 +199,34 @@ export function normalizeAlias(
   return RELAYPLANE_ALIASES[key] ?? key;
 }
 
+/** Response header that declares an alias the gateway resolved (Task 109). */
+export const MODEL_ALIAS_HEADER = 'x-aipp-model-alias';
+
+/**
+ * What to tell the client when the name it sent is not the model that is
+ * asked for (Task 109): `claude-opus-4-5` is answered by
+ * `claude-opus-4-6`, `sonnet` by whatever it stands for today. The value is
+ * `<name sent>=<provider>/<model>`. Undefined when the name is the model's
+ * own id, with or without its provider in front.
+ *
+ * The name comes from the client, so it is cut to printable ASCII and a
+ * fixed length before it goes into a header.
+ */
+export function modelAliasNotice(
+  requested: string,
+  resolved: ResolvedModel | null,
+): string | undefined {
+  if (
+    !resolved ||
+    requested === resolved.model ||
+    requested === `${resolved.provider}/${resolved.model}`
+  ) {
+    return undefined;
+  }
+  const safe = requested.replace(/[^\x21-\x7e]/g, '').slice(0, 120);
+  return `${safe}=${resolved.provider}/${resolved.model}`;
+}
+
 /**
  * Resolve a model name to a provider + native model, or null if unresolvable.
  * Migrates the legacy resolution order exactly: overrides -> alias normalization

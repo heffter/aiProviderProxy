@@ -167,9 +167,17 @@ See [subscription-credentials.md](subscription-credentials.md),
 
 ## `models`
 
-| Field              | Default | Meaning                                                                              |
-| ------------------ | ------- | ------------------------------------------------------------------------------------ |
-| `models.overrides` | `{}`    | Map from a requested model name to the model name to use instead (string to string). |
+| Field                         | Default                       | Meaning                                                                                                                                         |
+| ----------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `models.overrides`            | `{}`                          | Map from a requested model name to the model name to use instead (string to string). The response declares it in `x-aipp-model-alias`.          |
+| `models.catalogue.refreshUrl` | `https://models.dev/api.json` | The one address `aipp models refresh` contacts. Nothing is fetched unless that command runs.                                                    |
+| `models.catalogue.format`     | `models-dev`                  | Format of the download: `models-dev` or `aipp`.                                                                                                 |
+| `models.catalogue.sha256`     | unset                         | SHA-256 of the only download a refresh accepts.                                                                                                 |
+| `models.catalogue.maxAgeDays` | `60`                          | `aipp doctor` warns when the catalogue's facts are older than this.                                                                             |
+| `models.catalogue.overrides`  | `[]`                          | Your own model records (provider, id, limits, capabilities); each wins over the catalogue field by field.                                       |
+
+The catalogue decides which models routing may move a request to. See
+[model-catalogue.md](model-catalogue.md).
 
 ## `routing`
 

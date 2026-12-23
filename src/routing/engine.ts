@@ -176,7 +176,34 @@ export function knownUnsupported(
   return required.some((cap) => record.capabilities[cap] === 'unsupported');
 }
 
-/** Drop candidates the registry knows cannot satisfy the required capabilities. */
+/**
+ * True when a model cannot be relied on for one of the required
+ * capabilities (Task 109): the catalogue says `unsupported`, says nothing,
+ * or has no record of the model at all.
+ *
+ * This is the rule for a model the gateway chooses itself (a fallback, a
+ * complexity tier, a cascade step). Before, only `unsupported` counted, and
+ * the registry knew five models, so a request with an image or with tools
+ * could be moved to a model that cannot take them. The model the client
+ * asked for is not judged by this rule: the client chose it.
+ */
+export function lacksCapability(
+  record: ModelRecord | undefined,
+  required: CapabilityName[],
+): boolean {
+  if (required.length === 0) {
+    return false;
+  }
+  if (!record) {
+    return true;
+  }
+  return required.some((cap) => {
+    const state = record.capabilities[cap];
+    return state !== 'supported' && state !== 'conditional';
+  });
+}
+
+/** Keep the candidates the catalogue shows can serve the request. */
 export function filterByCapabilities(
   candidates: RoutingCandidate[],
   required: CapabilityName[],
@@ -186,7 +213,7 @@ export function filterByCapabilities(
     return candidates;
   }
   return candidates.filter(
-    (c) => !knownUnsupported(registry.get(c.model), required),
+    (c) => !lacksCapability(registry.find(c.provider, c.model), required),
   );
 }
 
@@ -223,15 +250,37 @@ export function planRoute(
       resolve,
       ctx.overrides,
     );
-    if (tier) {
+    if (
+      tier &&
+      // Task 109: a tier model that cannot serve this request (an image
+      // for a text-only model) is not chosen; the request keeps its model.
+      lacksCapability(
+        ctx.registry.find(tier.provider, tier.model),
+        req.requiredCapabilities,
+      ) &&
+      !(tier.provider === base.provider && tier.model === base.model)
+    ) {
+      reason = `${mode}:${result.complexity}:capability`;
+    } else if (tier) {
       primary = toCandidate(tier);
       reason = `${mode}:${result.complexity}`;
     } else {
       reason = `${mode}:${result.complexity}:unmapped`;
     }
   } else if (mode === 'cascade') {
-    const chain = cascadeChain(ctx.routing, resolve, ctx.overrides);
-    if (chain.length > 0) {
+    const configured = cascadeChain(ctx.routing, resolve, ctx.overrides);
+    // Task 109: steps that cannot serve this request are left out, the
+    // first one included.
+    const chain = configured.filter(
+      (m) =>
+        !lacksCapability(
+          ctx.registry.find(m.provider, m.model),
+          req.requiredCapabilities,
+        ),
+    );
+    if (configured.length > 0 && chain.length === 0) {
+      reason = 'cascade:capability';
+    } else if (chain.length > 0) {
       primary = toCandidate(chain[0]);
       fallbacks = chain.slice(1).map(toCandidate);
       reason = 'cascade';
@@ -294,12 +343,16 @@ export function requiredCapabilitiesFor(flags: {
   tools?: boolean;
   reasoning?: boolean;
   vision?: boolean;
+  documents?: boolean;
+  structuredOutput?: boolean;
   streaming?: boolean;
 }): CapabilityName[] {
   const caps: CapabilityName[] = [];
   if (flags.tools) caps.push('tools');
   if (flags.reasoning) caps.push('reasoning');
   if (flags.vision) caps.push('vision');
+  if (flags.documents) caps.push('documents');
+  if (flags.structuredOutput) caps.push('structuredOutput');
   if (flags.streaming) caps.push('streaming');
   return caps;
 }

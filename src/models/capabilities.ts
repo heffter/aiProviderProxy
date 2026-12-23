@@ -15,7 +15,15 @@ export const CAPABILITY_STATES = [
 export type CapabilityState = (typeof CAPABILITY_STATES)[number];
 
 export type CapabilityName =
-  'streaming' | 'tools' | 'vision' | 'promptCaching' | 'reasoning';
+  | 'streaming'
+  | 'tools'
+  | 'vision'
+  /** PDF and other document input (Task 109). */
+  | 'documents'
+  | 'promptCaching'
+  | 'reasoning'
+  /** An answer constrained to a JSON schema (Task 109). */
+  | 'structuredOutput';
 
 export type ModelCapabilities = Record<CapabilityName, CapabilityState>;
 
@@ -24,8 +32,10 @@ export const UNKNOWN_CAPABILITIES: ModelCapabilities = {
   streaming: 'unknown',
   tools: 'unknown',
   vision: 'unknown',
+  documents: 'unknown',
   promptCaching: 'unknown',
   reasoning: 'unknown',
+  structuredOutput: 'unknown',
 };
 
 /**

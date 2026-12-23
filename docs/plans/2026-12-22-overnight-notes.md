@@ -37,7 +37,8 @@ Ground rules kept overnight:
 | 105  | Done. A stop waits for running requests (30 s by default), then cuts them, and closes the stores only afterwards; the proxy drains too; a second signal ends the wait.                                                                              | `7e354c0`            |
 | 106  | Done. Provider health is tracked per provider, model and account; a 429 is believed at once for the time the provider names; one probe after the wait; `retry-after` on translated errors; the unused token pool seam is removed.                   | `ff4d865`            |
 | 107  | Done, not run live. Claude on Bedrock (API key or SigV4, binary stream decoded) and on Vertex (Google token from a credentials file) with the Messages body; overflow prefers the same model on a platform; no client credential leaves for either. | `c843488`          |
-| 108  | Done. The Gateway class is split (HTTP front, management endpoints, route planner, telemetry, one attempt loop with a codec per surface); the response cache, budget downgrade and subscription gate now work on Responses and Chat too. Overhead unchanged within measurement spread. | `1dcfba4`, `9d49407`, `4d650a5`, this commit |
+| 108  | Done. The Gateway class is split (HTTP front, management endpoints, route planner, telemetry, one attempt loop with a codec per surface); the response cache, budget downgrade and subscription gate now work on Responses and Chat too. Overhead unchanged within measurement spread. | `1dcfba4`, `9d49407`, `4d650a5`, `28a1844` |
+| 109  | Done. A model catalogue (about 880 models at 14 providers, a models.dev snapshot plus hand-checked records, refreshable with `aipp models refresh`, owner records in config). A model aipp chooses itself must be shown to support what the request carries; images, documents and JSON schemas count; overflow candidates must be in the catalogue; Responses-to-chat goes by the model record; `x-aipp-model-alias` on every surface. **`openai/gpt-5-mini` is no longer proposed by dynamic routing (see below).** Follow-up Task 130. | this commit |
 
 ## Decisions taken
 
@@ -662,7 +663,72 @@ Structure and the per-surface table: `docs/architecture/gateway-structure.md`.
   setting):** unchanged. The token is removed and the request is served on
   the configured API key. See "Open concerns".
 
+### Task 109: the model catalogue
+
+- **Source: models.dev, not LiteLLM or OpenRouter.** A research pass read
+  all three on 2026-12-23. models.dev (MIT) lists each provider's models
+  under the ids that provider's API takes, which is what aipp sends;
+  LiteLLM keys are its own routing names (`vertex_ai/...`,
+  `bedrock/us-gov-east-1/...`) and OpenRouter lists only its own ids with
+  dots in the versions. LiteLLM is the only one with shutdown dates, so I
+  used it as the second opinion (below). Neither file is signed.
+- **Prices are not taken from it.** Tokemetry stays the pricing authority
+  (D-013). The catalogue holds capabilities, limits and lifecycle only.
+- **No background fetching.** The gateway never contacts models.dev. Only
+  `aipp models refresh` does, and only the one address in
+  `models.catalogue.refreshUrl`; redirects are not followed. I chose this
+  over LiteLLM's fetch-at-start because a silent daily download is a new
+  outbound connection from a gateway whose rule is "no phone-home", and a
+  bad upstream file broke LiteLLM users for 20 minutes in January 2026.
+- **What the checksum is and is not.** The refreshed file has a SHA-256
+  over its records; a file cut short or hand-edited is not used and is
+  reported. It does not prove origin (whoever can write the home directory
+  can write a matching sum), and the docs say so. Because models.dev
+  publishes no checksum, the only real integrity control is a pin:
+  `models.catalogue.sha256` accepts one reviewed download and no other.
+  The default is no pin.
+- **A fetched file cannot move traffic.** Aliases, cross-provider
+  equivalents, downgrade pairs and quality tiers stay in the program and
+  your config. A refreshed file can only change which of the models you
+  already route to are considered able to serve a request.
+- **"Unknown counts as unsupported" applies to models aipp chooses, not to
+  the model the client asked for.** The task text says the primary is
+  checked too. I applied that to primaries aipp picks (a complexity tier,
+  the first cascade step) and did not make aipp refuse or replace the
+  model the client named: the catalogue can be stale, and refusing a valid
+  request on stale data is worse than letting the provider answer. If you
+  want a local refusal for a recorded `unsupported`, it is a small change.
+- **Overflow candidates must have a catalogue record, whatever the request
+  carries.** Without this, a model that left its provider's list would be
+  chosen, paid for and fail.
+- **Shadow data changes from this commit on.** `openai/gpt-5-mini` was the
+  usual shadow choice for simple work. It is in neither models.dev nor
+  alive in LiteLLM's list (shutdown date 2026-12-11), so it is no longer
+  proposed. Shadow records before and after this commit are therefore not
+  comparable for the fast tier. I did not pick a replacement: that needs a
+  quality rating, which is yours (or the replay's) to give.
+- **The tests that used gpt-5-mini as "a cheap keyed model"** now declare
+  it with an owner record, the way you would. `deepseek-chat` in one test
+  became `deepseek-v4-flash`.
+- **`ModelRegistry.get(id)` kept, `find(provider, id)` added.** Two
+  providers can use the same id; the old id-only lookup could answer with
+  another provider's record. Routing now uses `find`.
+
 ## Waiting for the owner
+
+- **A fast-tier OpenAI model for overflow (Task 130).** `openai/gpt-5-mini`
+  is gone from both public lists. Both list `gpt-5.4-mini`; LiteLLM names
+  `gpt-6.1-terra` as the successor. Rate one in
+  `routing.dynamic.qualityTiers` (or tell me which to put in the built-in
+  table). Until then the fast tier has no OpenAI candidate. If
+  `gpt-5-mini` still works for your account, an owner record in
+  `models.catalogue.overrides` brings it back at once.
+- **Ten more names in the routing tables that the catalogue lacks
+  (Task 130):** `openai/gpt-5-nano`, `openai/o3`,
+  `deepseek/deepseek-chat`, `deepseek/deepseek-reasoner` (all past their
+  LiteLLM shutdown date), and six xAI ids that models.dev does not list
+  (state unknown). `aipp models status` prints the list. Checking them
+  against the providers needs API keys, which I did not read.
 
 - **Live run for Bedrock and Vertex (Task 107).** Needs cloud accounts and
   spends money. The checklist is at the end of
@@ -710,6 +776,22 @@ Structure and the per-surface table: `docs/architecture/gateway-structure.md`.
   `content-type: application/json` gets 415 (Task 93).
 
 ## Open concerns
+
+- **The catalogue was not checked against any provider (Task 109).**
+  models.dev is maintained by contributors. I compared a handful of
+  records with LiteLLM's file and they agreed, but a wrong capability in
+  it now changes routing: a model wrongly marked `unsupported` is skipped
+  as a fallback, one wrongly marked `supported` is tried and fails at the
+  provider. Owner records correct either.
+- **A fallback aipp used to try is now skipped when its record is silent
+  (Task 109).** That is the intended rule, but it means a cascade or
+  cross-provider chain can become shorter than configured for requests
+  with tools or images. `aipp policy explain` shows the route that is
+  left.
+- **Gemini drops the reasoning effort on translated requests (seen in
+  Task 109, not changed).** The catalogue says Gemini 3 Flash reasons, so
+  the effort now reaches the Gemini translator, which drops and declares
+  it. Mapping it to Gemini's thinking setting belongs to Task 110.
 
 - **A Claude subscription token sent to `/v1/chat/completions` or
   `/v1/responses` is served on the API key without a warning** (seen

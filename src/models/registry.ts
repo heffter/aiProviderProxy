@@ -31,21 +31,56 @@ export interface ModelRecord {
 
 /** Build a model record with sensible defaults. */
 export function modelRecord(
-  init: Partial<ModelRecord> & { nativeId: string; provider: string },
+  init: Partial<Omit<ModelRecord, 'capabilities'>> & {
+    nativeId: string;
+    provider: string;
+    /** Capabilities not named stay `unknown`. */
+    capabilities?: Partial<ModelCapabilities>;
+  },
 ): ModelRecord {
   return {
     aliases: [],
     lifecycle: 'ga',
-    capabilities: { ...UNKNOWN_CAPABILITIES },
     ...init,
+    capabilities: { ...UNKNOWN_CAPABILITIES, ...init.capabilities },
   };
 }
 
+/** Finds a record the registry does not hold by id (Task 109). */
+export type ModelLookup = (
+  provider: string,
+  model: string,
+) => ModelRecord | undefined;
+
 export class ModelRegistry {
   private readonly byId = new Map<string, ModelRecord>();
+  /** By provider and id: two providers may use the same id (Task 109). */
+  private readonly byKey = new Map<string, ModelRecord>();
+
+  /**
+   * @param lookup Asked by {@link find} when no record matches, for
+   *   records that are derived (Claude on a cloud platform).
+   */
+  constructor(private readonly lookup?: ModelLookup) {}
 
   register(record: ModelRecord): void {
-    this.byId.set(record.nativeId, record);
+    // The first provider to register an id keeps the id-only entry, so the
+    // id-only lookup does not depend on which provider was loaded last.
+    const held = this.byId.get(record.nativeId);
+    if (!held || held.provider === record.provider) {
+      this.byId.set(record.nativeId, record);
+    }
+    this.byKey.set(`${record.provider}/${record.nativeId}`, record);
+  }
+
+  /**
+   * The record of a model at a provider (Task 109). Unlike {@link get} it
+   * never answers with another provider's record of the same id.
+   */
+  find(provider: string, model: string): ModelRecord | undefined {
+    return (
+      this.byKey.get(`${provider}/${model}`) ?? this.lookup?.(provider, model)
+    );
   }
 
   registerAll(records: ModelRecord[]): void {
@@ -59,7 +94,7 @@ export class ModelRegistry {
   }
 
   list(): ModelRecord[] {
-    return [...this.byId.values()];
+    return [...this.byKey.values()];
   }
 
   /** Models (optionally within a provider) that support `capability`. */

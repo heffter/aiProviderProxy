@@ -93,6 +93,18 @@ function setup(
   const config = attestNoTraining(defaultConfig());
   config.routing.dynamic.mode = 'live';
   config.routing.dynamic.canaryPercent = 100;
+  // Task 109: gpt-5-mini stands in for "a cheap keyed model" here. It is no
+  // longer in the shipped catalogue, so the test declares it, the way an
+  // owner would in models.catalogue.overrides.
+  config.models.catalogue.overrides.push({
+    provider: 'openai',
+    id: 'gpt-5-mini',
+    capabilities: {
+      tools: 'supported',
+      vision: 'supported',
+      reasoning: 'supported',
+    },
+  });
   tweak(config);
   const sent: TransportRequest[] = [];
   const transport: Transport = async (req) => {

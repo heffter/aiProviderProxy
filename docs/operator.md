@@ -19,6 +19,7 @@ is on (Task 54.9). It reports:
 | Egress guard | The socket-level SSRF guard                                                                                           | Any `allowPrivateNetwork` opt-in, `alerts.webhookAllowPrivateNetwork` included     |
 | Providers    | Enabled or disabled; key source (variable name or credentialRef, never the value); credential mode; base URL override | A credentialRef that resolves to nothing, or a file it cannot read                 |
 | Spend        | Guarantee scope; budget limits; price snapshot age                                                                    | No snapshot or an expired one, while budgets or cost anomaly detection use prices  |
+| Models       | Size and age of the model catalogue; names the routing tables use that it lacks ([model-catalogue.md](model-catalogue.md)) | The facts are older than `models.catalogue.maxAgeDays`, or the refreshed file failed its checks |
 | Routing      | Mode and session pinning; provider-bound-state policy; eligibility records; policy file                               | Policy enforcement is on but no valid file exists                                  |
 
 ## `aipp quota status`

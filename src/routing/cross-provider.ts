@@ -12,7 +12,7 @@
 
 import type { CapabilityName } from '../models/capabilities.js';
 import type { ModelRegistry } from '../models/registry.js';
-import { knownUnsupported, type RoutingCandidate } from './engine.js';
+import { lacksCapability, type RoutingCandidate } from './engine.js';
 
 /** A provider-to-provider model family map: `[from][to][model] = mappedModel`. */
 export type ModelFamilyMapping = Record<
@@ -142,12 +142,12 @@ export function crossProviderCandidates(
       continue; // no explicit mapping: never re-send blindly
     }
     if (
-      knownUnsupported(
-        options.registry.get(mapped),
+      lacksCapability(
+        options.registry.find(toProvider, mapped),
         options.requiredCapabilities,
       )
     ) {
-      continue; // capability mismatch: drop
+      continue; // not known to serve the request: drop (Task 109)
     }
     out.push({ provider: toProvider, model: mapped, routedModel: mapped });
   }

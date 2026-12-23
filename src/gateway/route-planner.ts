@@ -65,6 +65,9 @@ import {
   requiredCapabilitiesFor,
   resolvePolicy,
 } from '../routing/index.js';
+import { lacksCapability } from '../routing/engine.js';
+import { modelAliasNotice } from '../models/aliases.js';
+import type { CapabilityName } from '../models/capabilities.js';
 import { type ModelRegistry } from '../models/registry.js';
 import {
   type OverflowDecision,
@@ -83,7 +86,9 @@ import {
   checkDataRegion,
   projectFromHeader,
 } from '../routing/data-region.js';
-import { buildModelRegistry } from '../models/builtin.js';
+import { loadCatalogue } from '../models/shipped.js';
+import { registryFromCatalogue } from '../models/catalogue.js';
+import { requestFeatures } from '../routing/request-features.js';
 import { checkContentUse } from '../routing/content-use.js';
 import { estimateInputTokens } from '../ops/budget/liability.js';
 import { finiteOrNull } from '../routing/dynamic-shadow.js';
@@ -109,6 +114,37 @@ export function subscriptionAccount(headers: Record<string, string>): string {
 export class RoutePlanner {
   private readonly deps: GatewayDeps;
   private readonly modelRegistry: ModelRegistry;
+  /**
+   * Alias notices by the request's header object (Task 109): the planner is
+   * where the name is resolved, the entry point is where every answer of
+   * every surface passes, and the header object is what both hold.
+   */
+  private readonly aliasNotices = new WeakMap<object, string>();
+
+  /** The alias notice of a planned request, see {@link modelAliasNotice}. */
+  aliasNoticeFor(headers: object): string | undefined {
+    return this.aliasNotices.get(headers);
+  }
+
+  /**
+   * Whether a model has a capability, by its catalogue record (Task 109).
+   * A record that says nothing, or no record, leaves it to `otherwise`:
+   * what the provider's adapter says of its models in general.
+   */
+  modelCapable(
+    provider: string,
+    model: string,
+    capability: CapabilityName,
+    otherwise: boolean,
+  ): boolean {
+    const state = this.modelRegistry.find(provider, model)?.capabilities[
+      capability
+    ];
+    if (state === 'supported' || state === 'conditional') {
+      return true;
+    }
+    return state === 'unsupported' ? false : otherwise;
+  }
   private readonly routingPolicy: RoutingPolicy | null;
   /** Session pins and last-served hops (Task 38). */
   private readonly sessions: SessionBindingStore;
@@ -116,7 +152,13 @@ export class RoutePlanner {
 
   constructor(deps: GatewayDeps) {
     this.deps = deps;
-    this.modelRegistry = deps.modelRegistry ?? buildModelRegistry();
+    this.modelRegistry =
+      deps.modelRegistry ??
+      // Without a registry from the runtime (which adds the refreshed
+      // file), the shipped catalogue plus the owner's records.
+      registryFromCatalogue(
+        loadCatalogue({ overrides: deps.config.models.catalogue.overrides }),
+      );
     // Load the agent-routing policy only when enforcement is on and none was
     // injected. A missing/invalid file yields null (enforcement is inert).
     this.routingPolicy =
@@ -533,19 +575,23 @@ export class RoutePlanner {
   ): RoutingDecision | null {
     const body = (raw ?? {}) as Record<string, unknown>;
     const messages = requestMessages(body);
-    const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
-    const hasReasoning =
-      body.thinking != null ||
-      body.reasoning != null ||
-      body.reasoning_effort != null;
+    if (headers) {
+      const notice = modelAliasNotice(
+        requestedModel,
+        resolveModel(requestedModel, {
+          overrides: this.deps.config.models.overrides,
+        }),
+      );
+      if (notice) {
+        this.aliasNotices.set(headers, notice);
+      }
+    }
     const decision = planRoute(
       {
         requestedModel,
         messages,
-        requiredCapabilities: requiredCapabilitiesFor({
-          tools: hasTools,
-          reasoning: hasReasoning,
-        }),
+        // Task 109: images, documents and a JSON schema count too.
+        requiredCapabilities: requiredCapabilitiesFor(requestFeatures(body)),
       },
       {
         routing: pin
@@ -695,9 +741,19 @@ export class RoutePlanner {
         }
       }
     }
+    // Task 109: a candidate must be shown by the catalogue to serve what
+    // the request carries. One the catalogue does not hold is never
+    // proposed, whatever the request carries: a model that left its
+    // provider's list would otherwise be paid for and fail.
+    const features = requestFeatures(body);
+    const required = requiredCapabilitiesFor(features);
     for (const [id, quality] of [...Object.entries(table), ...twins]) {
       const provider = id.slice(0, id.indexOf('/'));
       const rates = priced(id);
+      const record = this.modelRegistry.find(
+        provider,
+        id.slice(id.indexOf('/') + 1),
+      );
       // Task 69/70: never propose a model outside the project's regions.
       const region = checkDataRegion(this.deps.config.routing.dataRegion, {
         provider,
@@ -715,6 +771,8 @@ export class RoutePlanner {
         rates &&
         region.allowed &&
         contentUse.allowed &&
+        record !== undefined &&
+        !lacksCapability(record, required) &&
         (this.deps.providerLimits?.check(
           provider,
           id.slice(id.indexOf('/') + 1),
@@ -753,10 +811,8 @@ export class RoutePlanner {
         complexity,
         requested,
         subscription,
-        needsTools: Array.isArray(body.tools) && body.tools.length > 0,
-        needsVision: JSON.stringify(body.messages ?? '').includes(
-          '"type":"image"',
-        ),
+        needsTools: features.tools,
+        needsVision: features.vision,
         inputTokens,
         outputTokens: cfg.expectedOutputTokens,
         cachedShare: cfg.cachedShare,

@@ -22,6 +22,11 @@ aipp's own keys when the subscription window is under pressure; see
    provider has a key and is enabled, it has a price in the Tokemetry
    snapshot, and it can take the request: tools when the request has tools,
    vision when it has images, and a context window that fits the input.
+   Since Task 109 it must also have a record in the
+   [model catalogue](model-catalogue.md), and that record must say
+   `supported` for everything the request carries (tools, a reasoning
+   control, an image, a document, a JSON schema). A rated model the
+   catalogue does not hold is never proposed.
    Its data region must also be allowed for the request's project
    ([eligibility.md](eligibility.md#data-regions-per-project)), so a
    China-hosted model is proposed only to an allowlisted project. Its

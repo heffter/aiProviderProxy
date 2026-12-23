@@ -11,6 +11,7 @@
  */
 
 import { z } from 'zod';
+import { catalogueModelSchema } from '../models/catalogue.js';
 
 /** Config schema version. */
 export const CONFIG_VERSION = 1 as const;
@@ -333,9 +334,39 @@ export const providersSchema = z
   // openai-compatible custom providers are validated like any provider entry.
   .catchall(providerSchema);
 
+/**
+ * The model catalogue (Task 109): where `aipp models refresh` reads from
+ * and the owner's own records. Nothing is fetched unless that command runs.
+ */
+export const modelCatalogueSchema = z
+  .object({
+    /**
+     * The one endpoint a refresh may contact. Default: the models.dev
+     * document (MIT licence), which lists each provider's models under the
+     * ids that provider takes.
+     */
+    refreshUrl: z.string().url().default('https://models.dev/api.json'),
+    /** `models-dev`, or `aipp` for a file in this program's own format. */
+    format: z.enum(['models-dev', 'aipp']).default('models-dev'),
+    /**
+     * SHA-256 of the one download to accept. Absent: any download that
+     * passes the shape checks is accepted.
+     */
+    sha256: z
+      .string()
+      .regex(/^[0-9a-fA-F]{64}$/, 'must be 64 hex digits')
+      .optional(),
+    /** `aipp doctor` warns when the facts are older than this. */
+    maxAgeDays: z.number().int().positive().default(60),
+    /** The owner's records; each wins over the catalogue field by field. */
+    overrides: z.array(catalogueModelSchema).default([]),
+  })
+  .strict();
+
 export const modelsSchema = z
   .object({
     overrides: z.record(z.string(), z.string()).prefault({}),
+    catalogue: modelCatalogueSchema.prefault({}),
   })
   .passthrough();
 

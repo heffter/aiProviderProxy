@@ -15,6 +15,7 @@ import {
   type RoutingRequest,
 } from '../../src/routing/engine.js';
 import { buildModelRegistry } from '../../src/models/builtin.js';
+import { shippedModelRegistry } from '../../src/models/shipped.js';
 import { ModelRegistry } from '../../src/models/registry.js';
 import { defaultConfig } from '../../src/config/schema.js';
 
@@ -179,18 +180,79 @@ describe('capability-preserving candidate filter', () => {
     expect(d!.fallbacks.map((c) => c.model)).toEqual(['glm-4.7']);
   });
 
-  it('keeps unregistered fallbacks (unknown capabilities are not over-filtered)', () => {
-    const d = planRoute(
-      req({ requiredCapabilities: ['reasoning'] }),
-      ctx({
-        mode: 'cascade',
-        cascade: { models: ['glm-5.2', 'claude-opus-4-5'] },
+  it('drops a fallback it has no record of when the request needs a capability (Task 109)', () => {
+    const plan = (required: RoutingRequest['requiredCapabilities']) =>
+      planRoute(
+        req({ requiredCapabilities: required }),
+        ctx({
+          mode: 'cascade',
+          // This registry holds GLM and Ergo only: the Claude model is
+          // unknown to it.
+          cascade: { models: ['glm-5.2', 'claude-opus-4-5'] },
+        }),
+      );
+    expect(plan(['reasoning'])!.fallbacks).toEqual([]);
+    // With nothing required, nothing is filtered.
+    expect(plan([])!.fallbacks.map((c) => c.provider)).toEqual(['anthropic']);
+  });
+
+  it('does not choose a tier or cascade model that cannot serve the request (Task 109)', () => {
+    const shipped = shippedModelRegistry();
+    const withShipped = (routing: Record<string, unknown>) => ({
+      ...ctx(routing),
+      registry: shipped,
+    });
+    // glm-5.2 takes no images; the request carries one.
+    const tiered = planRoute(
+      req({
+        requestedModel: 'claude-sonnet-5-5',
+        requiredCapabilities: ['vision'],
+      }),
+      withShipped({
+        mode: 'complexity',
+        complexity: {
+          enabled: true,
+          simple: 'glm-5.2',
+          moderate: 'glm-5.2',
+          complex: 'glm-5.2',
+        },
       }),
     );
-    // The Claude model is not in the built-in registry -> kept despite the
-    // reasoning requirement (unknown capabilities are never over-filtered).
-    expect(d!.fallbacks).toHaveLength(1);
-    expect(d!.fallbacks[0].provider).toBe('anthropic');
+    expect(tiered!.primary.model).toBe('claude-sonnet-5-5');
+    expect(tiered!.reason).toMatch(/:capability$/);
+    const cascaded = planRoute(
+      req({
+        requestedModel: 'claude-sonnet-5-5',
+        requiredCapabilities: ['vision'],
+      }),
+      withShipped({
+        mode: 'cascade',
+        cascade: { models: ['glm-5.2', 'claude-haiku-5-5', 'glm-4.7'] },
+      }),
+    );
+    expect(cascaded!.primary.model).toBe('claude-haiku-5-5');
+    expect(cascaded!.fallbacks).toEqual([]);
+    // Without the image the configured order stands.
+    const plain = planRoute(
+      req({ requestedModel: 'claude-sonnet-5-5' }),
+      withShipped({
+        mode: 'cascade',
+        cascade: { models: ['glm-5.2', 'claude-haiku-5-5', 'glm-4.7'] },
+      }),
+    );
+    expect(plain!.primary.model).toBe('glm-5.2');
+    expect(plain!.fallbacks.map((c) => c.model)).toEqual([
+      'claude-haiku-5-5',
+      'glm-4.7',
+    ]);
+  });
+
+  it('never replaces the model the client asked for (Task 109)', () => {
+    const d = planRoute(
+      req({ requestedModel: 'glm-5.2', requiredCapabilities: ['vision'] }),
+      { ...ctx({ mode: 'passthrough' }), registry: shippedModelRegistry() },
+    );
+    expect(d!.primary.model).toBe('glm-5.2');
   });
 
   it('knownUnsupported is false for an unregistered record', () => {

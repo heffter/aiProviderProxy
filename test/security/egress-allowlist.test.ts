@@ -80,6 +80,10 @@ describe('egress allowlist', () => {
         ['cache', 'stats'],
         ['mesh', 'status'],
         ['policy', 'replay'],
+        // Task 109: reading the model catalogue contacts nobody; only
+        // `models refresh` does (test/cli/models-cli.test.ts).
+        ['models', 'status'],
+        ['doctor'],
       ];
       for (const argv of commands) {
         await runCli(argv, { io: noop, configFile: cfg });

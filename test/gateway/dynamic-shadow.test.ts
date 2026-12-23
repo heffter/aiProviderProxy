@@ -34,7 +34,7 @@ const snapshot: PriceSnapshot = {
     'openai/gpt-5-mini': per(0.25, 2),
     'openai/gpt-5': per(1.25, 10),
     'google/gemini-2.5-flash': per(0.3, 2.5),
-    'deepseek/deepseek-chat': per(0.05, 0.2),
+    'deepseek/deepseek-v4-flash': per(0.05, 0.2),
   },
 };
 const pricing: PriceSource = {
@@ -68,6 +68,18 @@ function setup(
 ) {
   const config = attestNoTraining(defaultConfig());
   config.routing.dynamic.mode = 'shadow';
+  // Task 109: gpt-5-mini stands in for "a cheap keyed model" here. It is no
+  // longer in the shipped catalogue, so the test declares it, the way an
+  // owner would in models.catalogue.overrides.
+  config.models.catalogue.overrides.push({
+    provider: 'openai',
+    id: 'gpt-5-mini',
+    capabilities: {
+      tools: 'supported',
+      vision: 'supported',
+      reasoning: 'supported',
+    },
+  });
   tweak(config);
   const sent: TransportRequest[] = [];
   const transport: Transport = async (req) => {
@@ -99,6 +111,8 @@ function setup(
     session: string | undefined,
     text = 'fix the typo in README',
     extra: Record<string, string> = {},
+    /** Merged into the body; `{ tools: undefined }` sends no tool. */
+    bodyExtra: Record<string, unknown> = {},
   ) =>
     gateway.handle({
       method: 'POST',
@@ -114,6 +128,7 @@ function setup(
         max_tokens: 64,
         tools: [{ name: 'Edit', input_schema: { type: 'object' } }],
         messages: [{ role: 'user', content: text }],
+        ...bodyExtra,
       }),
     });
   const records = (): ShadowRecord[] =>
@@ -166,6 +181,49 @@ describe('dynamic routing shadow mode', () => {
       id: 'anthropic/claude-opus-5-5',
       usd: null,
     });
+  });
+
+  it('never proposes a model the catalogue does not hold (Task 109)', async () => {
+    // Without the owner record the fixture adds, gpt-5-mini is a name in
+    // the quality table that no catalogue layer knows: it has a price and
+    // a key, and is still not an option.
+    const exhausted = {
+      'anthropic-ratelimit-unified-5h-utilization': '1.0',
+      'anthropic-ratelimit-unified-5h-status': 'rejected',
+    };
+    const { send, records } = setup(exhausted, (c) => {
+      c.models.catalogue.overrides = [];
+    });
+    await send('warm');
+    await send('next');
+    const rec = records().find((r) => r.sessionId === 'next');
+    expect(rec?.options.some((o) => o.id === 'openai/gpt-5-mini')).toBe(false);
+    expect(rec?.choice).not.toBe('openai/gpt-5-mini');
+    // Also for a request that needs nothing of its model: no tool, no
+    // image. Being unknown is enough.
+    await send('bare', 'fix the typo in README', {}, { tools: undefined });
+    const bare = records().find((r) => r.sessionId === 'bare');
+    expect(bare).toBeDefined();
+    expect(bare?.options.some((o) => o.id === 'openai/gpt-5-mini')).toBe(false);
+
+    // A record that says the model takes no tools keeps it out of these
+    // requests, which carry a tool. (With the fixture's record, which says
+    // it takes tools, the tests above see it chosen.)
+    const noTools = setup(exhausted, (c) => {
+      c.models.catalogue.overrides = [
+        {
+          provider: 'openai',
+          id: 'gpt-5-mini',
+          capabilities: { tools: 'unsupported' },
+        },
+      ];
+    });
+    await noTools.send('warm');
+    await noTools.send('plain');
+    const plain = noTools.records().find((r) => r.sessionId === 'plain');
+    expect(plain?.options.some((o) => o.id === 'openai/gpt-5-mini')).toBe(
+      false,
+    );
   });
 
   describe('the same model on another platform (Task 107)', () => {
@@ -254,7 +312,7 @@ describe('dynamic routing shadow mode', () => {
       },
       (c) => {
         c.routing.dynamic.qualityTiers = {
-          'deepseek/deepseek-chat': {
+          'deepseek/deepseek-v4-flash': {
             tier: 'fast',
             tools: true,
             vision: true,
@@ -271,7 +329,7 @@ describe('dynamic routing shadow mode', () => {
     expect(none?.choice).toBe('openai/gpt-5-mini');
     expect(none?.options.some((o) => o.id.startsWith('deepseek/'))).toBe(false);
     const oss = records().find((r) => r.sessionId === 'oss');
-    expect(oss?.choice).toBe('deepseek/deepseek-chat');
+    expect(oss?.choice).toBe('deepseek/deepseek-v4-flash');
   });
 
   it('never offers a provider without a no-training record (Task 80)', async () => {
@@ -282,7 +340,7 @@ describe('dynamic routing shadow mode', () => {
       },
       (c) => {
         c.routing.dynamic.qualityTiers = {
-          'deepseek/deepseek-chat': {
+          'deepseek/deepseek-v4-flash': {
             tier: 'fast',
             tools: true,
             vision: true,

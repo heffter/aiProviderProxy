@@ -96,6 +96,8 @@ import {
   quotaReport,
   savingsReport,
   shadowLines,
+  catalogueLines,
+  type CatalogueStats,
   type Report,
 } from './operator.js';
 import {
@@ -184,6 +186,17 @@ import { resolveSecret } from '../config/credentials.js';
 import { projectFromHeader } from '../routing/data-region.js';
 import { readHistory } from '../ops/dashboard/data.js';
 import { resolveModel } from '../models/index.js';
+import {
+  CATALOGUE_FILE,
+  CatalogueRefreshError,
+  catalogueInEffect,
+  fetchCatalogue,
+  saveStoredCatalogue,
+  type CatalogueFetch,
+} from '../models/catalogue-store.js';
+import { catalogueAgeDays } from '../models/catalogue.js';
+import { routingTableGaps } from '../routing/table-check.js';
+import { defaultEgressFetch } from '../net/egress.js';
 
 /** Commands available on the new CLI surface. */
 export const COMMANDS = [
@@ -197,6 +210,7 @@ export const COMMANDS = [
   'budget',
   'quota',
   'doctor',
+  'models',
   'mesh',
   'service',
   'migrate-from-relayplane',
@@ -238,6 +252,10 @@ export interface CliDeps {
   homeDir?: string;
   cwd?: string;
   appData?: string;
+  /** The download for `aipp models refresh`; injected in tests (Task 109). */
+  catalogueFetch?: CatalogueFetch;
+  /** The clock for `aipp models`; injected in tests. */
+  now?: () => Date;
   /** HTTP to the running gateway for `aipp replay-eval`; injected in tests. */
   fetchImpl?: typeof fetch;
   /** Streams and fetch for `aipp mcp`; injected in tests (Task 74.3). */
@@ -383,6 +401,7 @@ function helpText(): string {
     '  savings [--days n]        Naive routing savings, overall and per session',
     '  overflow [--json]         Live overflow: sessions moved, requests, spend vs cap',
     '  doctor                    Check versions, exposure, durability and credentials',
+    '  models status|refresh     The model catalogue: what is known, or fetch it anew (--dry-run)',
     '  mesh status|on|off        Toggle the local mesh learning store',
     '  connect claude|codex      Point Claude Code or Codex at aipp (--status, --project, --base-url)',
     '  disconnect claude|codex   Put back what the tool used before connect',
@@ -773,6 +792,112 @@ function printReport(io: CliIO, report: Report): number {
   return report.warnings > 0 ? 1 : 0;
 }
 
+/** The model catalogue in effect, summarised for the operator (Task 109). */
+function catalogueStats(config: Config, now: Date): CatalogueStats {
+  const { catalogue } = catalogueInEffect(
+    dataFile(CATALOGUE_FILE),
+    config.models.catalogue.overrides,
+  );
+  return {
+    models: catalogue.models.size,
+    generatedAt: catalogue.generatedAt,
+    ageDays: catalogueAgeDays(catalogue.generatedAt, now.getTime()),
+    maxAgeDays: config.models.catalogue.maxAgeDays,
+    sources: catalogue.sources,
+    problems: catalogue.problems.map((p) => p.message),
+    unknownNames: [
+      ...new Set(
+        [
+          ...routingTableGaps(catalogue),
+          // The owner's own equivalents are checked like the shipped ones.
+          ...routingTableGaps(catalogue, {
+            crossProvider: config.routing.crossProviderCascade.modelMapping,
+          }),
+        ].map((g) => g.model),
+      ),
+    ].sort(),
+  };
+}
+
+const MODELS_USAGE =
+  'usage: aipp models status|refresh [--dry-run] [--snapshot <file>]';
+
+/**
+ * `aipp models` (Task 109): show the model catalogue in effect, or fetch
+ * it anew from `models.catalogue.refreshUrl`. A refresh contacts that one
+ * endpoint and nothing else; `--dry-run` downloads and checks but writes
+ * nothing. The gateway reads the new file at its next start.
+ */
+async function cmdModels(
+  args: string[],
+  io: CliIO,
+  file: string,
+  deps: CliDeps,
+): Promise<number> {
+  try {
+    const { config } = loadConfig(file);
+    const now = deps.now?.() ?? new Date();
+    const settings = config.models.catalogue;
+    if (args[0] === 'status') {
+      const stats = catalogueStats(config, now);
+      let warnings = 0;
+      const warned: string[] = [];
+      const lines = catalogueLines(stats, (text) => {
+        warnings += 1;
+        warned.push(`  WARN ${text}`);
+      });
+      io.out('Model catalogue');
+      for (const line of [lines[0], ...warned, ...lines.slice(1)]) {
+        io.out(line);
+      }
+      io.out(`  sources: ${stats.sources.join('; ')}`);
+      io.out(`  refresh endpoint: ${settings.refreshUrl} (${settings.format})`);
+      return warnings > 0 ? 1 : 0;
+    }
+    if (args[0] !== 'refresh') {
+      io.err(MODELS_USAGE);
+      return 2;
+    }
+    const path = dataFile(CATALOGUE_FILE);
+    const { catalogue } = catalogueInEffect(path, []);
+    const fetched = await fetchCatalogue({
+      url: settings.refreshUrl,
+      format: settings.format,
+      ...(settings.sha256 ? { pin: settings.sha256 } : {}),
+      currentCount: catalogue.models.size,
+      now,
+      fetch:
+        deps.catalogueFetch ?? ((url, init) => defaultEgressFetch()(url, init)),
+    });
+    io.out(`${fetched.models.length} model(s) from ${settings.refreshUrl}`);
+    io.out(`SHA-256 of the download: ${fetched.sourceSha256}`);
+    if (args.includes('--dry-run')) {
+      io.out('dry run: nothing was written');
+      return 0;
+    }
+    // For maintainers: the same records as a file to ship with the program
+    // (src/models/catalogue-snapshot.json). The catalogue in use is not
+    // touched.
+    const snapshot = flagValue(args, '--snapshot');
+    if (snapshot) {
+      const { sha256: _sum, sourceSha256: _source, ...shippable } = fetched;
+      writeFileSync(snapshot, JSON.stringify(shippable, null, 1) + '\n');
+      io.out(`snapshot written to ${snapshot}`);
+      return 0;
+    }
+    saveStoredCatalogue(path, fetched);
+    io.out(`written to ${path}; the gateway reads it at its next start`);
+    return 0;
+  } catch (err) {
+    if (err instanceof CatalogueRefreshError) {
+      io.err(`error: ${err.message}; the catalogue in use is unchanged`);
+      return 1;
+    }
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  }
+}
+
 /**
  * `aipp doctor` (Task 41): versions, network exposure, durability, egress
  * guard, credential modes and the spend guarantee scope. Exits 1 when it
@@ -815,6 +940,7 @@ function cmdDoctor(io: CliIO, file: string): number {
           .map((id) => ({ id, disabled: disabled.has(id) })),
         keyEnv: PROVIDER_KEY_ENV,
         pricing: pricing.stats(),
+        catalogue: catalogueStats(config, new Date()),
         policyLoaded:
           config.routing.policy.enforce && loadPolicyFile() !== null,
         stateFiles: unrestrictedStateFiles(configHome()),
@@ -2258,6 +2384,8 @@ export async function runCli(
       return cmdCouncilEval(args, io, file, deps);
     case 'doctor':
       return cmdDoctor(io, file);
+    case 'models':
+      return cmdModels(args, io, file, deps);
     case 'alerts':
       return cmdAlerts(args, io, file);
     case 'cache':
