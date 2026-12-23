@@ -119,6 +119,67 @@ value that is not one of the three, the platform is detected. The install
 hint is printed to stderr. `aipp service install` and `uninstall` do the
 install for you; see [connect.md](connect.md).
 
+## Stopping and restarting the gateway
+
+A stop is orderly when the process receives a stop signal: `Ctrl+C`
+(SIGINT) in its terminal on any platform, SIGTERM from `systemctl stop`,
+`launchctl` or `kill`, `Ctrl+Break` on Windows, or its terminal closing.
+The gateway then:
+
+1. Stops accepting connections, on the gateway port and on the Claude Code
+   proxy port. A request that still arrives on a kept-alive connection is
+   answered `503` with `connection: close` and `retry-after: 1`.
+2. Waits for the requests that are running, up to
+   `server.shutdownGraceSeconds` (30 by default). It logs
+   `shutdown: waiting up to 30 s for N running request(s)`.
+3. Cuts the requests that are still running after that time
+   (`shutdown: cutting N request(s) that did not finish in time`). A cut
+   stream is recorded like one whose client left: outcome
+   `client_cancelled`, with the output estimated from what was relayed.
+4. Only then writes out the remaining usage events, sends a last batch to
+   Tokemetry and closes its databases.
+
+A second stop signal during step 2 ends the wait and goes to step 3; it does
+not skip step 4. With `shutdownGraceSeconds: 0` running requests are cut at
+once.
+
+What a stream that is cut, or a request that arrives during the restart,
+looks like to the client:
+
+- **A request that finished inside the grace period** is complete and fully
+  recorded. Nothing is visible to the client.
+- **A stream cut at the end of the grace period** ends without its final
+  event and the connection closes. Claude Code and Codex show this as an
+  interrupted response; what was generated up to then was billed by the
+  provider and is recorded as an estimate.
+- **A new request while the gateway is stopping or down.** Through the
+  Claude Code proxy, the request gets `502` (`the aipp gateway is not answering`) or `503` while the old process is still draining, and a refused
+  connection between the old process exiting and the new one listening. A
+  client that talks to the gateway port directly gets a refused connection
+  in both cases. Claude Code retries failed requests by itself; whether its
+  retries outlast the restart depends on how long the restart takes, which
+  has not been measured.
+
+So the smooth way to restart with a Claude Code session open is to do it
+between turns: an idle session has no request running and loses nothing.
+
+**Kills are not stops.** `kill -9`, `taskkill /F`, PowerShell's
+`Stop-Process`, and ending the Windows Scheduled Task all terminate the
+process without a signal: nothing above runs. Events already recorded are
+safe, because each is committed to the outbox database before it is
+exported. What is lost is the final usage event of every stream running at
+that moment; its budget reservation stays open and is counted at its
+reserved amount. On Windows there is currently no way for another process
+to stop the gateway in an orderly way; use `Ctrl+C` in the gateway's own
+terminal when one exists.
+
+The service definitions that `aipp service template` prints give the
+gateway 60 seconds to stop before it is killed (`TimeoutStopSec` for
+systemd, `ExitTimeOut` for launchd; launchd's own default of 20 seconds
+would be too short). Raise that value in the installed file when you raise
+`server.shutdownGraceSeconds` above about 45. Docker waits 10 seconds by
+default: run it with `--stop-timeout` or lower the grace period.
+
 ## `aipp tokemetry status|dlq|backfill`
 
 ```bash

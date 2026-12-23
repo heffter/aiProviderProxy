@@ -299,6 +299,19 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Graceful shutdown (Task 105). On a stop signal the gateway now refuses
+  new requests, waits up to `server.shutdownGraceSeconds` (30) for the
+  running ones, cuts what is left, and only then drains its sinks, sends the
+  last Tokemetry batch and closes its databases. Before, the databases were
+  closed while streams were still running: their final usage events were
+  lost and their budget reservations stayed open. The Claude Code proxy no
+  longer cuts its running requests the moment a stop begins. A second stop
+  signal ends the wait instead of killing the process mid-shutdown.
+  `Ctrl+Break` and a closing terminal now stop the gateway in the same
+  orderly way. The systemd and launchd service definitions allow 60 seconds
+  for the stop. **Visible change:** stopping a gateway with a stream running
+  now takes up to 30 seconds instead of returning at once.
+
 - Upstream timeouts and failed streams (Task 104).
   - **Timeouts are enforced.** Each provider has four: `connectMs` (10 s),
     `firstByteMs` (300 s; Ollama 600 s), `requestMs` (600 s) and

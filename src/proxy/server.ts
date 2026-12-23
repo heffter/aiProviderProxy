@@ -86,6 +86,16 @@ export interface ClaudeProxyOptions {
 /** A running proxy. */
 export interface ClaudeProxy {
   listen(): Promise<{ host: string; port: number }>;
+  /**
+   * Accept no new connections; requests already being relayed continue
+   * (Task 105).
+   */
+  stopAccepting(): void;
+  /** Requests being relayed right now, to the gateway or to Anthropic. */
+  activeRequests(): number;
+  /** Resolves when no request is being relayed. */
+  whenIdle(): Promise<void>;
+  /** Close everything, cutting what is still open. */
   close(): Promise<void>;
 }
 
@@ -158,12 +168,36 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
   }
   const guardedLookup = createGuardedLookup();
 
+  // Requests being relayed (Task 105). An upgraded (WebSocket) connection
+  // and a blind tunnel are not requests with an end, and are not counted.
+  let active = 0;
+  let idleWaiters: Array<() => void> = [];
+  /** Settles when the listener has closed; set by the first stop. */
+  let listenerClosed: Promise<void> | undefined;
+  const closeListener = (): Promise<void> => {
+    listenerClosed ??= new Promise<void>((resolve) => {
+      outer.close(() => resolve());
+    });
+    return listenerClosed;
+  };
+
   /** Relay a request decrypted from an intercepted connection. */
   function relay(
     host: string,
     req: http.IncomingMessage,
     res: http.ServerResponse,
   ): void {
+    active += 1;
+    res.once('close', () => {
+      active -= 1;
+      if (active === 0) {
+        const waiters = idleWaiters;
+        idleWaiters = [];
+        for (const wake of waiters) {
+          wake();
+        }
+      }
+    });
     const path = (req.url ?? '/').split('?')[0];
     const toGateway = req.method === 'POST' && GATEWAY_PATHS.has(path);
     const onResponse = (up: http.IncomingMessage) => {
@@ -390,6 +424,16 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
           resolve({ host: a.address, port: a.port });
         });
       }),
+    stopAccepting: () => {
+      void closeListener();
+    },
+    activeRequests: () => active,
+    whenIdle: () =>
+      active === 0
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            idleWaiters.push(resolve);
+          }),
     close: () =>
       new Promise((resolve) => {
         for (const s of tunnels) {
@@ -398,7 +442,9 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
         for (const s of inner.values()) {
           s.close();
         }
-        outer.close(() => resolve());
+        // Resolves once the last connection is gone, also when the
+        // listener was already closed by stopAccepting.
+        void closeListener().then(resolve);
       }),
   };
 }

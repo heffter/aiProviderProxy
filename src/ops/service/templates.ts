@@ -23,6 +23,16 @@ export interface ServiceTemplateInput {
 
 const SERVICE_NAME = 'aiproviderproxy';
 
+/**
+ * How long the service manager waits after asking the gateway to stop
+ * before it kills it, in seconds (Task 105). It has to cover
+ * `server.shutdownGraceSeconds` (30 by default) plus the final flush.
+ * launchd's own default is 20 seconds, which would kill a gateway that is
+ * still waiting for running requests. Raise it in the installed file when
+ * the grace period is raised.
+ */
+export const SERVICE_STOP_TIMEOUT_SECONDS = 60;
+
 /** Detect the service platform for the current OS. */
 export function detectPlatform(
   platform: NodeJS.Platform = process.platform,
@@ -44,6 +54,7 @@ export function systemdUnit(input: ServiceTemplateInput): string {
     `ExecStart=${input.nodePath} ${input.cliPath} start`,
     'Restart=on-failure',
     'RestartSec=5',
+    `TimeoutStopSec=${SERVICE_STOP_TIMEOUT_SECONDS}`,
     ...(input.user ? [`User=${input.user}`] : []),
     '',
     '[Install]',
@@ -71,6 +82,8 @@ export function launchdPlist(input: ServiceTemplateInput): string {
     '  <true/>',
     '  <key>KeepAlive</key>',
     '  <true/>',
+    '  <key>ExitTimeOut</key>',
+    `  <integer>${SERVICE_STOP_TIMEOUT_SECONDS}</integer>`,
     '</dict>',
     '</plist>',
     '',

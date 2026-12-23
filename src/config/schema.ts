@@ -74,6 +74,13 @@ export const serverSchema = z
      * A cross-site browser form or no-cors fetch cannot send that type.
      */
     requireJsonContentType: z.boolean().default(true),
+    /**
+     * How long a stopping gateway waits for running requests to finish, in
+     * seconds (Task 105). New requests are refused at once; after this time
+     * the remaining ones are cut. 0 cuts them immediately. A second stop
+     * signal ends the wait early.
+     */
+    shutdownGraceSeconds: z.number().int().min(0).max(3600).default(30),
   })
   .passthrough();
 

@@ -33,7 +33,8 @@ Ground rules kept overnight:
 | 101  | Done. Conformance suite over nine translated routes and a generated coverage matrix; it found and fixed silent losses on the Gemini, Ollama and Messages translators.                                                         | `faf7ebd`            |
 | 102  | Done. Unpriced models are priced at a fallback, streamed chat reports usage, cache writes are estimated, the overflow cap reserves, the unused reset is gone, and totals follow other processes.                              | `0d0c5d9`            |
 | 103  | Done. Tokemetry export retries by age instead of five attempts, dead events can be redriven, the outbox is purged, and claims are leased.                                                                                     | `6e91f4e`            |
-| 104  | Done. Upstream timeouts are enforced and configurable, a timed-out request is not sent twice, a stream that fails ends with an error event and a cut connection, and success is recorded when the stream ends.                | this commit          |
+| 104  | Done. Upstream timeouts are enforced and configurable, a timed-out request is not sent twice, a stream that fails ends with an error event and a cut connection, and success is recorded when the stream ends.                | `0ccdb0e`            |
+| 105  | Done. A stop waits for running requests (30 s by default), then cuts them, and closes the stores only afterwards; the proxy drains too; a second signal ends the wait.                                                        | this commit          |
 
 ## Decisions taken
 
@@ -459,6 +460,39 @@ Ground rules kept overnight:
   string built by concatenation before every search. The splitter now keeps
   the unfinished frame in pieces and searches only the new chunk.
 
+### Task 105: graceful shutdown
+
+- **Grace period 30 seconds, configurable (`server.shutdownGraceSeconds`,
+  0 to 3600).** Thirty seconds is the usual default of the things that stop
+  services (Kubernetes; systemd allows 90). It lets ordinary requests
+  finish. It does not let a long agent turn finish, and no fixed number
+  would; waiting minutes makes every restart slow. Common practice for Node
+  servers is exactly this shape: stop accepting, close idle connections,
+  wait with a deadline, then close the rest.
+- **A second stop signal ends the wait but still flushes.** Before, the
+  second Ctrl+C had no handler and killed the process in the middle of the
+  shutdown.
+- **A cut stream is recorded as `client_cancelled`.** It goes through the
+  same path as a client that left: the upstream call is aborted and the
+  output is estimated from what was relayed. The outcome name is not exact
+  (the gateway left, not the client); a separate outcome would be a new
+  value in the Tokemetry contract, so I did not add one.
+- **Requests are counted until their handler has finished, not until the
+  socket closes.** For a stream the handler finishes after the usage event
+  was handed to the sinks, which is the thing a shutdown has to wait for.
+- **The proxy stops accepting but keeps its running requests.** It used to
+  destroy every tunnel as the first step of a stop. Upgraded (WebSocket)
+  connections and tunnels to other hosts have no end to wait for; they are
+  closed after the grace period.
+- **New requests during the wait get 503 with `connection: close`** on a
+  kept-alive connection, and a refused connection otherwise. I did not keep
+  the listener open to answer 503 to everyone: a refused connection is what
+  a client sees a second later anyway, and closing the listener is what
+  lets the next process bind the port.
+- **Also handled: Ctrl+Break and a closing terminal** (SIGBREAK, SIGHUP).
+- **The service templates now allow 60 s to stop.** launchd's default is
+  20 s, less than the grace period.
+
 ## Waiting for the owner
 
 - **Live check of Gemini tool calls (Task 98).** One Claude Code or Codex
@@ -492,6 +526,18 @@ Ground rules kept overnight:
   `content-type: application/json` gets 415 (Task 93).
 
 ## Open concerns
+
+- **On Windows nothing but Ctrl+C stops the gateway in an orderly way**
+  (found in Task 105). `Stop-Process`, `taskkill /F` and ending the
+  Scheduled Task kill the process with no signal, so the new drain does not
+  run and the final usage event of each running stream is lost, as before.
+  This is how the gateway on this machine is restarted today. The fix is a
+  stop command that asks the running gateway to stop over its management
+  API; tracked as Task 128.
+- **Claude Code's behaviour across a restart is not measured** (Task 105).
+  The documentation says what the gateway does; how many times Claude Code
+  retries a 502 or a refused connection, and for how long, I did not test,
+  because that needs a restart of the live gateway.
 
 - **Client SDKs retry a timeout themselves** (Task 104, not changed). The
   gateway no longer sends a timed-out request twice, but it answers 500, and

@@ -11,6 +11,8 @@ import {
   windowsScheduledTask,
   installHint,
 } from '../../src/ops/service/index.js';
+import { SERVICE_STOP_TIMEOUT_SECONDS } from '../../src/ops/service/templates.js';
+import { configSchema } from '../../src/config/schema.js';
 
 const input = {
   nodePath: '/usr/bin/node',
@@ -32,6 +34,19 @@ describe('service templates', () => {
     expect(unit).toContain('[Service]');
     expect(unit).toContain('/usr/bin/node /opt/aipp/dist/cli/aipp.js start');
     expect(unit).toContain('Restart=on-failure');
+  });
+
+  it('gives the gateway time to drain before it is killed (Task 105)', () => {
+    // Longer than the default grace period of 30 s, with room to flush.
+    expect(SERVICE_STOP_TIMEOUT_SECONDS).toBeGreaterThan(
+      configSchema.parse({}).server.shutdownGraceSeconds,
+    );
+    expect(systemdUnit(input)).toContain(
+      `TimeoutStopSec=${SERVICE_STOP_TIMEOUT_SECONDS}`,
+    );
+    expect(launchdPlist(input)).toContain(
+      `<key>ExitTimeOut</key>\n  <integer>${SERVICE_STOP_TIMEOUT_SECONDS}</integer>`,
+    );
   });
 
   it('launchd plist keeps the gateway alive at load', () => {

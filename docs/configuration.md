@@ -53,14 +53,15 @@ The gateway's listen address and access token. Binding to a non-loopback host
 requires a token; see [operator.md](operator.md) for which routes the token
 protects.
 
-| Field                           | Default       | Meaning                                                                                                                                                                        |
-| ------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `server.port`                   | `4100`        | Listen port (1-65535).                                                                                                                                                         |
-| `server.host`                   | `"127.0.0.1"` | Listen host.                                                                                                                                                                   |
-| `server.accessToken`            | `null`        | Gateway access token: a credential reference (preferred) or an inline string (deprecated). `null` means no token.                                                              |
-| `server.allowedHosts`           | `[]`          | Extra names accepted in the `Host` header of a loopback-bound gateway, besides `127.0.0.1`, `localhost` and `::1`. Any other name is refused with 403 (DNS-rebinding defence). |
-| `server.allowedOrigins`         | `[]`          | Browser origins (`scheme://host[:port]`) allowed to call the gateway. A request carrying any other `Origin` than the gateway's own is refused with 403.                        |
-| `server.requireJsonContentType` | `true`        | POST requests must send `content-type: application/json`; anything else is refused with 415.                                                                                   |
+| Field                           | Default       | Meaning                                                                                                                                                                                                        |
+| ------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server.port`                   | `4100`        | Listen port (1-65535).                                                                                                                                                                                         |
+| `server.host`                   | `"127.0.0.1"` | Listen host.                                                                                                                                                                                                   |
+| `server.accessToken`            | `null`        | Gateway access token: a credential reference (preferred) or an inline string (deprecated). `null` means no token.                                                                                              |
+| `server.allowedHosts`           | `[]`          | Extra names accepted in the `Host` header of a loopback-bound gateway, besides `127.0.0.1`, `localhost` and `::1`. Any other name is refused with 403 (DNS-rebinding defence).                                 |
+| `server.allowedOrigins`         | `[]`          | Browser origins (`scheme://host[:port]`) allowed to call the gateway. A request carrying any other `Origin` than the gateway's own is refused with 403.                                                        |
+| `server.requireJsonContentType` | `true`        | POST requests must send `content-type: application/json`; anything else is refused with 415.                                                                                                                   |
+| `server.shutdownGraceSeconds`   | `30`          | How long a stopping gateway waits for running requests before it cuts them (0-3600). `0` cuts at once. A second stop signal ends the wait. See [operator.md](operator.md#stopping-and-restarting-the-gateway). |
 
 See [operator.md](operator.md#http-routes).
 

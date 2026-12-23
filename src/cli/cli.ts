@@ -296,17 +296,54 @@ async function defaultStartGateway(
   const { host, port } = await runtime.listen();
   io.out(`aiproviderproxy gateway listening on http://${host}:${port}`);
   // Resolve only after an orderly shutdown completes.
-  return new Promise<number>((resolve) => {
-    let shuttingDown = false;
+  await stopOnSignal(runtime);
+  return 0;
+}
+
+/**
+ * The signals that stop the gateway. `SIGINT` is Ctrl+C. `SIGTERM` is what
+ * service managers send; Windows has no such signal. `SIGBREAK` is
+ * Ctrl+Break on Windows. `SIGHUP` is the terminal closing; on Windows the
+ * process is then killed about ten seconds later whatever it does.
+ */
+export const STOP_SIGNALS = [
+  'SIGINT',
+  'SIGTERM',
+  'SIGBREAK',
+  'SIGHUP',
+] as const;
+
+/**
+ * Stop the runtime on the first stop signal and resolve when the shutdown
+ * is complete (Task 105). A second signal ends the wait for running
+ * requests; it does not skip the flush. Before, the second signal had no
+ * handler and killed the process mid-shutdown.
+ *
+ * @param runtime What to stop.
+ * @param signals Where the signals come from; `process` unless a test
+ *   passes its own emitter.
+ */
+export function stopOnSignal(
+  runtime: { stop(options?: { force?: boolean }): Promise<void> },
+  signals: Pick<NodeJS.Process, 'on' | 'off'> = process,
+): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let received = 0;
     const stop = (): void => {
-      if (shuttingDown) {
-        return;
-      }
-      shuttingDown = true;
-      void runtime.stop().finally(() => resolve(0));
+      received += 1;
+      void runtime
+        .stop({ force: received > 1 })
+        .catch(() => undefined)
+        .then(() => {
+          for (const signal of STOP_SIGNALS) {
+            signals.off(signal, stop);
+          }
+          resolve();
+        });
     };
-    process.once('SIGINT', stop);
-    process.once('SIGTERM', stop);
+    for (const signal of STOP_SIGNALS) {
+      signals.on(signal, stop);
+    }
   });
 }
 

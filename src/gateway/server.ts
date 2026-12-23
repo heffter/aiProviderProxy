@@ -1038,6 +1038,10 @@ export class Gateway {
    */
   private historySummarizer?: HistorySummarizer;
   private server?: Server;
+  /** Set by {@link beginShutdown}: new requests are refused (Task 105). */
+  private draining = false;
+  /** One promise per request being handled; each resolves, never rejects. */
+  private readonly inFlight = new Set<Promise<void>>();
 
   constructor(deps: GatewayDeps) {
     this.deps = deps;
@@ -5660,11 +5664,39 @@ export class Gateway {
   async listen(): Promise<{ host: string; port: number }> {
     const { host, port } = this.deps.config.server;
     this.server = createServer((req, res) => {
+      // Task 105: a stopping gateway takes no new work. Connections are no
+      // longer accepted, but a request can still arrive on one that was kept
+      // alive; `connection: close` makes the client open a new one, which
+      // reaches the next process.
+      if (this.draining) {
+        // Counted until it is written out, so the shutdown does not cut
+        // the connection under the refusal.
+        this.track(new Promise((resolve) => res.once('close', resolve)));
+        req.resume();
+        res.writeHead(503, {
+          'content-type': 'application/json',
+          connection: 'close',
+          'retry-after': '1',
+        });
+        res.end(
+          JSON.stringify(
+            anthropicError('api_error', 'aipp is restarting; retry shortly'),
+          ),
+        );
+        return;
+      }
       // Abort the upstream request if the client hangs up before we respond.
       const controller = new AbortController();
       res.on('close', () => {
         if (!res.writableEnded) {
           controller.abort();
+        }
+        // Task 105: while stopping, a connection whose response is done is
+        // closed instead of kept alive. Done here and not when the handler
+        // returns: only now has Node attached the next queued response, if
+        // there is one, so its connection no longer looks idle.
+        if (this.draining) {
+          this.server?.closeIdleConnections();
         }
       });
       // Task 93: refuse browser-borne requests (cross-site POST, DNS
@@ -5692,47 +5724,52 @@ export class Gateway {
       // Task 47: a ChatGPT-login Codex's own traffic is forwarded as raw
       // bytes (its bodies are compressed), so it skips the text intake.
       if (isCodexPath(req.url ?? '')) {
+        this.track(new Promise((resolve) => res.once('close', resolve)));
         this.codexPassthrough(req, res, maxBytes);
         return;
       }
       // Bounded, Buffer-based intake (Task 27): the cap is enforced while the
       // body streams in, and chunks are decoded once so split multi-byte
       // characters survive.
-      void readRequestBody(req, maxBytes, req.headers['content-length'])
-        .then((read) => {
-          if (!read.ok) {
-            rejectOversizedBody(req, res, read.reason);
-            return;
-          }
-          const request = {
-            method: req.method ?? 'GET',
-            url: req.url ?? '/',
-            headers: req.headers as Record<string, string>,
-            body: read.body,
-            signal: controller.signal,
-          };
-          return this.handle(request).then((response) =>
-            // Fixture recording (subtask 1.3) sits here, at the client
-            // boundary, so it observes the exchange the client actually had.
-            // It returns the same object untouched unless
-            // AIPP_RECORD_FIXTURES is set.
-            writeResponse(
+      // Tracked to its end (Task 105): for a stream that is after the
+      // usage event was emitted, which is what a shutdown waits for.
+      this.track(
+        readRequestBody(req, maxBytes, req.headers['content-length'])
+          .then((read) => {
+            if (!read.ok) {
+              rejectOversizedBody(req, res, read.reason);
+              return;
+            }
+            const request = {
+              method: req.method ?? 'GET',
+              url: req.url ?? '/',
+              headers: req.headers as Record<string, string>,
+              body: read.body,
+              signal: controller.signal,
+            };
+            return this.handle(request).then((response) =>
+              // Fixture recording (subtask 1.3) sits here, at the client
+              // boundary, so it observes the exchange the client actually had.
+              // It returns the same object untouched unless
+              // AIPP_RECORD_FIXTURES is set.
+              writeResponse(
+                res,
+                tapExchange(request, response),
+                controller.signal,
+              ),
+            );
+          })
+          .catch((cause: unknown) =>
+            // The body stream failed, a handler threw, or the response could
+            // not be written: answer or close, never leave the client waiting.
+            // The query string is left out: it can carry a key (?key=...).
+            failResponse(
               res,
-              tapExchange(request, response),
-              controller.signal,
+              `${req.method ?? 'GET'} ${(req.url ?? '/').split('?')[0]}`,
+              cause,
             ),
-          );
-        })
-        .catch((cause: unknown) =>
-          // The body stream failed, a handler threw, or the response could
-          // not be written: answer or close, never leave the client waiting.
-          // The query string is left out: it can carry a key (?key=...).
-          failResponse(
-            res,
-            `${req.method ?? 'GET'} ${(req.url ?? '/').split('?')[0]}`,
-            cause,
           ),
-        );
+      );
     });
     await new Promise<void>((resolve) =>
       this.server!.listen(port, host, resolve),
@@ -5741,8 +5778,56 @@ export class Gateway {
     return { host, port: address?.port ?? port };
   }
 
-  close(): void {
+  /** Count a request as running until `work` settles. */
+  private track(work: Promise<unknown>): void {
+    const done = (): void => {
+      this.inFlight.delete(tracked);
+    };
+    const tracked: Promise<void> = work.then(done, done);
+    this.inFlight.add(tracked);
+  }
+
+  /** How many requests are being handled right now (Task 105). */
+  activeRequests(): number {
+    return this.inFlight.size;
+  }
+
+  /**
+   * First step of an orderly stop (Task 105): accept no new connections,
+   * refuse new requests on kept-alive ones, close idle connections. Requests
+   * already running continue; wait for them with {@link whenIdle}.
+   */
+  beginShutdown(): void {
+    if (this.draining) {
+      return;
+    }
+    this.draining = true;
     this.server?.close();
+    this.server?.closeIdleConnections();
+  }
+
+  /**
+   * Resolves when no request is running. For a streamed request that is
+   * after its usage event was handed to the sinks.
+   */
+  async whenIdle(): Promise<void> {
+    while (this.inFlight.size > 0) {
+      await Promise.all([...this.inFlight]);
+    }
+  }
+
+  /**
+   * Cut every open connection (Task 105). A running stream is recorded as
+   * cancelled, with its usage estimated, exactly as when its client leaves.
+   */
+  closeConnections(): void {
+    this.server?.closeAllConnections();
+  }
+
+  close(): void {
+    if (!this.draining) {
+      this.server?.close();
+    }
     this.server = undefined;
   }
 }

@@ -110,6 +110,12 @@ const OUTBOX_RETENTION_INTERVAL_MS = 60 * 60 * 1000;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * How long a shutdown waits for requests it has just cut to record their
+ * usage (Task 105). They need milliseconds; this only bounds a stuck one.
+ */
+const SHUTDOWN_SETTLE_MS = 5_000;
+
 /** Path (under the base URL) of the Tokemetry v2 ingest endpoint. */
 const INGEST_PATH = '/api/v2/ingest/events';
 
@@ -148,10 +154,13 @@ export interface GatewayRuntime {
   /** Bind the HTTP listener. Resolves with the bound host/port. */
   listen(): Promise<{ host: string; port: number }>;
   /**
-   * Orderly shutdown: stop the listener and export pump, drain the sinks, flush
-   * and close the outbox, and close every SQLite-backed component. Idempotent.
+   * Orderly shutdown (Task 105): refuse new requests, wait up to
+   * `server.shutdownGraceSeconds` for the running ones, cut what is left,
+   * then drain the sinks, flush and close the outbox, and close every
+   * SQLite-backed component. Idempotent: a second call returns the same
+   * promise, and with `force` it ends the wait for running requests.
    */
-  stop(): Promise<void>;
+  stop(options?: { force?: boolean }): Promise<void>;
 }
 
 /** Join a base URL and a path without doubling or dropping the separator. */
@@ -706,7 +715,6 @@ export function createGatewayRuntime(
     }
   };
 
-  let stopped = false;
   const runtime: GatewayRuntime = {
     gateway,
     sinks,
@@ -725,52 +733,122 @@ export function createGatewayRuntime(
       await startProxy(bound.host, bound.port);
       return bound;
     },
-    async stop() {
-      if (stopped) {
-        return;
+    stop(options = {}) {
+      if (options.force) {
+        forced = true;
+        endGrace?.();
       }
-      stopped = true;
-      // 1. Stop accepting new work.
-      await proxy?.close();
-      gateway.close();
-      // 2. Stop the export pump so no new flush starts during teardown.
-      if (pump) {
-        clearInterval(pump);
-      }
-      if (limitPump) {
-        clearInterval(limitPump);
-      }
-      if (pruneTimer) {
-        clearInterval(pruneTimer);
-      }
-      // A running prune finishes its rewrite before the sinks drain; it can
-      // take a minute on a large log, so say why shutdown waits.
-      if (pruning) {
-        warn('history: waiting for the running prune to finish before exit');
-        await pruning;
-      }
-      // 3. Drain in-flight sink queues so buffered events are persisted.
-      await sinks.drain();
-      // 4. Final Tokemetry flush so committed events export before exit.
-      if (batcher) {
-        try {
-          await batcher.flushOnce();
-        } catch (err) {
-          warn(`tokemetry: final flush failed: ${String(err)}`);
-        }
-      }
-      // Last window readings for Tokemetry (Task 67.3); never throws.
-      await limitPusher?.flush();
-      // 5. Close every SQLite-backed component (outbox, budget, cache, mesh,
-      //    sessions, traces, alerts).
-      for (const c of closables) {
-        try {
-          c.close();
-        } catch {
-          // Best-effort: a failed close must not block the rest of teardown.
-        }
-      }
+      stopping ??= shutDown();
+      return stopping;
     },
+  };
+
+  /** Ends the wait for running requests; set while a shutdown waits. */
+  let endGrace: (() => void) | undefined;
+  /** A forced stop was asked for, possibly before the wait began. */
+  let forced = false;
+  let stopping: Promise<void> | undefined;
+
+  /**
+   * Wait for running requests, at most the grace period, then cut the rest
+   * (Task 105). The stores are closed only after this: a stream that ends
+   * here still has to write its usage event to the outbox and the ledger.
+   */
+  const drainRequests = async (): Promise<void> => {
+    const active = (): number =>
+      gateway.activeRequests() + (proxy?.activeRequests() ?? 0);
+    const graceMs = config.server.shutdownGraceSeconds * 1000;
+    if (active() > 0 && graceMs > 0 && !forced) {
+      // A request relayed by the proxy is counted by both; one sent to the
+      // gateway directly, or relayed to Anthropic, by one of them.
+      const running = Math.max(
+        gateway.activeRequests(),
+        proxy?.activeRequests() ?? 0,
+      );
+      warn(
+        `shutdown: waiting up to ${config.server.shutdownGraceSeconds} s for ` +
+          `${running} running request(s); stop again to cut them now`,
+      );
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.all([gateway.whenIdle(), proxy?.whenIdle()]),
+        new Promise<void>((resolve) => {
+          endGrace = resolve;
+          timer = setTimeout(resolve, graceMs);
+        }),
+      ]);
+      clearTimeout(timer);
+      endGrace = undefined;
+    }
+    const left = gateway.activeRequests();
+    if (left > 0) {
+      warn(`shutdown: cutting ${left} request(s) that did not finish in time`);
+      gateway.closeConnections();
+    }
+    await proxy?.close();
+    // A cut request still has to notice, estimate its usage and emit its
+    // event. That takes milliseconds; the bound only stops a stuck handler
+    // from holding the process open.
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      gateway.whenIdle(),
+      new Promise<void>((resolve) => {
+        settleTimer = setTimeout(resolve, SHUTDOWN_SETTLE_MS);
+      }),
+    ]);
+    clearTimeout(settleTimer);
+    if (gateway.activeRequests() > 0) {
+      warn(
+        `shutdown: ${gateway.activeRequests()} request(s) did not end after being cut; their usage events may be missing`,
+      );
+    }
+    // Whatever is still connected would keep the process alive.
+    gateway.closeConnections();
+    gateway.close();
+  };
+
+  const shutDown = async (): Promise<void> => {
+    // 1. Stop accepting new work, then let running requests finish.
+    proxy?.stopAccepting();
+    gateway.beginShutdown();
+    await drainRequests();
+    // 2. Stop the export pump so no new flush starts during teardown.
+    if (pump) {
+      clearInterval(pump);
+    }
+    if (limitPump) {
+      clearInterval(limitPump);
+    }
+    if (pruneTimer) {
+      clearInterval(pruneTimer);
+    }
+    // A running prune finishes its rewrite before the sinks drain; it can
+    // take a minute on a large log, so say why shutdown waits.
+    if (pruning) {
+      warn('history: waiting for the running prune to finish before exit');
+      await pruning;
+    }
+    // 3. Drain in-flight sink queues so buffered events are persisted.
+    await sinks.drain();
+    // 4. Final Tokemetry flush so committed events export before exit.
+    if (batcher) {
+      try {
+        await batcher.flushOnce();
+      } catch (err) {
+        warn(`tokemetry: final flush failed: ${String(err)}`);
+      }
+    }
+    // Last window readings for Tokemetry (Task 67.3); never throws.
+    await limitPusher?.flush();
+    // 5. Close every SQLite-backed component (outbox, budget, cache, mesh,
+    //    sessions, traces, alerts).
+    for (const c of closables) {
+      try {
+        c.close();
+      } catch {
+        // Best-effort: a failed close must not block the rest of teardown.
+      }
+    }
   };
   return runtime;
 }
