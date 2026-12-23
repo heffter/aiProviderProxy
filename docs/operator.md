@@ -120,6 +120,17 @@ It reads `history.jsonl` and `pricing-snapshot.json` only, and exits 1 when
 there is no price snapshot. See [savings.md](savings.md) for what the number
 does and does not mean.
 
+## `aipp preset`
+
+```bash
+aipp preset list | show <name> | use <name> | clear
+```
+
+Lists the named routing presets of `routing.presets`, puts one in force,
+or goes back to the routing settings as written (Task 119). A running
+gateway follows without a restart. See
+[routing-control.md](routing-control.md#routing-presets).
+
 ## `aipp policy explain`
 
 ```bash

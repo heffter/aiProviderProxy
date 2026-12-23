@@ -12,6 +12,7 @@
 
 import { z } from 'zod';
 import { DEFAULT_OVERFLOW_MONTHLY_USD } from './defaults.js';
+import { mergePreset, PRESET_NAME } from './preset-merge.js';
 import { catalogueModelSchema } from '../models/catalogue.js';
 import { DEFAULT_CLASSIFIER_SETTINGS } from '../routing/complexity.js';
 
@@ -559,8 +560,39 @@ const classifierSchema = z
   .strict()
   .prefault({});
 
-export const routingSchema = z
+/** A looser object, for settings the routing section checks itself. */
+const presetPart = () => z.object({}).passthrough().optional();
+
+/**
+ * One routing preset (Task 119): the routing settings it sets when it is
+ * in force. Only the settings listed here can be set by a preset; the
+ * merged result is checked as a whole when the configuration is read.
+ */
+const routingPresetSchema = z
   .object({
+    /** A line for `aipp preset list`. */
+    description: z.string().max(200).optional(),
+    mode: z.enum(ROUTING_MODES).optional(),
+    complexity: presetPart(),
+    classifier: presetPart(),
+    cascade: presetPart(),
+    crossProviderCascade: presetPart(),
+    retry: presetPart(),
+    downgrade: presetPart(),
+    cooldown: presetPart(),
+  })
+  .strict();
+
+const routingBaseSchema = z
+  .object({
+    /**
+     * Named sets of routing settings (Task 119), and the one in force.
+     * Switch with `aipp preset use NAME`; the running gateway follows.
+     */
+    presets: z
+      .record(z.string().regex(PRESET_NAME), routingPresetSchema)
+      .default({}),
+    preset: z.string().regex(PRESET_NAME).optional(),
     mode: z.enum(ROUTING_MODES).default('standard'),
     /**
      * Model per prompt tier for `complexity` and `auto` modes:
@@ -847,6 +879,36 @@ export const routingSchema = z
       .prefault({}),
   })
   .passthrough();
+
+/**
+ * The `routing` section. Beyond its fields: `preset` must name an entry
+ * of `presets`, and every preset must give valid routing settings when
+ * applied, so a broken preset is reported when the configuration is read
+ * and not when someone switches to it.
+ */
+export const routingSchema = routingBaseSchema.superRefine((routing, ctx) => {
+  if (
+    routing.preset !== undefined &&
+    !Object.hasOwn(routing.presets, routing.preset)
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['preset'],
+      message: `no preset named "${routing.preset}" in routing.presets`,
+    });
+  }
+  for (const [name, preset] of Object.entries(routing.presets)) {
+    const merged = routingBaseSchema.safeParse(mergePreset(routing, preset));
+    if (!merged.success) {
+      const issue = merged.error.issues[0];
+      ctx.addIssue({
+        code: 'custom',
+        path: ['presets', name, ...issue.path],
+        message: `with this preset applied: ${issue.message}`,
+      });
+    }
+  }
+});
 
 /**
  * Unified budget enforcement (epic AIPP-11, subtask 11.2). One daily/hourly/

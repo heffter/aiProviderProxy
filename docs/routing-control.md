@@ -105,3 +105,81 @@ prints the overrides in force:
 ```bash
 aipp policy explain claude-sonnet-4-5 --header x-aipp-model=claude-haiku-4-5
 ```
+
+## Routing presets
+
+A preset is a named set of routing settings. One preset can be in force
+at a time. Switching to another one does not edit the routing rules: the
+settings as written stay in the file, and the preset is laid over them.
+
+```json
+{
+  "routing": {
+    "mode": "standard",
+    "preset": "small",
+    "presets": {
+      "small": {
+        "description": "everything to the small model",
+        "mode": "cascade",
+        "cascade": { "models": ["claude-haiku-4-5"] }
+      },
+      "no-retry": { "retry": { "maxRetries": 0 } }
+    }
+  }
+}
+```
+
+### What a preset may set
+
+`mode`, `complexity`, `classifier`, `cascade`, `crossProviderCascade`,
+`retry`, `downgrade` and `cooldown`, plus a `description`. These decide
+which model a request goes to and how failures are handled.
+
+A preset cannot set the rules that protect data and money: `dynamic`
+(and with it live overflow), `eligibility`, `contentUse`, `dataRegion`,
+`continuation`, `requestOverrides`, `session` and `policy`. A preset that
+names one of them is refused when the configuration is read. Switching a
+preset can therefore never loosen those rules.
+
+### How a preset is applied
+
+Each setting of the preset is laid over the setting of the same name:
+objects are merged key by key, and anything else (a value, a list)
+replaces what was there. In the example, `small` changes `mode` and
+`cascade.models` and leaves every other cascade setting as written.
+
+Every preset is checked when the configuration is read, in force or not:
+the routing settings must be valid with it applied. A broken preset is an
+error at start, not when someone switches to it.
+
+### Switching
+
+```bash
+aipp preset list          # the presets; * marks the one in force
+aipp preset show small    # what a preset sets
+aipp preset use small     # put it in force
+aipp preset clear         # back to the settings as written
+```
+
+`use` and `clear` write `routing.preset` in the configuration file. A
+running gateway notices the change and applies it without a restart,
+within about two polls of `server.configReload.pollSeconds`; with
+`server.configReload.enabled` off it needs a restart, and the command
+says so. Like `aipp content-log on`, the command rewrites the file with
+every setting spelled out and keeps the previous file as `config.json.bak`.
+
+Sessions that are already pinned to a model are re-routed after a switch:
+a pin is valid only under the routing settings it was taken with.
+
+`aipp policy explain` routes with the preset in force and names it:
+
+```
+routing preset: small
+```
+
+### Settings
+
+| Field             | Default | Meaning                                                                    |
+| ----------------- | ------- | -------------------------------------------------------------------------- |
+| `routing.presets` | `{}`    | Presets by name. A name is letters, digits, `-` and `_`, up to 40 characters. |
+| `routing.preset`  | unset   | The preset in force. It must be one of `routing.presets`.                  |

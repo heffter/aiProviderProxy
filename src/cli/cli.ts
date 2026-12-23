@@ -24,6 +24,7 @@ import { configPath } from '../config/index.js';
 import { type CliDeps, defaultIO } from './shared.js';
 import { cmdVersion, cmdStart } from './commands/start.js';
 import { cmdConfigShow, cmdContentLog, cmdMigrate } from './commands/config.js';
+import { cmdPreset } from './commands/preset.js';
 import { cmdTokemetry } from './commands/tokemetry.js';
 import { cmdPolicyExplain, cmdPolicy } from './commands/policy.js';
 import { cmdQuota, cmdBalance, cmdBudget } from './commands/budget.js';
@@ -54,6 +55,7 @@ export const COMMANDS = [
   'content-log',
   'tokemetry',
   'policy',
+  'preset',
   'alerts',
   'cache',
   'budget',
@@ -94,6 +96,8 @@ function helpText(): string {
     '  tokemetry backfill [--since ISO] [--until ISO] [--apply]',
     '                            Queue history requests Tokemetry never received (dry run without --apply)',
     '  policy replay|explain     Simulate a policy over the routing log, or explain one route',
+    '  preset list|show|use|clear',
+    '                            List the routing presets, switch to one, or go back',
     '  alerts recent|counts      Show recent alerts or counts by type',
     '  cache stats|clear         Show cache stats or clear the cache',
     '  budget status|release     Show spend and open reservations, or release one',
@@ -170,6 +174,8 @@ export async function runCli(
       return 2;
     case 'content-log':
       return cmdContentLog(args, io, file);
+    case 'preset':
+      return cmdPreset(args, io, file);
     case 'tokemetry':
       return cmdTokemetry(args, io, deps);
     case 'policy':

@@ -1358,6 +1358,46 @@ Committed in parts, each with the gate green.
   the provider. It now drops `x-aipp-` headers.
 - Not verified live (no restart).
 
+### Task 119, part 2: routing presets
+
+- **Shape**: `routing.presets.<name>` is a partial set of routing
+  settings; `routing.preset` names the one in force. Modelled on
+  OpenRouter presets (a named bundle referenced by name), kept local.
+- **A preset can set only**: mode, complexity, classifier, cascade,
+  crossProviderCascade, retry, downgrade, cooldown. It cannot set
+  dynamic (live overflow), eligibility, contentUse, dataRegion,
+  continuation, requestOverrides, session or policy. So switching a
+  preset cannot be a side door around the subscription or data rules.
+  Every allowed key was already hot-reloadable, which is what makes the
+  runtime switch work without new machinery.
+- **The preset is applied to a copy when a gateway is composed**, never
+  at load. Reason: `aipp content-log on` loads and saves the whole
+  configuration; applying at load would have written the preset's
+  values into the base settings. There is a test for exactly that.
+- **Every preset is validated at load**, in force or not, so a typo
+  shows at start and not at 3 a.m. when you switch.
+- **`aipp preset use` rewrites config.json** through the existing
+  `saveConfig` (as `content-log on` does): defaults get spelled out and
+  a `.bak` is kept. I reused it over writing a second, surgical writer.
+  If you prefer the file to stay minimal, that is a follow-up.
+- **Runtime switch** goes through the existing config watcher; no new
+  endpoint. A switch re-routes pinned sessions, because a pin is tied to
+  the routing settings it was taken under (existing rule).
+- **Bug found and fixed in my own Task 115 work**: after a hot reload of
+  routing settings, sessions kept pins taken under the old settings.
+  The planner cached the version that pins are checked against and
+  never refreshed it; before hot reload existed that was harmless. Found
+  while checking a sentence in the preset doc against the code. Fixed
+  (`configChanged()`), with a test that fails without the fix. It is in
+  the changelog under Fixed. Nothing was released with the bug.
+- Noticed on the way: the retry setting is `routing.retry.maxRetries`.
+  Several tests (older ones and two of mine from tonight) set
+  `routing.retry.maxAttempts`, which the loose retry schema accepts and
+  nothing reads. It does no harm in those tests; I left the older ones
+  alone. Making `routing.retry` strict would catch such typos, but it
+  could reject existing config files, so I did not do it unasked.
+- Not verified live (no restart).
+
 ## Waiting for the owner
 
 - **Task 114, test-only exports.** These are exported, have tests, and no

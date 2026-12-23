@@ -597,6 +597,9 @@ export function explainReport(
     `requested ${explanation.requestedModel}: ${explanation.policy} (${explanation.reason})` +
       (explanation.complexity ? `, complexity ${explanation.complexity}` : ''),
   );
+  if (explanation.preset) {
+    lines.push(`routing preset: ${explanation.preset}`);
+  }
   if (explanation.overrides) {
     lines.push(`request overrides: ${explanation.overrides}`);
   }

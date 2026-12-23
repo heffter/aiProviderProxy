@@ -103,6 +103,7 @@ import {
   type ReadinessProbe,
 } from '../ops/readiness/readiness.js';
 import { planReload } from '../config/reload.js';
+import { applyRoutingPreset } from '../config/presets.js';
 import {
   createDesktopNotifier,
   type DesktopNotification,
@@ -273,9 +274,12 @@ export function egressPolicyForConfig(
  * {@link GatewayRuntime.listen} is called.
  */
 export function createGatewayRuntime(
-  config: Config,
+  written: Config,
   options: RuntimeOptions = {},
 ): GatewayRuntime {
+  // Task 119: the routing preset in force is applied here, to a copy; every
+  // part below sees the routing settings it gives.
+  const config = applyRoutingPreset(written);
   const home = options.home ?? configHome();
   const now = options.now ?? Date.now;
   const warn = options.warn ?? ((m: string) => process.stderr.write(`${m}\n`));
@@ -1065,7 +1069,7 @@ export function createGatewayRuntime(
       return bound;
     },
     reload(next) {
-      const plan = planReload(running, next);
+      const plan = planReload(running, applyRoutingPreset(next));
       if (plan.applied.length > 0) {
         // No await from here to the end: the parts change together.
         running = plan.effective;

@@ -6,6 +6,13 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Routing presets (Task 119): `routing.presets` holds named sets of
+  routing settings and `routing.preset` names the one in force.
+  `aipp preset list|show|use|clear` switches; a running gateway follows
+  without a restart, and `aipp policy explain` names the preset. A
+  preset can set the routing mode, cascade, complexity, classifier,
+  retry, downgrade and cooldown settings, and none of the rules that
+  protect data and money. See docs/routing-control.md.
 - Request override headers (Task 119): `x-aipp-model` routes one request
   to a named model, `x-aipp-cache: bypass` leaves the response cache
   out, `x-aipp-fallback: off` tries the first choice only, and
@@ -584,6 +591,11 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- A session pinned to a model kept its pin after the routing settings
+  were changed in a running gateway (Task 119; the reload is from Task
+  115). A pin is valid only under the routing settings it was taken
+  with; that check compared against a version worked out once at start.
+  It is now worked out again after every applied change.
 - A provider health check called a rejected key healthy (Task 114). The
   probes sent no credential and counted every status below 500 as
   healthy, so a 401 passed. A probe now sends the gateway's own key for

@@ -284,6 +284,16 @@ export class RoutePlanner {
     );
   }
 
+  /**
+   * The configuration was replaced while running (Task 115). The version
+   * session pins are checked against is worked out again, so a pin taken
+   * under the old routing settings is discarded at the session's next
+   * request instead of living on (found with Task 119).
+   */
+  configChanged(): void {
+    this.cachedPolicyVersion = undefined;
+  }
+
   /** Routing configuration a session pin is valid under. */
   private policyVersion(): string {
     this.cachedPolicyVersion ??= policyVersion(

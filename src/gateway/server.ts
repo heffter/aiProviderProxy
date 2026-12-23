@@ -698,6 +698,8 @@ export interface RouteExplanation {
   complexity?: string;
   /** The request overrides in force, as the response header names them. */
   overrides?: string;
+  /** The routing preset in force (Task 119). */
+  preset?: string;
   /** A subscription token pinned the route (Task 33, Task 58). */
   pinned: boolean;
   /** The budget downgrade applied to the primary (Task 58). */
@@ -1231,6 +1233,9 @@ export class Gateway {
       reason: route.reason,
       ...(route.complexity ? { complexity: route.complexity } : {}),
       pinned: planned.pinned,
+      ...(this.deps.config.routing.preset !== undefined
+        ? { preset: this.deps.config.routing.preset }
+        : {}),
       ...(overrides ? { overrides } : {}),
       ...(downgrade?.downgraded
         ? {
@@ -4154,6 +4159,7 @@ export class Gateway {
   applyConfig(config: Config): void {
     this.deps.config = config;
     this.cooldown.updateConfig(cooldownSettings(config));
+    this.routes.configChanged();
   }
 
   /** The circuit breakers that are open now (Task 115). */

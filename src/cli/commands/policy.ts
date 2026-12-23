@@ -22,6 +22,7 @@ import { estimateLiability } from '../../ops/budget/liability.js';
 import type { WindowTotals } from '../../ops/budget/ledger.js';
 import { PriceSnapshotStore } from '../../ops/pricing/store.js';
 import { createGateway } from '../../gateway/server.js';
+import { applyRoutingPreset } from '../../config/presets.js';
 import {
   buildProviderRegistry,
   type ProviderEntryConfig,
@@ -200,8 +201,11 @@ export async function cmdPolicyExplain(
     if (model) {
       body.model = model;
     }
+    // Task 119: explain with the routing preset in force, as the gateway
+    // routes with it.
+    const effective = applyRoutingPreset(config);
     const gateway = createGateway({
-      config,
+      config: effective,
       registry: buildProviderRegistry({
         env: process.env,
         providers: config.providers as Record<string, ProviderEntryConfig>,

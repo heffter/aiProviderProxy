@@ -2262,6 +2262,73 @@
       "default": {},
       "type": "object",
       "properties": {
+        "presets": {
+          "default": {},
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "description": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "standard",
+                  "cascade",
+                  "auto",
+                  "passthrough",
+                  "complexity"
+                ]
+              },
+              "complexity": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {}
+              },
+              "classifier": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {}
+              },
+              "cascade": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {}
+              },
+              "crossProviderCascade": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {}
+              },
+              "retry": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {}
+              },
+              "downgrade": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {}
+              },
+              "cooldown": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {}
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "preset": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$"
+        },
         "mode": {
           "default": "standard",
           "type": "string",
