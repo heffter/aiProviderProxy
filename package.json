@@ -19,7 +19,6 @@
     "start": "node dist/cli/aipp.js start",
     "test": "tsc && vitest run",
     "test:watch": "vitest",
-    "harness:v1.7": "bash ./scripts/v1.7-harness.sh",
     "test:parity": "vitest run test/fixtures test/parity",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",

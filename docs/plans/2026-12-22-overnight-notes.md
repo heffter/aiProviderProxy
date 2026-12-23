@@ -1812,13 +1812,8 @@ Committed in parts, each with the gate green.
   Gemini model and to an Ollama model (Task 101 mappings are from the
   documentation).
 
-- **Files to retire from the repository (Task 96).** Leftovers of the upstream
-  fork, still tracked. I removed nothing. Say which may go:
-  `relayplane-proxy-1.5.46.tgz`, `relayplane-proxy-1.7.0.tgz`,
-  `relayplane-proxy-1.9.19.tgz`, `README.md.bak`, `AUTO-ROUTING-NOTES.md`,
-  `assets/relayplane-proxy.service`, `scripts/extract-knowledge.js`,
-  `scripts/v1.7-harness.sh` (with its `harness:v1.7` npm script), and the
-  untracked `aiProviderProxy_multi_protocol_gateway_prd.md.v1.bak`.
+- **Decided 2026-12-23 (Task 96):** the eight files left over from the fork
+  are removed. The licence with its copyright line stays.
 
 - **Rotate the proxy authority** to pick up the IP exclusion (Task 94):
   `aipp proxy init --rotate`, then `aipp connect claude` for each scope, then
