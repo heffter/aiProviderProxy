@@ -245,6 +245,7 @@ definition for a manual install.
   [release acceptance](docs/release-acceptance.md)
 - [Dynamic routing](docs/dynamic-routing.md),
   [routing control per request and session](docs/routing-control.md),
+  [outbound secret scan](docs/secret-scan.md),
   [subscription windows](docs/subscription-windows.md),
   [prompt-cache health](docs/cache-health.md),
   [balance](docs/balance.md),

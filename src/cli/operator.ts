@@ -7,6 +7,7 @@
 
 import type { Config } from '../config/index.js';
 import { outcomeText } from '../routing/session-class.js';
+import { findingText } from '../routing/secret-scan.js';
 import { resolveCredential } from '../config/credentials.js';
 // The same loopback test the server uses to decide whether a token is needed.
 import { isLoopbackHost } from '../config/loader.js';
@@ -648,6 +649,13 @@ export function explainReport(
       `   ${hop.native ? 'native' : 'translated'}, credential ${hop.credentialClass}, eligibility ${hop.eligibility.status}`,
       `   transforms: ${hop.transforms.length > 0 ? hop.transforms.join(', ') : 'none'}`,
     );
+    if (hop.secretScan) {
+      const found = hop.secretScan.findings;
+      lines.push(
+        `   secret scan: ${hop.secretScan.action}; this request holds ` +
+          (found.length > 0 ? findingText(found) : 'no key-shaped text'),
+      );
+    }
     for (const e of excluded) {
       lines.push(`   EXCLUDED ${e}`);
     }

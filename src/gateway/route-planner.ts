@@ -96,6 +96,14 @@ import { finiteOrNull, type ShadowRecord } from '../routing/dynamic-shadow.js';
 import { requestSignals } from '../routing/request-signals.js';
 import { header } from './request-util.js';
 import {
+  findingText,
+  redactSecrets,
+  scanSecrets,
+  secretAction,
+  type SecretAction,
+  type SecretFinding,
+} from '../routing/secret-scan.js';
+import {
   ROUTABLE_CLASSES,
   classOutcome,
   classifySession,
@@ -291,6 +299,64 @@ export class RoutePlanner {
       // Codex CLI (observed with 0.114.0); Task 55.
       header(headers, 'session_id')
     );
+  }
+
+  /**
+   * What the secret scan does with a hop (Task 120). `allow`, meaning
+   * no scan, for the provider the client addressed and for any hop on a
+   * subscription: the scan is for requests that leave for another
+   * provider on the operator's key.
+   */
+  secretScanAction(
+    route: RoutingDecision,
+    provider: string,
+    credential: CredentialClass,
+  ): SecretAction {
+    const settings = this.deps.config.routing.secretScan;
+    if (
+      credential === 'subscription' ||
+      provider === this.requestedProvider(route)
+    ) {
+      return 'allow';
+    }
+    return secretAction(settings, provider);
+  }
+
+  /** The key-shaped strings in a body: rule and count only. */
+  scanSecrets(body: string): SecretFinding[] {
+    return scanSecrets(body, this.deps.config.routing.secretScan);
+  }
+
+  /** The body with its key-shaped strings replaced by markers. */
+  redactSecrets(body: string): { text: string; findings: SecretFinding[] } {
+    return redactSecrets(body, this.deps.config.routing.secretScan);
+  }
+
+  /** Why a hop is skipped when its provider refuses requests with secrets. */
+  static secretRefusal(provider: string, findings: SecretFinding[]): string {
+    return (
+      `the request holds key-shaped text (${findingText(findings)}) and ` +
+      `${provider} is set to refuse it (routing.secretScan)`
+    );
+  }
+
+  /** Record what the scan found in a request and what was done about it. */
+  recordSecretScan(
+    requestId: string,
+    hop: { provider: string; model: string },
+    action: Exclude<SecretAction, 'allow'>,
+    findings: SecretFinding[],
+    chars: number,
+  ): void {
+    this.deps.secretScans?.record({
+      ts: new Date(this.deps.now?.() ?? Date.now()).toISOString(),
+      requestId,
+      provider: hop.provider,
+      model: hop.model,
+      action,
+      findings,
+      chars,
+    });
   }
 
   /**

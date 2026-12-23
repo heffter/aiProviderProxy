@@ -833,6 +833,42 @@ const routingBaseSchema = z
       })
       .strict()
       .prefault({}),
+    /**
+     * Outbound secret scan (Task 120): look for key-shaped strings in a
+     * request before it goes to a provider the client did not address.
+     * Never applies to a request on a subscription. `action` is what
+     * happens for a provider that `providers` does not name: `log`
+     * (send, and record the rule and count), `redact` (send with each
+     * secret replaced by a marker) or `refuse` (do not send there; the
+     * next candidate is tried). See src/routing/secret-scan.ts.
+     */
+    secretScan: z
+      .object({
+        enabled: z.boolean().default(true),
+        action: z.enum(['log', 'redact', 'refuse']).default('log'),
+        providers: z
+          .record(
+            z.string().min(1),
+            z.enum(['allow', 'log', 'redact', 'refuse']),
+          )
+          .default({}),
+        /**
+         * The generic rule: a name such as `api_key` or `password`
+         * assigned a long value of at least `minEntropy` bits per
+         * character. Off by default: it reports many values that are
+         * not secrets.
+         */
+        generic: z
+          .object({
+            enabled: z.boolean().default(false),
+            minEntropy: z.number().min(0).max(8).default(3.5),
+            minLength: z.number().int().min(8).max(200).default(20),
+          })
+          .strict()
+          .prefault({}),
+      })
+      .strict()
+      .prefault({}),
     requestOverrides: z
       .object({
         enabled: z.boolean().default(true),

@@ -168,6 +168,10 @@ import {
 import type { SubscriptionWindowTracker } from '../ops/subscription/windows.js';
 import { promptShape } from '../ops/cache-health/cache-health.js';
 import type {
+  SecretFinding,
+  SecretScanRecorder,
+} from '../routing/secret-scan.js';
+import type {
   ClassOutcome,
   SessionClass,
   SessionClassRecorder,
@@ -344,6 +348,8 @@ export interface GatewayDeps {
   dynamicShadow?: ShadowRecorder;
   /** Session-class shadow log (Task 119); present in shadow mode. */
   sessionClasses?: SessionClassRecorder;
+  /** Log of the outbound secret scan's findings (Task 120). */
+  secretScans?: SecretScanRecorder;
   /** Live overflow decisions per session (Task 73); present in live mode. */
   overflowDecisions?: OverflowDecisionStore;
   /** Overflow spend this month, for the overflow cap (Task 73). */
@@ -694,8 +700,19 @@ export interface ExplainedHop {
   continuation: { action: 'allow' } | { action: 'reject'; reason: string };
   /** What the hop would change, as `x-aipp-transform` would declare it. */
   transforms: string[];
+  /**
+   * The secret scan for this hop (Task 120): present when the hop leaves
+   * the provider the client addressed, with what this request holds.
+   */
+  secretScan?: {
+    action: 'log' | 'redact' | 'refuse';
+    findings: SecretFinding[];
+  };
   coolingDown: boolean;
 }
+
+/** The transform a redaction by the secret scan is declared as. */
+export const SECRET_REDACTION_TRANSFORM = 'secret-redaction';
 
 /** How a request would be routed (Task 41). */
 export interface RouteExplanation {
@@ -1164,6 +1181,9 @@ export class Gateway {
           )
         : this.routes.continuationFor(input.surface, input.body, undefined);
     const candidates = [primary, ...route.fallbacks];
+    let scanned: SecretFinding[] | undefined;
+    const bodySecrets = (): SecretFinding[] =>
+      (scanned ??= this.routes.scanSecrets(JSON.stringify(input.body)));
     const hops = candidates.map((c, i): ExplainedHop => {
       const hop: RoutingHop = { provider: c.provider, model: c.model };
       const accounts = this.routes.accountsFor(c.provider);
@@ -1177,13 +1197,30 @@ export class Gateway {
         primary: i === 0,
         requestedProvider: this.routes.requestedProvider(route),
       });
-      const eligibility = this.routes.hopEligibility(
+      let eligibility = this.routes.hopEligibility(
         c.provider,
         hop.accountLabel,
         auth.credentialClass,
         c.model,
         headers,
       );
+      // Task 120: as the request path does it.
+      const secretAct = this.routes.secretScanAction(
+        route,
+        c.provider,
+        auth.credentialClass,
+      );
+      const secrets = secretAct === 'allow' ? [] : bodySecrets();
+      if (
+        secretAct === 'refuse' &&
+        secrets.length > 0 &&
+        isDispatchable(eligibility)
+      ) {
+        eligibility = {
+          status: 'disallowed',
+          reason: RoutePlanner.secretRefusal(c.provider, secrets),
+        };
+      }
       const continuation = this.routes.continuationCheck(
         guard,
         hop,
@@ -1237,7 +1274,13 @@ export class Gateway {
             ? nativeChanges
             : [protocolTransform(clientProtocol, upstream)]),
           ...(continuation.action === 'allow' ? continuation.transforms : []),
+          ...(secretAct === 'redact' && secrets.length > 0
+            ? [SECRET_REDACTION_TRANSFORM]
+            : []),
         ],
+        ...(secretAct !== 'allow'
+          ? { secretScan: { action: secretAct, findings: secrets } }
+          : {}),
         // By model too (Task 106): a model can cool while its provider
         // serves the others. An account's own rate limit is not shown
         // here; the credential is not known before a request arrives.
@@ -1832,6 +1875,11 @@ export class Gateway {
     // The error the client would have got from the last upstream failure,
     // kept in case every remaining hop is then excluded (owner decision Q10).
     let lastFailure: GatewayResponse | undefined;
+    // Task 120: the client's body is scanned for secrets at most once,
+    // when the first hop that calls for it comes up; a provider's finding
+    // is logged once however often the hop is retried.
+    let secretFindings: SecretFinding[] | undefined;
+    const secretsLogged = new Set<string>();
     while (queue.length > 0) {
       const hop = queue.shift() as RoutingHop;
       // Only the original hop may carry the client's credential: never a
@@ -1854,13 +1902,45 @@ export class Gateway {
       // Eligibility (Task 34): a hard filter before every dispatch, retries
       // and fallbacks included. A skipped hop is not an attempt: the next
       // candidate becomes a fallback from it, and the reason rides along.
-      const eligibility = this.routes.hopEligibility(
+      let eligibility = this.routes.hopEligibility(
         hop.provider,
         hop.accountLabel,
         hopAuth.credentialClass,
         hop.model,
         request.headers,
       );
+      // Task 120: a request that leaves for another provider is looked
+      // over for key-shaped text first. `refuse` makes the hop
+      // ineligible, like a data region that is not allowed.
+      const secretAct = this.routes.secretScanAction(
+        route,
+        hop.provider,
+        hopAuth.credentialClass,
+      );
+      if (
+        isDispatchable(eligibility) &&
+        (secretAct === 'log' || secretAct === 'refuse')
+      ) {
+        secretFindings ??= this.routes.scanSecrets(request.body);
+        if (secretFindings.length > 0) {
+          if (!secretsLogged.has(hop.provider)) {
+            secretsLogged.add(hop.provider);
+            this.routes.recordSecretScan(
+              ctx.logicalRequestId,
+              hop,
+              secretAct,
+              secretFindings,
+              request.body.length,
+            );
+          }
+          if (secretAct === 'refuse') {
+            eligibility = {
+              status: 'disallowed',
+              reason: RoutePlanner.secretRefusal(hop.provider, secretFindings),
+            };
+          }
+        }
+      }
       if (!isDispatchable(eligibility)) {
         exclusions.push(eligibility.reason);
         // A skipped account moves on to the provider's next account first,
@@ -1989,6 +2069,28 @@ export class Gateway {
         return built.reject.response;
       }
       const { providerRequest, serialized, transforms } = built;
+      // Task 120: `redact` changes what this hop sends, and says so in
+      // the transform list like any other change to the body.
+      let upstreamBody = built.body;
+      if (secretAct === 'redact' && typeof upstreamBody === 'string') {
+        const redacted = this.routes.redactSecrets(upstreamBody);
+        if (redacted.findings.length > 0) {
+          if (!secretsLogged.has(hop.provider)) {
+            secretsLogged.add(hop.provider);
+            this.routes.recordSecretScan(
+              ctx.logicalRequestId,
+              hop,
+              'redact',
+              redacted.findings,
+              upstreamBody.length,
+            );
+          }
+          upstreamBody = redacted.text;
+          if (!transforms.includes(SECRET_REDACTION_TRANSFORM)) {
+            transforms.push(SECRET_REDACTION_TRANSFORM);
+          }
+        }
+      }
 
       // Task 36: soft admission, then the dispatch intent, right before send.
       // Without a budget (or the overflow cap, Task 102) nothing is awaited,
@@ -2025,7 +2127,7 @@ export class Gateway {
       try {
         transportResponse = await this.send(
           adapter,
-          { ...serialized, body: built.body },
+          { ...serialized, body: upstreamBody },
           {
             signal: request.signal,
             stream: built.stream,

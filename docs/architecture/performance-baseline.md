@@ -103,6 +103,28 @@ benchmark (`does not rescan a long frame for every chunk` in
 `test/gateway/sse.test.ts`): a 4 MB frame in 4000 chunks took 5.9 s when
 every chunk rescanned the whole frame, and passes a one-second bound now.
 
+## Outbound secret scan (Task 120)
+
+Measured 2026-12-23 with a scratch build, median of 15 runs, on request
+bodies built from this repository's sources. The scan runs only for a
+hop that leaves the provider the request named, once per request.
+
+| Body    | Built-in rules | With the generic rule |
+| ------- | -------------- | --------------------- |
+| 20 kB   | 0.15 ms        | 0.7 ms                |
+| 210 kB  | 1.4 ms         | 7.4 ms                |
+| 1.24 MB | 8.4 ms         | 38 ms                 |
+| 2.87 MB | 18 ms          | 91 ms                 |
+
+- The first version ran one regular expression per rule: 22 ms at 1.24
+  MB. Joining the rules into one expression brought it to 8.4 ms. A
+  substring check per rule before its expression was not faster.
+- Against the 50 ms overhead budget the built-in rules leave room for
+  bodies of several megabytes. The generic rule, off by default, uses
+  most of the budget at 1.24 MB.
+- A request that stays with its provider is not scanned and pays
+  nothing.
+
 ## Spend admission (Task 36)
 
 `test/perf/admission.test.ts` measures the per-hop cost of soft admission on a

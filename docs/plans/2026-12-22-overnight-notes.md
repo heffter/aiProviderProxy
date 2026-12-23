@@ -49,7 +49,8 @@ Ground rules kept overnight:
 | 117  | Done. `aipp mcp` serves `quota_status`, `budget_status` and `route_explain` beside the council. Each runs the command of the same name in-process and returns its text; read-only, free, no network, no gateway needed. | `0e2423c` |
 | 118  | Done. Cache-health monitor per session: share of the prompt read from cache over the last 6 cached requests; alert below 40% (log, alert webhook, optional desktop notification) with the likely cause. Shown in `aipp quota status`, the dashboard and `/api/cache-health`. Defaults set from recorded history. | `764506f` |
 | 119  | Done in three commits. Request override headers (`x-aipp-model`, `x-aipp-cache`, `x-aipp-fallback`, `x-aipp-dynamic`, per request or kept for the session); named routing presets with `aipp preset`, switchable while the gateway runs; session classes in shadow mode with `aipp policy classes`. A stale-pin bug in hot reload found and fixed on the way. Live session-class routing is Task 134. | aeb3a36, a386d6e, fe83266 |
-| 127  | Done. `integrations.tokemetry.batchMaxBytes` and `queueMaxBytes` are enforced instead of removed: exports are split by request size; a full outbox sheds exported rows, then refuses new events with a count and a warning. The Tokemetry commands and doctor now read the outbox at `queuePath`. | (this commit) |
+| 127  | Done. `integrations.tokemetry.batchMaxBytes` and `queueMaxBytes` are enforced instead of removed: exports are split by request size; a full outbox sheds exported rows, then refuses new events with a count and a warning. The Tokemetry commands and doctor now read the outbox at `queuePath`. | 41e0866 |
+| 120  | Done. Outbound secret scan: key-shaped text in a request that leaves for another provider is logged (default), redacted or keeps the request from that provider, per provider. 15 key formats plus an optional generic rule. `aipp policy secrets`, a line per hop in `aipp policy explain`. Never on a subscription request. | (this commit) |
 
 ## Decisions taken
 
@@ -1472,6 +1473,44 @@ Committed in parts, each with the gate green.
   an unreadable configuration falls back to the default file so that
   `status` still answers.
 - `OutboxCounts` and `/api/exporter` gained a `refused` field.
+- Not verified live (no restart).
+
+### Task 120: outbound secret scan
+
+- **On by default, in log mode.** It changes no request, runs only when
+  a request leaves the provider it named, and writes metadata only. If
+  you would rather have it off until you have looked at it:
+  `routing.secretScan.enabled: false`. `redact` and `refuse` are
+  yours to switch on per provider.
+- **Research first, as the task asked.** A comparative study of secret
+  scanners (arXiv 2307.00714) traces most false positives to generic
+  regex rules; one write-up reports entropy tuning in detect-secrets as its
+  noisiest result. So: fixed-format provider keys on by default, the
+  generic name-equals-random-value rule off by default.
+- **My own measurement agrees.** Built-in rules: no finding in 3,271
+  recorded request bodies (259 MB) and none in this repository's 2.9 MB
+  of sources and docs. Generic rule: 87 findings in the repository
+  (which has no secrets) and findings in 12 of 327 sampled bodies. I did
+  not read any matched text, in line with the rule that the scan never
+  shows it.
+- **What I could not measure**: how many real keys the rules catch.
+  There were none in the recorded data. Detection is covered by tests
+  with generated keys of each format.
+- **`refuse` works like the data-region rule**: the hop becomes
+  ineligible and the next candidate is tried. No new error path.
+- **`redact` rewrites the body that hop sends** (after translation), is
+  declared in `x-aipp-transform`, and is not undone in the response.
+- **For log and refuse the client's body is scanned as sent**, once per
+  request. A key hidden in unusual JSON escapes is not found. I accepted
+  that: the scan is a net for accidents by your own tools, not a control
+  against someone evading it. It is written down in the doc.
+- **No JWT rule.** They are frequent in prompts and often not secret.
+- **Speed**: 8.4 ms for a 1.24 MB body after joining the rules into one
+  expression (22 ms before). Recorded in the performance baseline.
+- **Subscription requests are exempt twice**: they never leave their
+  provider, and the rule checks the credential class as well.
+- The test file builds its keys at run time, so the repository scanner
+  (trivy) has nothing to report in it.
 - Not verified live (no restart).
 
 ## Waiting for the owner

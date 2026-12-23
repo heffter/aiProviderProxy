@@ -43,6 +43,7 @@ Applied at once:
 | `routing.eligibility`, `routing.contentUse`, `routing.dataRegion` | |
 | `routing.retry`, `routing.downgrade`, `routing.continuation`, `routing.cooldown` | Circuit breakers that are open stay open. |
 | `routing.requestOverrides` | Overrides already kept for a session stay kept. |
+| `routing.secretScan` | Applies to the next request. |
 | `routing.preset`, `routing.presets` | A preset sets only routing settings of this list. Sessions pinned under other routing settings are re-routed. |
 | `protocols.openaiResponses`, `protocols.chatStreamUsage`, `protocols.chatDefaultMaxTokens` | |
 | `budget.*` except `enabled`, `useTokemetryPricing`, `pricingTtlMinutes`, `unpriced`, `admission` | Limits, thresholds, what happens on a breach. |
@@ -282,6 +283,10 @@ How a request picks its provider and model, and what happens when a hop fails.
 | `routing.presets` | `{}` | Named sets of routing settings (Task 119). See [routing-control.md](routing-control.md#routing-presets). |
 | `routing.preset` | unset | The preset in force; switch with `aipp preset use NAME`. |
 | `routing.sessionClasses.mode` | `off` | `shadow` records, per session, the class of its requests (background, subagent, long context) and where a route per class would send them (Task 119). Nothing is moved. See [routing-control.md](routing-control.md#session-classes-shadow-mode) for the other `routing.sessionClasses` settings. |
+| `routing.secretScan.enabled` | `true` | Look for key-shaped text in a request before it goes to a provider other than the one it named (Task 120). Never for a request on a subscription. See [secret-scan.md](secret-scan.md). |
+| `routing.secretScan.action` | `log` | What happens then: `log` (send, record rule and count), `redact` (send with markers) or `refuse` (skip that provider). |
+| `routing.secretScan.providers` | `{}` | The action per provider id; also `allow` for no scan. |
+| `routing.secretScan.generic` | off | A rule for `name = long random value`. Many false positives; see the measurements in secret-scan.md. |
 | `routing.eligibility`                                  | `[]`                              | Eligibility records; see below.                                                                                                                                                                                 |
 | `routing.dataRegion.default`                           | `["us", "eu", "global", "local"]` | Regions allowed for a project with no entry in `projects`. China-hosted (`cn`) is not in the default list.                                                                                                      |
 | `routing.dataRegion.projects`                          | `{}`                              | Map from a project name to its allowed regions (list of strings).                                                                                                                                               |

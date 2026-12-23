@@ -3030,6 +3030,66 @@
           },
           "additionalProperties": false
         },
+        "secretScan": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            },
+            "action": {
+              "default": "log",
+              "type": "string",
+              "enum": [
+                "log",
+                "redact",
+                "refuse"
+              ]
+            },
+            "providers": {
+              "default": {},
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "minLength": 1
+              },
+              "additionalProperties": {
+                "type": "string",
+                "enum": [
+                  "allow",
+                  "log",
+                  "redact",
+                  "refuse"
+                ]
+              }
+            },
+            "generic": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "minEntropy": {
+                  "default": 3.5,
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 8
+                },
+                "minLength": {
+                  "default": 20,
+                  "type": "integer",
+                  "minimum": 8,
+                  "maximum": 200
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
         "requestOverrides": {
           "default": {},
           "type": "object",

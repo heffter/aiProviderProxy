@@ -6,6 +6,16 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Outbound secret scan (Task 120): before a request goes to a provider
+  other than the one it named (a fallback, a cascade, an overflow
+  route), the gateway looks for key-shaped text: provider API keys,
+  cloud and source-host tokens, private key blocks. By default it logs
+  the rule and the count, never the text. `routing.secretScan` sets the
+  action per provider: `log`, `redact` (the provider gets
+  `<redacted:RULE>`, declared as `secret-redaction` in
+  `x-aipp-transform`) or `refuse` (that provider is skipped). Never
+  applied to a request on a subscription. `aipp policy secrets` reports;
+  `aipp policy explain` shows the scan per hop. See docs/secret-scan.md.
 - Session classes, shadow mode (Task 119): with
   `routing.sessionClasses.mode: shadow` the gateway recognises probes,
   background calls, subagents and long-context turns on the Messages

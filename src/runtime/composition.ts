@@ -67,6 +67,10 @@ import {
 } from '../ops/limits/provider-limits.js';
 import { SHADOW_FILE, ShadowRecorder } from '../routing/dynamic-shadow.js';
 import {
+  SECRET_SCAN_FILE,
+  SecretScanRecorder,
+} from '../routing/secret-scan.js';
+import {
   SESSION_CLASS_FILE,
   SessionClassRecorder,
 } from '../routing/session-class.js';
@@ -867,6 +871,18 @@ export function createGatewayRuntime(
       name: 'session class log',
     });
   }
+  // Task 120: what the outbound secret scan found (rule and count only).
+  // Always there: the scan can be switched on while the gateway runs, and
+  // the file is written only when there is something to record.
+  const secretScanRecorder = new SecretScanRecorder({
+    file: dataFile(SECRET_SCAN_FILE, home),
+    flushIntervalMs: config.logs.flushIntervalMs,
+  });
+  prunedLogs.push({
+    log: secretScanRecorder.log,
+    field: 'ts',
+    name: 'secret scan log',
+  });
   if (subscriptionWindows?.burnLog) {
     prunedLogs.push({
       log: subscriptionWindows.burnLog,
@@ -922,6 +938,7 @@ export function createGatewayRuntime(
     ...(providerLimits ? { providerLimits } : {}),
     ...(shadowRecorder ? { dynamicShadow: shadowRecorder } : {}),
     ...(sessionClassRecorder ? { sessionClasses: sessionClassRecorder } : {}),
+    secretScans: secretScanRecorder,
     ...(overflowSpend
       ? {
           overflowSpend,
@@ -1215,6 +1232,7 @@ export function createGatewayRuntime(
     await subscriptionWindows?.flush();
     await shadowRecorder?.flush();
     await sessionClassRecorder?.flush();
+    await secretScanRecorder.flush();
     // 4. Final Tokemetry flush so committed events export before exit.
     if (batcher) {
       try {

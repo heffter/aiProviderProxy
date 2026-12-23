@@ -120,6 +120,16 @@ It reads `history.jsonl` and `pricing-snapshot.json` only, and exits 1 when
 there is no price snapshot. See [savings.md](savings.md) for what the number
 does and does not mean.
 
+## `aipp policy secrets`
+
+```bash
+aipp policy secrets [--days N]
+```
+
+Summarises what the outbound secret scan found (Task 120): per provider
+and rule, the number of requests and matches, and what was done. Counts
+only; the log holds no secret. See [secret-scan.md](secret-scan.md).
+
 ## `aipp policy classes`
 
 ```bash

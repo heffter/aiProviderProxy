@@ -28,6 +28,7 @@ import { cmdPreset } from './commands/preset.js';
 import { cmdTokemetry } from './commands/tokemetry.js';
 import {
   cmdPolicyClasses,
+  cmdPolicySecrets,
   cmdPolicyExplain,
   cmdPolicy,
 } from './commands/policy.js';
@@ -101,6 +102,7 @@ function helpText(): string {
     '                            Queue history requests Tokemetry never received (dry run without --apply)',
     '  policy replay|explain     Simulate a policy over the routing log, or explain one route',
     '  policy classes [--days N] What the session-class shadow log recorded',
+    '  policy secrets [--days N] What the outbound secret scan found (counts only)',
     '  preset list|show|use|clear',
     '                            List the routing presets, switch to one, or go back',
     '  alerts recent|counts      Show recent alerts or counts by type',
@@ -188,7 +190,9 @@ export async function runCli(
         ? cmdPolicyExplain(args, io, file)
         : args[0] === 'classes'
           ? cmdPolicyClasses(args, io)
-          : cmdPolicy(args, io);
+          : args[0] === 'secrets'
+            ? cmdPolicySecrets(args, io)
+            : cmdPolicy(args, io);
     case 'quota':
       return cmdQuota(args, io, file);
     case 'balance':

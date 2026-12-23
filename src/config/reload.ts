@@ -41,6 +41,7 @@ export const HOT_SETTINGS: readonly string[] = [
   'routing.continuation',
   'routing.cooldown',
   'routing.requestOverrides',
+  'routing.secretScan',
   // Task 119: a preset only sets routing settings that are in this list.
   'routing.preset',
   'routing.presets',

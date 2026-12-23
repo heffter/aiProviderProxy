@@ -32,6 +32,12 @@ import { explainBudgetState, explainReport } from '../operator.js';
 import { type CliIO, positiveInt, printReport } from '../shared.js';
 import { flagValue, parseOptions, lastValue, present } from '../args.js';
 import {
+  SECRET_SCAN_FILE,
+  buildSecretScanReport,
+  secretScanLines,
+  type SecretScanRecord,
+} from '../../routing/secret-scan.js';
+import {
   SESSION_CLASS_FILE,
   buildSessionClassReport,
   sessionClassLines,
@@ -320,6 +326,64 @@ export function cmdPolicyClasses(args: string[], io: CliIO): number {
     const since = new Date(Date.now() - days * 86_400_000);
     for (const line of sessionClassLines(
       buildSessionClassReport(records, since),
+      days,
+    )) {
+      io.out(line);
+    }
+    return 0;
+  } catch (err) {
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  }
+}
+
+const SECRETS_USAGE = 'usage: aipp policy secrets [--days N]';
+
+/** The days `aipp policy secrets` looks back when not told. */
+export const DEFAULT_SECRET_REPORT_DAYS = 30;
+
+/**
+ * `aipp policy secrets` (Task 120): what the outbound secret scan found,
+ * per provider and rule. Counts only; the log holds no secret.
+ */
+export function cmdPolicySecrets(args: string[], io: CliIO): number {
+  // args[0] is "secrets".
+  const options = parseOptions(args.slice(1), {
+    values: { '--days': (raw) => positiveInt(raw) !== undefined },
+  });
+  if (!options || options.positionals.length > 0) {
+    io.err(SECRETS_USAGE);
+    return 2;
+  }
+  const days =
+    positiveInt(lastValue(options, '--days')) ?? DEFAULT_SECRET_REPORT_DAYS;
+  try {
+    const file = dataFile(SECRET_SCAN_FILE);
+    const records: SecretScanRecord[] = [];
+    if (existsSync(file)) {
+      for (const line of readFileSync(file, 'utf8').split('\n')) {
+        if (!line.trim()) {
+          continue;
+        }
+        try {
+          const r = JSON.parse(line) as Partial<SecretScanRecord>;
+          if (
+            typeof r.ts === 'string' &&
+            typeof r.requestId === 'string' &&
+            typeof r.provider === 'string' &&
+            typeof r.action === 'string' &&
+            Array.isArray(r.findings)
+          ) {
+            records.push(r as SecretScanRecord);
+          }
+        } catch {
+          // A torn line: skip it.
+        }
+      }
+    }
+    const since = new Date(Date.now() - days * 86_400_000);
+    for (const line of secretScanLines(
+      buildSecretScanReport(records, since),
       days,
     )) {
       io.out(line);
