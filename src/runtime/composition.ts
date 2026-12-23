@@ -94,10 +94,20 @@ import {
   AnomalyAlertSink,
 } from '../ops/index.js';
 import {
+  outboxProbe,
+  priceSnapshotProbe,
+  proxyProbe,
+  runReadiness,
+  storeProbe,
+  type ProxyState,
+  type ReadinessProbe,
+} from '../ops/readiness/readiness.js';
+import {
   TokemetryOutbox,
   TokemetryBatcher,
   TokemetryLimitPusher,
   LIMITS_INGEST_PATH,
+  exporterHealth,
 } from '../integrations/tokemetry/index.js';
 
 import { createClaudeProxy, type ClaudeProxy } from '../proxy/server.js';
@@ -252,6 +262,10 @@ export function createGatewayRuntime(
 
   // Components that hold a SQLite handle and must be closed on shutdown.
   const closables: Array<{ close(): void }> = [];
+  // What GET /readyz checks (Task 115). Filled as the parts are built; the
+  // gateway calls it per request, so later additions are seen.
+  const readinessProbes: ReadinessProbe[] = [];
+  const proxyState: ProxyState = { listening: false };
 
   // --- Event sink registry: observability trackers (always on) ---------------
   const sinks = new EventSinkRegistry();
@@ -335,10 +349,12 @@ export function createGatewayRuntime(
 
   const sessionsSink = new SessionsSink({ dir: home });
   closables.push(sessionsSink);
+  readinessProbes.push(storeProbe('sessions', () => sessionsSink.ping()));
   sinks.register(sessionsSink);
 
   const tracesSink = new TracesSink({ dir: home });
   closables.push(tracesSink);
+  readinessProbes.push(storeProbe('traces', () => tracesSink.ping()));
   sinks.register(tracesSink);
 
   const routingLogSink = new RoutingLogSink({ dir: home, ...logWriter });
@@ -447,6 +463,8 @@ export function createGatewayRuntime(
       },
     });
     closables.push(alerts);
+    const alertStore = alerts;
+    readinessProbes.push(storeProbe('alerts', () => alertStore.ping()));
   }
 
   // --- Window readings to Tokemetry as limit snapshots (Task 67.3) -----------
@@ -553,6 +571,8 @@ export function createGatewayRuntime(
       ...(alerts ? { alerts } : {}),
     });
     closables.push(budget);
+    const budgetStore = budget;
+    readinessProbes.push(storeProbe('budget', () => budgetStore.ping()));
     sinks.register(new BudgetSink(budget));
   }
 
@@ -588,6 +608,8 @@ export function createGatewayRuntime(
   if (config.mesh.enabled) {
     mesh = new MeshStore({ dir: home, now });
     closables.push(mesh);
+    const meshStore = mesh;
+    readinessProbes.push(storeProbe('mesh', () => meshStore.ping()));
     sinks.register(new MeshSink(mesh));
   }
 
@@ -596,6 +618,8 @@ export function createGatewayRuntime(
   if (config.cache.enabled) {
     cache = new ResponseCache(config.cache, { dir: home, now });
     closables.push(cache);
+    const cacheStore = cache;
+    readinessProbes.push(storeProbe('cache', () => cacheStore.ping()));
   }
 
   // --- Tokemetry durable export: outbox + batcher pump (config-gated) --------
@@ -608,6 +632,16 @@ export function createGatewayRuntime(
       path: tk.queuePath ?? join(home, 'tokemetry-outbox.db'),
     });
     closables.push(outbox);
+    const box = outbox;
+    readinessProbes.push(
+      storeProbe('tokemetry-outbox', () => box.ping()),
+      outboxProbe(() =>
+        exporterHealth(box, {
+          pendingWarn: config.server.readiness.outboxPendingWarn,
+          now: now(),
+        }),
+      ),
+    );
 
     const token = resolveCredential(tk.credential);
     if (!tk.baseUrl || !token) {
@@ -733,8 +767,22 @@ export function createGatewayRuntime(
   for (const note of policyRead?.notes ?? []) {
     warn(`routing policy: ${note}`);
   }
+  if (pricing) {
+    const prices = pricing;
+    readinessProbes.push(priceSnapshotProbe(() => prices.stats(), now));
+  }
+  if (config.proxy.enabled && options.startProxy !== false) {
+    readinessProbes.push(
+      proxyProbe(
+        () => proxyState,
+        config.server.readiness.certificateWarnDays,
+        now,
+      ),
+    );
+  }
   const gateway = createGateway({
     config,
+    readiness: () => runReadiness(readinessProbes),
     ...(policyRead ? { routingPolicy: policyRead.policy } : {}),
     registry,
     transport,
@@ -808,8 +856,10 @@ export function createGatewayRuntime(
       // view of the local network (Task 94).
       refusePrivateTunnels: !isLoopbackHost(config.proxy.host),
     });
+    proxyState.certPem = state.authority.certPem;
     try {
       const bound = await proxy.listen();
+      proxyState.listening = true;
       warn(`proxy: Claude Code proxy listening on ${bound.host}:${bound.port}`);
     } catch (err) {
       warn(
@@ -889,6 +939,7 @@ export function createGatewayRuntime(
       warn(`shutdown: cutting ${left} request(s) that did not finish in time`);
       gateway.closeConnections();
     }
+    proxyState.listening = false;
     await proxy?.close();
     // A cut request still has to notice, estimate its usage and emit its
     // event. That takes milliseconds; the bound only stops a stuck handler

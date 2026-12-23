@@ -43,7 +43,7 @@ Ground rules kept overnight:
 | 111  | Done, with live behaviour unchanged. The classifier's thresholds, word groups and size steps are config (`routing.classifier`); a second mode, `structural`, reads language-independent signals and sizes a conversation with its tool calls and results. It is off by default; `aipp classifier-eval` and `classifierOther` in the shadow log show what it would change. The context check of dynamic routing now reserves room for the answer. The missing `strong` tier is stated by `aipp doctor`; rating a model is yours. | `946eb86` |
 | 112  | Done. Tool authorization (still off by default, now marked experimental): the policy is chosen by the config (`tools.activePacks`, `tools.agent`, `tools.surfaces`), not by request headers; a pack's `defaultPolicy: allow` works; the built-in packs know Claude Code and Codex tool names; names match without regard to case and with a trailing `*`. The routing policy file is validated and a file that is not applied says why at startup, in `aipp doctor` and in `aipp policy replay`. | `48fcb62` |
 | 113  | Done. One retention (`logs.retentionDays` 90, `logs.maxBytes` 256 MiB) for the routing, window-burn and shadow logs, pruned by the running gateway with the history log's streamed rewrite. History, routing, burn and shadow logs and the window readings file are written by a buffered asynchronous writer and flushed on stop. Anomaly repetition check counts cached tokens; buffer size, alert retention and the window write interval are config. | `215966b` |
-| 114  | Done, in five commits. One SQLite migration mechanism on `user_version` for all seven stores. Provider adapters share one header lookup, SSE splitter and health probe, and a health check needs a 2xx answer to a request that carries the key. A provider can be defined in config (`providers.<id>.kind: "openai-compatible"`); the routing policy still applies to it. `cli.ts` is split into ten command modules with one option reader; behaviour pinned by 61 argument lists written against the old code first. Dead code decided case by case: one getter removed, `updateConfig` and `healthCheck` kept for Task 115, sixteen test-only exports listed for the owner. Found and fixed a build failure I introduced in Task 109 (`npm run build` exited 2); the gate now checks the production compiler settings. | `ed47478`, `dc4fabf`, `704b0d0`, `73dd178`, (this commit) |
+| 114  | Done, in five commits. One SQLite migration mechanism on `user_version` for all seven stores. Provider adapters share one header lookup, SSE splitter and health probe, and a health check needs a 2xx answer to a request that carries the key. A provider can be defined in config (`providers.<id>.kind: "openai-compatible"`); the routing policy still applies to it. `cli.ts` is split into ten command modules with one option reader; behaviour pinned by 61 argument lists written against the old code first. Dead code decided case by case: one getter removed, `updateConfig` and `healthCheck` kept for Task 115, sixteen test-only exports listed for the owner. Found and fixed a build failure I introduced in Task 109 (`npm run build` exited 2); the gate now checks the production compiler settings. | `ed47478`, `dc4fabf`, `704b0d0`, `73dd178`, `b424ca1` |
 
 ## Decisions taken
 
@@ -1050,6 +1050,34 @@ Committed in parts, each with the gate green.
   `npm run gates` and in my gate. I confirmed that the new check fails on
   the old line. The commits between Task 109 and this one do not build
   cleanly with `npm run build`; they are not pushed.
+
+### Task 115: operability (in parts)
+
+- **`/readyz`.** Three results per check (pass, warn, fail), after the
+  IETF health-check draft; the Kubernetes convention of a separate
+  readiness route. Decisions:
+  - Only a failure is HTTP 503. A warning (stale prices, a certificate
+    about to expire, dead letters in the outbox) is `degraded` with 200,
+    so a script that waits for 200 is not held up by something that does
+    not stop requests.
+  - Failures are: a store that does not answer, the proxy enabled but not
+    listening, its certificate expired. I counted the proxy as part of
+    the service because your Claude Code sessions depend on it.
+  - The list of checks is behind the management-auth rule; without it
+    the answer is the one word. On loopback every caller is authorized,
+    so I did **not** exempt `/readyz` from the Host and Origin checks the
+    way `/health` is: otherwise a web page using DNS rebinding could read
+    store names and certificate dates.
+  - No check uses the network. Provider reachability is not part of
+    readiness; it comes as an opt-in doctor check.
+  - Each store got a `ping()` (one trivial query) for this.
+- **A timing test that failed under load.** The full gate failed once on
+  `test/gateway/sse.test.ts` ("does not rescan a long frame"): 1064 ms
+  against a limit of 1000 ms, in a file I had not touched; it passed
+  alone three times. The limit was wall-clock time with 4000 assertions
+  inside the timed loop. I rewrote it to compare the time for 1000 and
+  4000 chunks (about 4x when correct, 16x with the old defect, limit 10x,
+  best of three). It still fails when I put a rescan back.
 
 ## Waiting for the owner
 

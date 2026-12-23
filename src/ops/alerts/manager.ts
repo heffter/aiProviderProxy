@@ -9,7 +9,7 @@
  */
 
 import type Database from 'better-sqlite3';
-import { applySqlitePragmas, migrate, openDb } from '../sqlite.js';
+import { applySqlitePragmas, migrate, openDb, pingDb } from '../sqlite.js';
 import { defaultEgressFetch } from '../../net/egress.js';
 import { dataFile } from '../trackers/paths.js';
 import type { AnomalyDetail } from '../anomaly/detector.js';
@@ -279,6 +279,11 @@ export class AlertManager {
       }
     }
     return counts;
+  }
+
+  /** Throws unless the database answers a query (readiness, Task 115). */
+  ping(): void {
+    pingDb(this.db);
   }
 
   close(): void {

@@ -36,6 +36,7 @@ import {
   migrate,
   openDb,
   type Migration,
+  pingDb,
 } from '../../ops/sqlite.js';
 import { redactString } from '../../config/redact.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
@@ -460,6 +461,11 @@ export class TokemetryOutbox {
         `SELECT * FROM outbox_events WHERE state = 'dead' ORDER BY id ASC`,
       )
       .all() as OutboxRecord[];
+  }
+
+  /** Throws unless the database answers a query (readiness, Task 115). */
+  ping(): void {
+    pingDb(this.db);
   }
 
   close(): void {

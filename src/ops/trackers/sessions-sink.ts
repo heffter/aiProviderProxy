@@ -21,6 +21,7 @@ import {
   migrate,
   openDb,
   type Migration,
+  pingDb,
 } from '../sqlite.js';
 import type { UsageEventSink } from '../../lifecycle/event-sinks.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
@@ -122,6 +123,11 @@ export class SessionsSink implements UsageEventSink {
     return this.db
       .prepare('SELECT * FROM sessions WHERE session_id = ?')
       .get(sessionId) as SessionRow | undefined;
+  }
+
+  /** Throws unless the database answers a query (readiness, Task 115). */
+  ping(): void {
+    pingDb(this.db);
   }
 
   close(): void {

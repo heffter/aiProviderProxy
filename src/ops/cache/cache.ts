@@ -21,7 +21,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import type Database from 'better-sqlite3';
-import { applySqlitePragmas, migrate, openDb } from '../sqlite.js';
+import { applySqlitePragmas, migrate, openDb, pingDb } from '../sqlite.js';
 import { dataFile } from '../trackers/paths.js';
 
 /**
@@ -271,6 +271,11 @@ export class ResponseCache {
   /** Remove every entry. */
   clear(): void {
     this.db.prepare('DELETE FROM cache_entries').run();
+  }
+
+  /** Throws unless the database answers a query (readiness, Task 115). */
+  ping(): void {
+    pingDb(this.db);
   }
 
   close(): void {

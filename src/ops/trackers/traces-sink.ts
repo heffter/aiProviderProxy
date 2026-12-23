@@ -11,7 +11,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type Database from 'better-sqlite3';
-import { applySqlitePragmas, migrate, openDb } from '../sqlite.js';
+import { applySqlitePragmas, migrate, openDb, pingDb } from '../sqlite.js';
 import type { UsageEventSink } from '../../lifecycle/event-sinks.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
 import { dataDir, DATA_FILES } from './paths.js';
@@ -101,6 +101,11 @@ export class TracesSink implements UsageEventSink {
     return this.db
       .prepare('SELECT * FROM traces WHERE logical_request_id = ?')
       .all(logicalRequestId) as TraceRow[];
+  }
+
+  /** Throws unless the database answers a query (readiness, Task 115). */
+  ping(): void {
+    pingDb(this.db);
   }
 
   close(): void {

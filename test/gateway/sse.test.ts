@@ -172,22 +172,35 @@ describe('SseFrameSplitter scanning and size cap (Task 104)', () => {
   });
 
   it('does not rescan a long frame for every chunk', () => {
-    // 4000 chunks of 1000 characters, one frame. Scanning from the start on
-    // every push reads 8 billion characters; resuming reads 4 million. The
-    // bound is loose: the old code needed seconds here.
-    const splitter = new SseFrameSplitter();
+    // One frame that arrives in n chunks of 1000 characters. Resuming the
+    // search costs time in proportion to n; searching from the start on
+    // every chunk, as the old code did, costs n * n. So four times the
+    // chunks must take about four times as long, not sixteen. The test
+    // compares the two instead of a time limit, which failed on a busy
+    // machine (1064 ms against 1000 in a full run, Task 115).
     const chunk = 'x'.repeat(1000);
-    const started = performance.now();
-    splitter.push('data: ');
-    for (let i = 0; i < 4000; i += 1) {
-      expect(splitter.push(chunk)).toEqual([]);
-    }
-    const frames = splitter.push('\n\n');
-    const elapsed = performance.now() - started;
-    expect(frames).toHaveLength(1);
-    expect(frames[0]).toHaveLength(6 + 4_000_000);
-    expect(elapsed).toBeLessThan(1000);
-  });
+    const cost = (chunks: number): number => {
+      const splitter = new SseFrameSplitter();
+      let early = 0;
+      const started = performance.now();
+      splitter.push('data: ');
+      for (let i = 0; i < chunks; i += 1) {
+        early += splitter.push(chunk).length;
+      }
+      const frames = splitter.push('\n\n');
+      const elapsed = performance.now() - started;
+      expect(early).toBe(0);
+      expect(frames).toHaveLength(1);
+      expect(frames[0]).toHaveLength(6 + chunks * 1000);
+      return elapsed;
+    };
+    cost(500); // warm-up, so the first measured run is not the slow one
+    // The fastest of three is the least disturbed by other work.
+    const small = Math.min(cost(1000), cost(1000), cost(1000));
+    const large = Math.min(cost(4000), cost(4000), cost(4000));
+    // Half a millisecond as a floor: below that the clock is the noise.
+    expect(large / Math.max(small, 0.5)).toBeLessThan(10);
+  }, 60_000);
 
   it('refuses a frame that grows past the cap', () => {
     const splitter = new SseFrameSplitter(100);

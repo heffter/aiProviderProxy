@@ -6,6 +6,14 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- `GET /readyz` (Task 115): readiness, apart from `/health`. It checks
+  that each local store answers a query, that the price snapshot is
+  current, that the Claude Code proxy listens with a valid certificate and
+  that the Tokemetry outbox has no dead letters. 503 only when a check
+  fails; a warning (`degraded`) stays 200. The list of checks is given
+  under the management-auth rule; anyone else gets the one-word answer.
+  New settings `server.readiness.certificateWarnDays` (14) and
+  `server.readiness.outboxPendingWarn` (10000).
 - The CLI source is one module per command group (Task 114):
   `src/cli/cli.ts` went from about 2500 lines to the command list, the
   help text and the dispatch; the commands are in `src/cli/commands/`, and

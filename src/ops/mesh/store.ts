@@ -15,7 +15,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type Database from 'better-sqlite3';
-import { applySqlitePragmas, migrate, openDb } from '../sqlite.js';
+import { applySqlitePragmas, migrate, openDb, pingDb } from '../sqlite.js';
 import { dataFile } from '../trackers/paths.js';
 
 /** A semantic knowledge atom. */
@@ -204,6 +204,11 @@ export class MeshStore {
       }
     ).c;
     return { atoms, episodes };
+  }
+
+  /** Throws unless the database answers a query (readiness, Task 115). */
+  ping(): void {
+    pingDb(this.db);
   }
 
   close(): void {

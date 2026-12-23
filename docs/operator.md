@@ -267,6 +267,54 @@ See [integrations/tokemetry.md](integrations/tokemetry.md).
 
 ## HTTP routes
 
+### Health and readiness
+
+Two questions, two routes.
+
+`GET /health` asks whether the process answers. It is always 200 while the
+gateway runs, and it checks nothing.
+
+`GET /readyz` asks whether the gateway can do its work. It runs these
+checks, none of which uses the network:
+
+| Check                    | Passes when                                             | Otherwise |
+| ------------------------ | ------------------------------------------------------- | --------- |
+| `store:<name>`           | The local database answers a query. One check for each store in use: `sessions`, `traces`, and `budget`, `alerts`, `cache`, `mesh`, `tokemetry-outbox` when their feature is on. | fail |
+| `price-snapshot`         | A price snapshot is present and not past its expiry. Only when Tokemetry pricing is configured. | warn: costs are recorded as unknown or at old prices |
+| `proxy`                  | The Claude Code proxy listens and its authority certificate is valid for more than `server.readiness.certificateWarnDays`. Only when `proxy.enabled` is on. | fail when it does not listen or the certificate has expired; warn when the certificate ends soon |
+| `tokemetry-outbox`       | No dead-lettered events, and no more than `server.readiness.outboxPendingWarn` waiting. | warn |
+
+The answer is `ready` when every check passes, `degraded` when one warns
+and `not_ready` when one fails. Only `not_ready` is HTTP 503: a warning
+means the gateway works with a known defect, and a script that waits for
+200 should not be held up by it.
+
+The shape of the answer, here with a price snapshot that has expired
+(other checks left out):
+
+```json
+{
+  "status": "degraded",
+  "checks": [
+    { "name": "store:sessions", "status": "pass", "detail": "answers" },
+    {
+      "name": "price-snapshot",
+      "status": "warn",
+      "detail": "fetched 72.0 h ago, past its expiry"
+    }
+  ]
+}
+```
+
+The list of checks names local stores and certificate dates, so it is
+given under the same rule as the dashboard: to every caller of a
+loopback-bound gateway, and off loopback only with the access token.
+Anyone else gets `{"status":"..."}` alone. Unlike `/health`, `/readyz` is
+subject to the `Host` and `Origin` checks, so address it as `127.0.0.1`
+or `localhost` (or a name in `server.allowedHosts`).
+
+### All routes
+
 Every route the gateway serves. The gateway listens on `server.host` and
 `server.port` (default `127.0.0.1:4100`).
 
@@ -276,6 +324,9 @@ token is required on every route below except `/health` and `/healthz`. A
 client presents the token in the `x-aipp-token` header, as
 `Authorization: Bearer <token>`, or in `x-api-key`. The gateway removes its
 own token before anything is forwarded upstream.
+
+`/readyz` is open in the same way, but without authorization it gives
+only its one-word answer.
 
 How an unauthorized request is refused differs by route:
 
@@ -287,6 +338,7 @@ How an unauthorized request is refused differs by route:
 | Method | Path                        | Returns                                                                                                                                                                                                                                                                                                       | Auth off loopback |
 | ------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
 | GET    | `/health`, `/healthz`       | `{"status":"ok","service":"aiproviderproxy"}`. `/healthz` is an alias.                                                                                                                                                                                                                                        | None              |
+| GET    | `/readyz`                   | Readiness: `{"status":"ready"}`, `"degraded"` or `"not_ready"`. 200 unless a check failed, then 503. With authorization the answer also lists each check. See [Health and readiness](#health-and-readiness). |
 | POST   | `/v1/messages`              | Anthropic Messages request.                                                                                                                                                                                                                                                                                   | Token             |
 | POST   | `/v1/messages/count_tokens` | Token count for an Anthropic Messages body; the body must be JSON with a string `model`.                                                                                                                                                                                                                      | Token             |
 | POST   | `/v1/responses`             | OpenAI Responses request.                                                                                                                                                                                                                                                                                     | Token             |

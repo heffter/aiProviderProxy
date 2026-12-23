@@ -75,6 +75,14 @@ export function openDb(
   return applySqlitePragmas(new Database(path), options);
 }
 
+/**
+ * Ask an open database a trivial question (Task 115). Throws when the
+ * handle is closed or the file cannot be read; used by the readiness check.
+ */
+export function pingDb(db: Database.Database): void {
+  db.prepare('SELECT 1').get();
+}
+
 /** One step that brings a database from version n to n+1. */
 export interface Migration {
   /** What the step does, for an error message. */

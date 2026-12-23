@@ -62,6 +62,8 @@ protects.
 | `server.allowedOrigins`         | `[]`          | Browser origins (`scheme://host[:port]`) allowed to call the gateway. A request carrying any other `Origin` than the gateway's own is refused with 403.                                                        |
 | `server.requireJsonContentType` | `true`        | POST requests must send `content-type: application/json`; anything else is refused with 415.                                                                                                                   |
 | `server.shutdownGraceSeconds`   | `30`          | How long a stopping gateway waits for running requests before it cuts them (0-3600). `0` cuts at once. A second stop signal ends the wait. See [operator.md](operator.md#stopping-and-restarting-the-gateway). |
+| `server.readiness.certificateWarnDays` | `14`   | `/readyz` warns when the Claude Code proxy's certificate ends within this many days (0-3650). An expired certificate makes the gateway not ready. See [operator.md](operator.md#health-and-readiness). |
+| `server.readiness.outboxPendingWarn`   | `10000` | `/readyz` warns when more events than this wait in the Tokemetry outbox. Dead-lettered events warn at any count. |
 
 See [operator.md](operator.md#http-routes).
 

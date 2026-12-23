@@ -83,6 +83,22 @@ export const serverSchema = z
      * signal ends the wait early.
      */
     shutdownGraceSeconds: z.number().int().min(0).max(3600).default(30),
+    /** What `GET /readyz` reports (Task 115). */
+    readiness: z
+      .object({
+        /**
+         * Warn when the Claude Code proxy's certificate ends within this
+         * many days. An expired certificate makes the gateway not ready.
+         */
+        certificateWarnDays: z.number().int().min(0).max(3650).default(14),
+        /**
+         * Warn when more than this many events wait in the Tokemetry
+         * outbox. Dead-lettered events warn at any count.
+         */
+        outboxPendingWarn: z.number().int().min(0).default(10_000),
+      })
+      .strict()
+      .prefault({}),
   })
   .passthrough();
 

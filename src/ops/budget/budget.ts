@@ -17,7 +17,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import { applySqlitePragmas, openDb } from '../sqlite.js';
+import { applySqlitePragmas, openDb, pingDb } from '../sqlite.js';
 import { dataFile } from '../trackers/paths.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
 import {
@@ -1013,6 +1013,11 @@ export class BudgetManager {
       recoveredAtStart: { ...this.recovered },
       ...(this.pricing ? { pricing: this.pricing.stats() } : {}),
     };
+  }
+
+  /** Throws unless the database answers a query (readiness, Task 115). */
+  ping(): void {
+    pingDb(this.db);
   }
 
   close(): void {

@@ -53,6 +53,7 @@ import {
   speaksAnthropicMessages,
 } from '../models/index.js';
 import type { ModelRegistry } from '../models/registry.js';
+import type { ReadinessReport } from '../ops/readiness/readiness.js';
 import {
   applyDowngradeHeaders,
   applyOverflowHeaders,
@@ -272,6 +273,12 @@ export interface GatewayDeps {
     /** Providers the configuration defined (Task 114). */
     customIds?(): ReadonlySet<string>;
   };
+  /**
+   * What `GET /readyz` reports (Task 115). Built by the runtime, which
+   * knows the stores, the proxy and the outbox. Without it the gateway
+   * has nothing to check and reports ready.
+   */
+  readiness?: () => ReadinessReport;
   transport?: Transport;
   /** Local Tokemetry price snapshot (Task 25); used by /v1/estimate. */
   pricing?: PriceSource;
@@ -1222,6 +1229,31 @@ export class Gateway {
     return response;
   }
 
+  /**
+   * `GET /readyz` (Task 115): 200 when the gateway can do its work, 503
+   * when a check failed. Anyone may ask for the one-word answer; what each
+   * check found is given only under the management-auth rule, because it
+   * names local stores and certificate dates.
+   */
+  private handleReadiness(request: GatewayRequest): GatewayResponse {
+    const report: ReadinessReport = this.deps.readiness?.() ?? {
+      status: 'ready',
+      checks: [],
+    };
+    const detailed = gatewayAuthorized(
+      request.headers,
+      this.deps.config,
+      this.accessToken,
+    );
+    const response = json(report.status === 'not_ready' ? 503 : 200, {
+      status: report.status,
+      ...(detailed ? { checks: report.checks } : {}),
+    });
+    // A probe polls; an old answer is worse than none.
+    response.headers['cache-control'] = 'no-store';
+    return response;
+  }
+
   async handle(incoming: GatewayRequest): Promise<GatewayResponse> {
     const path = incoming.url.split('?')[0];
     if (
@@ -1229,6 +1261,9 @@ export class Gateway {
       (path === '/health' || path === '/healthz')
     ) {
       return json(200, { status: 'ok', service: 'aiproviderproxy' });
+    }
+    if (incoming.method === 'GET' && path === '/readyz') {
+      return this.handleReadiness(incoming);
     }
     // Inference endpoints spend provider credentials, so off loopback they need
     // the gateway token exactly like management endpoints (Task 26, OD-1). The
