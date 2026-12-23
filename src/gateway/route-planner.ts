@@ -1,0 +1,1034 @@
+/**
+ * Deciding where a request goes (Task 108; moved out of the Gateway class
+ * unchanged).
+ *
+ * From the requested model, the routing configuration and the request's
+ * session: the route and its fallbacks, the session pin, what a hop may
+ * carry (credential, bound state), whether a hop is eligible, the budget
+ * downgrade, and the dynamic choice for a subscription session (shadow
+ * record and live overflow). Nothing here talks to a provider.
+ */
+
+import {
+  type BoundStateKind,
+  type ContinuationDecision,
+  type ContinuationOrigin,
+  type ContinuationSurface,
+  checkContinuation,
+  detectBoundState,
+} from '../routing/continuation.js';
+import {
+  type BudgetDowngradeState,
+  type ContinuationGuard,
+  type GatewayDeps,
+  type RequestSession,
+  type RoutingHop,
+} from './server.js';
+import {
+  CLAUDE_PLATFORMS,
+  platformModelId,
+  resolveModel,
+} from '../models/index.js';
+import {
+  type Candidate,
+  type DynamicDecision,
+  type QualityEntry,
+  chooseDynamic,
+  downshiftOf,
+  qualityTable,
+  windowPressure,
+} from '../routing/dynamic.js';
+import {
+  type ClientCredentialKind,
+  type CredentialMode,
+  DEFAULT_CREDENTIAL_MODE,
+  type HopRoute,
+  headersForHop,
+} from './credential-policy.js';
+import { type Complexity } from '../routing/complexity.js';
+import {
+  type CredentialClass,
+  type EligibilityDecision,
+  checkEligibility,
+  isDispatchable,
+} from '../routing/eligibility.js';
+import {
+  DEFAULT_DOWNGRADE_MAPPING,
+  type DowngradeResult,
+  type RoutingDecision,
+  type RoutingPolicy,
+  checkDowngrade,
+  classifyComplexity,
+  loadPolicyFile,
+  planRoute,
+  requestMessages,
+  requiredCapabilitiesFor,
+  resolvePolicy,
+} from '../routing/index.js';
+import { type ModelRegistry } from '../models/registry.js';
+import {
+  type OverflowDecision,
+  PROBE_MAX_TOKENS,
+  inCanary,
+} from '../routing/overflow.js';
+import {
+  policyVersion,
+  PINNING_MODES,
+  SessionBindingStore,
+  originKey,
+  sessionKey,
+} from '../routing/session.js';
+import {
+  PROJECT_HEADER,
+  checkDataRegion,
+  projectFromHeader,
+} from '../routing/data-region.js';
+import { buildModelRegistry } from '../models/builtin.js';
+import { checkContentUse } from '../routing/content-use.js';
+import { estimateInputTokens } from '../ops/budget/liability.js';
+import { finiteOrNull } from '../routing/dynamic-shadow.js';
+import { header } from './request-util.js';
+import { ratesFor } from '../ops/pricing/snapshot.js';
+import { credentialFingerprint } from '../ops/cache/index.js';
+
+/** An issuer no hop matches: the bound state is incompatible everywhere. */
+const UNKNOWN_ISSUER = '(unknown issuer)';
+
+/**
+ * The account a subscription response belongs to (Task 67): a one-way
+ * fingerprint of the client's credential, so readings from two accounts are
+ * kept apart without the credential ever being stored.
+ */
+export function subscriptionAccount(headers: Record<string, string>): string {
+  const credential =
+    header(headers, 'authorization') ?? header(headers, 'x-api-key') ?? '';
+  return credentialFingerprint(`subscription:${credential}`).slice(0, 16);
+}
+
+/** Plans routes and answers per-hop routing questions. */
+export class RoutePlanner {
+  private readonly deps: GatewayDeps;
+  private readonly modelRegistry: ModelRegistry;
+  private readonly routingPolicy: RoutingPolicy | null;
+  /** Session pins and last-served hops (Task 38). */
+  private readonly sessions: SessionBindingStore;
+  private cachedPolicyVersion?: string;
+
+  constructor(deps: GatewayDeps) {
+    this.deps = deps;
+    this.modelRegistry = deps.modelRegistry ?? buildModelRegistry();
+    // Load the agent-routing policy only when enforcement is on and none was
+    // injected. A missing/invalid file yields null (enforcement is inert).
+    this.routingPolicy =
+      deps.routingPolicy !== undefined
+        ? deps.routingPolicy
+        : deps.config.routing.policy.enforce
+          ? loadPolicyFile()
+          : null;
+    const sessionCfg = deps.config.routing.session;
+    this.sessions = new SessionBindingStore({
+      ttlMs: (sessionCfg?.ttlMinutes ?? 120) * 60_000,
+      // A session holds a binding plus its origin record (Task 55).
+      maxEntries: 2 * (sessionCfg?.maxSessions ?? 2000),
+      now: deps.now,
+    });
+  }
+
+  /** The session id a client sent, if any (Task 38). */
+  static sessionIdOf(headers: Record<string, string>): string | undefined {
+    return (
+      header(headers, 'x-aipp-session-id') ??
+      header(headers, 'x-claude-code-session-id') ??
+      // Codex CLI (observed with 0.114.0); Task 55.
+      header(headers, 'session_id')
+    );
+  }
+
+  /** Routing configuration a session pin is valid under. */
+  private policyVersion(): string {
+    this.cachedPolicyVersion ??= policyVersion(
+      this.deps.config.routing,
+      this.deps.config.models.overrides,
+      this.routingPolicy,
+    );
+    return this.cachedPolicyVersion;
+  }
+
+  /**
+   * Look up the request's session binding (Task 38) and, in a pinning mode,
+   * route the request to the session's pinned model. Hard policies win: a
+   * matched routing-policy rule is never overridden by a pin, a pin to a
+   * disabled provider is ignored, and eligibility is still checked per hop.
+   * A pin taken under other routing configuration, or (with
+   * breakOnCompaction) before a compaction, is discarded.
+   */
+  applySession(
+    route: RoutingDecision,
+    headers: Record<string, string>,
+    surface: ContinuationSurface,
+    requestedModel: string,
+    messageCount: number,
+    pinnable: boolean,
+  ): RequestSession {
+    const sessionId = RoutePlanner.sessionIdOf(headers);
+    const canPin =
+      pinnable &&
+      PINNING_MODES.has(this.deps.config.routing.mode) &&
+      !route.policy.startsWith('policy:');
+    const base: RequestSession = {
+      surface,
+      messageCount,
+      canPin,
+      planned: { provider: route.primary.provider, model: route.primary.model },
+      routeReason: route.reason,
+      pinned: false,
+    };
+    if (!sessionId) {
+      return base;
+    }
+    const key = sessionKey(sessionId, surface, requestedModel);
+    let binding = this.sessions.get(key);
+    const breakOnCompaction =
+      this.deps.config.routing.session?.breakOnCompaction ?? false;
+    if (
+      binding &&
+      (binding.policyVersion !== this.policyVersion() ||
+        (breakOnCompaction && messageCount < binding.messageCount))
+    ) {
+      this.sessions.delete(key);
+      binding = undefined;
+    }
+    // The session's last served hop, whatever model it asked for: a model
+    // switch keeps the origin of the state it carries (Task 55).
+    const oKey = originKey(sessionId, surface);
+    const session: RequestSession = {
+      ...base,
+      key,
+      originKey: oKey,
+      binding,
+      origin: this.sessions.get(oKey)?.lastServed ?? binding?.lastServed,
+    };
+    const pin = binding?.pin;
+    const disabled = this.deps.registry.disabledIds?.();
+    if (pin && canPin && !disabled?.has(pin.provider)) {
+      session.pinned = true;
+      if (
+        route.primary.provider !== pin.provider ||
+        route.primary.model !== pin.model
+      ) {
+        route.fallbacks = route.fallbacks.filter(
+          (f) => f.provider !== pin.provider || f.model !== pin.model,
+        );
+        route.primary = {
+          ...route.primary,
+          provider: pin.provider,
+          model: pin.model,
+          routedModel: pin.model,
+        };
+      }
+      route.reason = `session pinned to ${pin.provider}/${pin.model} (${pin.reason})`;
+    }
+    return session;
+  }
+
+  /**
+   * Remember where a session's turn was served (Task 38). The first served
+   * turn in a pinning mode also takes the pin: the model routing chose for
+   * it, not a reliability fallback that happened to serve it.
+   */
+  recordServed(
+    session: RequestSession,
+    hop: RoutingHop,
+    credential?: CredentialClass,
+  ): void {
+    if (!session.key) {
+      return;
+    }
+    const now = this.sessions.timestamp();
+    const existing = session.binding;
+    const pin =
+      existing?.pin ??
+      (session.canPin
+        ? { ...session.planned, reason: session.routeReason }
+        : undefined);
+    const lastServed = {
+      provider: hop.provider,
+      ...(hop.accountLabel ? { account: hop.accountLabel } : {}),
+      ...(credential ? { credential } : {}),
+    };
+    this.sessions.set(session.key, {
+      ...(pin ? { pin } : {}),
+      lastServed,
+      surface: session.surface,
+      policyVersion: this.policyVersion(),
+      messageCount: session.messageCount,
+      createdAt: existing?.createdAt ?? now,
+      lastUsedAt: now,
+    });
+    if (session.originKey) {
+      this.sessions.set(session.originKey, {
+        lastServed,
+        surface: session.surface,
+        policyVersion: this.policyVersion(),
+        messageCount: session.messageCount,
+        createdAt: existing?.createdAt ?? now,
+        lastUsedAt: now,
+      });
+    }
+  }
+
+  /** The request's provider-bound state and how the guard treats it. */
+  continuationFor(
+    surface: ContinuationSurface,
+    body: unknown,
+    origin: ContinuationOrigin | undefined,
+    issuers: Partial<Record<BoundStateKind, string>> = {},
+  ): ContinuationGuard {
+    return {
+      surface,
+      kinds: detectBoundState(surface, body),
+      origin,
+      issuers,
+      policy: this.deps.config.routing.continuation?.onBoundState ?? 'reject',
+    };
+  }
+
+  /**
+   * The continuation guard for a Responses request. With a known origin the
+   * origin decides. Without one, encrypted reasoning is presumed to come from
+   * the Responses provider the request is routed to (OpenAI, or Bedrock for
+   * Ergo, Task 39) when OpenAI is the only possible issuer. When Bedrock is
+   * usable as well the issuer cannot be told, so the reasoning is stripped
+   * and declared on every hop, whatever onBoundState says: neither forwarded
+   * on a guess nor refused (owner decision, Task 61.1).
+   */
+  responsesGuard(
+    body: unknown,
+    origin: ContinuationOrigin | undefined,
+    primaryProvider: string,
+  ): ContinuationGuard {
+    const native = this.speaks(primaryProvider, 'openai_responses');
+    const guard = this.continuationFor(
+      'openai_responses',
+      body,
+      origin,
+      native ? { encrypted_reasoning: primaryProvider } : {},
+    );
+    if (
+      origin === undefined &&
+      guard.kinds.includes('encrypted_reasoning') &&
+      this.reasoningIssuerAmbiguous()
+    ) {
+      return {
+        ...guard,
+        issuers: { encrypted_reasoning: UNKNOWN_ISSUER },
+        policy: 'transform',
+      };
+    }
+    return guard;
+  }
+
+  /**
+   * Whether more than one provider could have issued encrypted reasoning:
+   * OpenAI always can (a client may bring its own key), and any other
+   * enabled, keyed provider that speaks Responses natively (Bedrock).
+   */
+  private reasoningIssuerAmbiguous(): boolean {
+    const disabled = this.deps.registry.disabledIds?.();
+    return (this.deps.registry.ids?.() ?? []).some(
+      (id) =>
+        id !== 'openai' &&
+        !disabled?.has(id) &&
+        this.deps.registry.hasKey?.(id) === true &&
+        this.speaks(id, 'openai_responses'),
+    );
+  }
+
+  /** The guard's verdict for one hop (Task 38). */
+  continuationCheck(
+    guard: ContinuationGuard,
+    hop: RoutingHop,
+    native: boolean,
+    credential?: CredentialClass,
+  ): ContinuationDecision {
+    if (guard.kinds.length === 0) {
+      return { action: 'allow', transforms: [], strip: [] };
+    }
+    return checkContinuation(
+      guard.kinds,
+      {
+        provider: hop.provider,
+        account: hop.accountLabel,
+        native,
+        ...(credential ? { credential } : {}),
+      },
+      guard.origin,
+      guard.policy,
+      guard.issuers,
+    );
+  }
+
+  /** Whether `provider`'s adapter speaks `protocol` natively. */
+  speaks(provider: string, protocol: string): boolean {
+    try {
+      return (
+        this.deps.registry.get(provider).upstreamProtocols as readonly string[]
+      ).includes(protocol);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Drop the hops that cannot carry the request's bound state before any is
+   * dispatched, so a failure can never fall back onto one (Task 38). A
+   * removed primary hands over to the next admissible hop as a fallback.
+   */
+  admissibleQueue(
+    guard: ContinuationGuard,
+    hops: RoutingHop[],
+    native: (provider: string) => boolean,
+    exclusions: string[],
+    credentialOf?: (hop: RoutingHop, primary: boolean) => CredentialClass,
+    /** Another reason to keep a hop out, as the text to report (Task 97). */
+    unfit?: (hop: RoutingHop) => string | undefined,
+  ): RoutingHop[] {
+    const kept: RoutingHop[] = [];
+    for (const [i, hop] of hops.entries()) {
+      const reason = unfit?.(hop);
+      if (reason !== undefined) {
+        exclusions.push(reason);
+        continue;
+      }
+      // Only the first hop dispatched may carry the client's key (Task 33).
+      const decision = this.continuationCheck(
+        guard,
+        hop,
+        native(hop.provider),
+        credentialOf?.(hop, i === 0),
+      );
+      if (decision.action === 'reject') {
+        exclusions.push(decision.reason);
+      } else {
+        kept.push(hop);
+      }
+    }
+    if (kept.length > 0 && kept[0] !== hops[0]) {
+      kept[0] = {
+        ...kept[0],
+        fallbackFrom: kept[0].fallbackFrom ?? hops[0].model,
+        fallbackTrigger: kept[0].fallbackTrigger ?? 'eligibility',
+      };
+    }
+    return kept;
+  }
+
+  /**
+   * Keep a session on the account that served its last turn, so its bound
+   * state stays valid and the provider's prompt cache stays warm.
+   */
+  stickyAccount(hop: RoutingHop, origin: ContinuationOrigin | undefined): void {
+    if (
+      origin?.account &&
+      origin.provider === hop.provider &&
+      this.accountsFor(hop.provider).includes(origin.account)
+    ) {
+      hop.accountLabel = origin.account;
+    }
+  }
+
+  /** `providers.<id>.credentialMode`, or the default (Task 33). */
+  private credentialMode(provider: string): CredentialMode {
+    const entry = (
+      this.deps.config.providers as Record<
+        string,
+        { credentialMode?: CredentialMode } | undefined
+      >
+    )[provider];
+    return entry?.credentialMode ?? DEFAULT_CREDENTIAL_MODE;
+  }
+
+  /**
+   * The provider of the model the client named, from the built-in catalogue
+   * only: an operator override or alias says where aipp sends the request,
+   * not whose key the client holds (Task 54.2).
+   */
+  requestedProvider(route: RoutingDecision): string | undefined {
+    return resolveModel(route.requestedModel)?.provider;
+  }
+
+  /**
+   * Headers for one upstream hop with the client-credential policy applied,
+   * and the credential class the attempt records (Task 33).
+   */
+  hopHeaders(
+    headers: Record<string, string>,
+    kind: ClientCredentialKind,
+    hop: HopRoute,
+  ): ReturnType<typeof headersForHop> {
+    return headersForHop(headers, kind, hop, this.credentialMode(hop.provider));
+  }
+
+  /**
+   * The eligibility of one hop's (provider, account, credential) tuple
+   * (Task 34). Checked before every dispatch; only `allowed` is sent.
+   */
+  hopEligibility(
+    provider: string,
+    accountLabel: string | undefined,
+    credential: CredentialClass,
+    model: string,
+    headers: Record<string, string>,
+  ): EligibilityDecision {
+    const decision = checkEligibility(this.deps.config.routing.eligibility, {
+      provider,
+      account: accountLabel ?? 'default',
+      credential,
+    });
+    if (!isDispatchable(decision)) {
+      return decision;
+    }
+    // Task 80: session content goes only where the provider does not train
+    // on it; `unknown` is refused like `training`.
+    const contentUse = checkContentUse(this.deps.config.routing.contentUse, {
+      provider,
+      account: accountLabel ?? 'default',
+      credential,
+    });
+    if (!contentUse.allowed) {
+      return { status: 'disallowed', reason: contentUse.reason };
+    }
+    // Task 69: the hop's data region must be allowed for the request's
+    // project; refused hops join the eligibility exclusions like any other.
+    const region = checkDataRegion(this.deps.config.routing.dataRegion, {
+      provider,
+      model,
+      project: projectFromHeader(header(headers, PROJECT_HEADER)),
+    });
+    if (!region.allowed) {
+      return { status: 'disallowed', reason: region.reason };
+    }
+    // Task 77: provider limits bound API spend only; a subscription hop
+    // costs nothing extra and has its own windows.
+    if (credential !== 'subscription') {
+      const limit = this.deps.providerLimits?.check(provider, model);
+      if (limit && !limit.allowed) {
+        return { status: 'disallowed', reason: limit.reason ?? 'limits' };
+      }
+    }
+    return decision;
+  }
+
+  planRouteFor(
+    requestedModel: string,
+    raw: unknown,
+    warn?: (message: string) => void,
+    headers?: Record<string, string>,
+    /**
+     * Pin the route (Task 33, subscription passthrough): resolve the requested
+     * model only, with no complexity, cascade, cross-provider or policy
+     * rewrite, and no fallbacks.
+     */
+    pin = false,
+  ): RoutingDecision | null {
+    const body = (raw ?? {}) as Record<string, unknown>;
+    const messages = requestMessages(body);
+    const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
+    const hasReasoning =
+      body.thinking != null ||
+      body.reasoning != null ||
+      body.reasoning_effort != null;
+    const decision = planRoute(
+      {
+        requestedModel,
+        messages,
+        requiredCapabilities: requiredCapabilitiesFor({
+          tools: hasTools,
+          reasoning: hasReasoning,
+        }),
+      },
+      {
+        routing: pin
+          ? {
+              ...this.deps.config.routing,
+              mode: 'passthrough',
+              crossProviderCascade: {
+                ...this.deps.config.routing.crossProviderCascade,
+                enabled: false,
+              },
+            }
+          : this.deps.config.routing,
+        overrides: this.deps.config.models.overrides,
+        registry: this.modelRegistry,
+        warn,
+        disabledProviders: this.deps.registry.disabledIds?.(),
+      },
+    );
+    if (decision && pin) {
+      decision.fallbacks = [];
+      decision.neverDowngrade = true;
+      return decision;
+    }
+    if (decision && this.deps.config.routing.policy.enforce) {
+      this.enforcePolicy(decision, messages, headers ?? {});
+    }
+    return decision;
+  }
+
+  /**
+   * Apply the agent-routing policy to a decision in place (FR-ROUTE-007/015).
+   * A matching rule overrides the primary selection and records the policy name
+   * and reason; a `neverDowngrade` rule blocks any later budget downgrade. Agent
+   * identity and task type come from request headers. Inert when no policy is
+   * loaded or no rule matches.
+   */
+  private enforcePolicy(
+    decision: RoutingDecision,
+    messages: Array<{ role: string; text: string }>,
+    headers: Record<string, string>,
+  ): void {
+    if (!this.routingPolicy) {
+      return;
+    }
+    const candidateModel = `${decision.primary.provider}/${decision.primary.model}`;
+    const complexity =
+      decision.complexity ?? classifyComplexity(messages).complexity;
+    const resolution = resolvePolicy(
+      this.routingPolicy,
+      header(headers, 'x-aipp-agent-fingerprint'),
+      header(headers, 'x-aipp-agent'),
+      header(headers, 'x-aipp-task-type') ?? 'general',
+      complexity,
+      candidateModel,
+    );
+    decision.neverDowngrade = resolution.neverDowngrade;
+    if (resolution.model === candidateModel) {
+      return;
+    }
+    const resolved = resolveModel(resolution.model, {
+      overrides: this.deps.config.models.overrides,
+    });
+    if (!resolved) {
+      return; // unknown policy target: leave the mode selection untouched
+    }
+    decision.primary = {
+      provider: resolved.provider,
+      model: resolved.model,
+      routedModel: resolved.model,
+    };
+    decision.policy = `policy:${resolution.resolvedBy}`;
+    decision.reason = resolution.reason;
+  }
+
+  /**
+   * The Messages route (Task 33): a subscription token pins it to the
+   * requested Anthropic model, with no rewrite and no fallback (D-012).
+   * Shared by the request path and policy explain (Task 58).
+   */
+  planMessagesRoute(
+    model: string,
+    raw: unknown,
+    headers: Record<string, string>,
+    kind: ClientCredentialKind,
+  ): { route: RoutingDecision; pinned: boolean } | null {
+    if (kind === 'anthropic-subscription') {
+      const pinnedRoute = this.planRouteFor(
+        model,
+        raw,
+        undefined,
+        headers,
+        true,
+      );
+      if (pinnedRoute?.primary.provider === 'anthropic') {
+        return { route: pinnedRoute, pinned: true };
+      }
+    }
+    const route = this.planRouteFor(model, raw, undefined, headers);
+    return route ? { route, pinned: false } : null;
+  }
+
+  /**
+   * Where dynamic routing would send a Messages request (Tasks 68, 73): the
+   * candidates are the rated models with a price, a key, an allowed data
+   * region and a `no-training` record; the subscription is priced by its
+   * window pressure. Shared by shadow and live mode so they cannot drift.
+   *
+   * @param requested The planned `provider/model`.
+   * @param subscription Whether it is pinned to the client's subscription.
+   */
+  private decideDynamic(
+    raw: unknown,
+    headers: Record<string, string>,
+    requested: string,
+    subscription: boolean,
+  ): {
+    decision: DynamicDecision;
+    complexity: Complexity;
+    inputTokens: number;
+  } {
+    const cfg = this.deps.config.routing.dynamic;
+    const snapshot = this.deps.pricing?.current();
+    const body = (raw ?? {}) as Record<string, unknown>;
+    const messages = requestMessages(body);
+    const priced = (id: string) => {
+      const slash = id.indexOf('/');
+      return snapshot
+        ? ratesFor(snapshot, id.slice(0, slash), id.slice(slash + 1))
+        : undefined;
+    };
+    const candidates: Candidate[] = [];
+    const table = qualityTable(cfg.qualityTiers);
+    // Task 107: the requested Claude model on Bedrock and on Vertex. It is
+    // the same model, so it takes the rating of the requested one.
+    const twins = new Map<string, QualityEntry>();
+    const requestedQuality = table[requested];
+    if (requested.startsWith('anthropic/') && requestedQuality) {
+      const model = requested.slice('anthropic/'.length);
+      for (const platform of CLAUDE_PLATFORMS) {
+        const entry = this.deps.config.providers[platform];
+        const id = `${platform}/${platformModelId(platform, model, {
+          bedrockProfile: this.deps.config.providers.bedrock?.inferenceProfile,
+          models: entry?.models,
+        })}`;
+        if (!(id in table)) {
+          twins.set(id, requestedQuality);
+        }
+      }
+    }
+    for (const [id, quality] of [...Object.entries(table), ...twins]) {
+      const provider = id.slice(0, id.indexOf('/'));
+      const rates = priced(id);
+      // Task 69/70: never propose a model outside the project's regions.
+      const region = checkDataRegion(this.deps.config.routing.dataRegion, {
+        provider,
+        model: id.slice(id.indexOf('/') + 1),
+        project: projectFromHeader(header(headers, PROJECT_HEADER)),
+      });
+      // Task 80: overflow runs on aipp's configured keys, so a provider
+      // that may train on content is never proposed.
+      const contentUse = checkContentUse(this.deps.config.routing.contentUse, {
+        provider,
+        account: 'default',
+        credential: 'configured',
+      });
+      if (
+        rates &&
+        region.allowed &&
+        contentUse.allowed &&
+        (this.deps.providerLimits?.check(
+          provider,
+          id.slice(id.indexOf('/') + 1),
+        ).allowed ??
+          true) &&
+        this.deps.registry.has(provider) &&
+        !this.deps.registry.disabledIds?.().has(provider) &&
+        (this.deps.registry.hasKey?.(provider) ?? false)
+      ) {
+        candidates.push({
+          id,
+          quality,
+          rates,
+          ...(twins.has(id) ? { sameModel: true } : {}),
+        });
+      }
+    }
+    const account = subscriptionAccount(headers);
+    const reading = this.deps.subscriptionWindows?.snapshotFor(account);
+    // Task 77: subscriptions.claude may override the global limits.
+    const own = this.deps.config.subscriptions.claude;
+    const pressure = subscription
+      ? windowPressure(
+          reading,
+          {
+            softLimit: own?.softLimit ?? cfg.softLimit,
+            hardLimit: own?.hardLimit ?? cfg.hardLimit,
+          },
+          Date.now(),
+        )
+      : { factor: 0 };
+    const complexity = classifyComplexity(messages).complexity;
+    const inputTokens = estimateInputTokens(body);
+    const decision = chooseDynamic(
+      {
+        complexity,
+        requested,
+        subscription,
+        needsTools: Array.isArray(body.tools) && body.tools.length > 0,
+        needsVision: JSON.stringify(body.messages ?? '').includes(
+          '"type":"image"',
+        ),
+        inputTokens,
+        outputTokens: cfg.expectedOutputTokens,
+        cachedShare: cfg.cachedShare,
+        sessionTurns: cfg.sessionTurns,
+      },
+      priced(requested),
+      candidates,
+      pressure,
+      cfg.preferSameModel,
+    );
+    return { decision, complexity, inputTokens };
+  }
+
+  /**
+   * Shadow mode (Task 68.2): on a session's first Messages request, work out
+   * where dynamic routing would send it and append that to the shadow log.
+   * Never changes the route and never throws.
+   *
+   * @param requested The planned `provider/model`.
+   * @param subscription Whether it is pinned to the client's subscription.
+   */
+  recordDynamicShadow(
+    raw: unknown,
+    headers: Record<string, string>,
+    requested: string,
+    subscription: boolean,
+  ): void {
+    const recorder = this.deps.dynamicShadow;
+    const sessionId = RoutePlanner.sessionIdOf(headers);
+    if (!recorder || !sessionId || recorder.has(sessionId)) {
+      return;
+    }
+    try {
+      const cfg = this.deps.config.routing.dynamic;
+      const { decision, complexity, inputTokens } = this.decideDynamic(
+        raw,
+        headers,
+        requested,
+        subscription,
+      );
+      recorder.record({
+        ts: new Date().toISOString(),
+        sessionId,
+        surface: 'anthropic_messages',
+        complexity,
+        requested,
+        subscription,
+        choice: decision.choice,
+        stay: decision.stay,
+        floor: decision.floor,
+        pressure: finiteOrNull(decision.pressure.factor),
+        ...(decision.pressure.window
+          ? { window: decision.pressure.window }
+          : {}),
+        reason: decision.reason,
+        options: decision.options
+          .slice(0, 5)
+          .map((o) => ({ id: o.id, usd: finiteOrNull(o.usd) })),
+        inputTokens,
+        ...downshiftOf(cfg.downshift, requested, subscription, complexity),
+      });
+    } catch {
+      // Shadow mode is an observation; it must never fail a request.
+    }
+  }
+
+  /**
+   * Live overflow (Task 73, D-012 amendment of 2026-12-16). A canary share of
+   * new subscription sessions may move, once at their first real turn, to the
+   * model dynamic routing chooses when it beats the window-priced
+   * subscription. The decision is kept per session and requested model, so a
+   * session never moves mid-way. The moved hop is marked `overflow`: not the
+   * primary, so the credential policy strips the client's token and the
+   * configured key is used; the token never leaves Anthropic.
+   *
+   * At the overflow cap new sessions stay on the subscription, and a session
+   * already moved is refused (moving it back would be a mid-session move).
+   *
+   * @param requested The planned primary (the requested Anthropic model).
+   * @param subscription Whether the request is pinned to the subscription.
+   * @param carries Whether a hop can carry the conversation's bound state.
+   * @returns The hop to use as primary, a refusal, or neither (unchanged).
+   */
+  liveOverflow(
+    raw: unknown,
+    headers: Record<string, string>,
+    requested: { provider: string; model: string },
+    subscription: boolean,
+    carries: (hop: RoutingHop) => boolean,
+  ): { hop?: RoutingHop; refusal?: string } {
+    const cfg = this.deps.config.routing.dynamic;
+    const store = this.deps.overflowDecisions;
+    const sessionId = RoutePlanner.sessionIdOf(headers);
+    if (cfg.mode !== 'live' || !store || !subscription || !sessionId) {
+      return {};
+    }
+    const maxTokens = (raw as { max_tokens?: unknown } | null)?.max_tokens;
+    if (typeof maxTokens === 'number' && maxTokens < PROBE_MAX_TOKENS) {
+      // Claude Code's probes check the subscription itself; never decided on.
+      return {};
+    }
+    const requestedId = `${requested.provider}/${requested.model}`;
+    const cap = cfg.overflowMonthlyUsd;
+    const spent = this.deps.overflowSpend?.spent() ?? 0;
+    const hopFor = (choice: string): RoutingHop => {
+      const slash = choice.indexOf('/');
+      return {
+        provider: choice.slice(0, slash),
+        model: choice.slice(slash + 1),
+        fallbackFrom: requested.model,
+        fallbackTrigger: 'overflow',
+      };
+    };
+    const known = store.get(sessionId, requestedId);
+    if (known) {
+      if (known.outcome !== 'moved' || !known.choice) {
+        return {};
+      }
+      if (spent >= cap) {
+        return {
+          refusal:
+            `Overflow budget reached: $${spent.toFixed(2)} of the ` +
+            `$${cap.toFixed(2)} monthly overflow cap ` +
+            '(routing.dynamic.overflowMonthlyUsd). This session was moved ' +
+            `off the subscription to ${known.choice} and cannot move back ` +
+            'mid-session; start a new session to use the subscription.',
+        };
+      }
+      return { hop: hopFor(known.choice) };
+    }
+    const record = (
+      outcome: OverflowDecision['outcome'],
+      extra: Partial<OverflowDecision> = {},
+    ): void =>
+      store.set({
+        ts: new Date().toISOString(),
+        sessionId,
+        requested: requestedId,
+        outcome,
+        ...extra,
+      });
+    if (!inCanary(sessionId, cfg.canaryPercent)) {
+      record('control');
+      return {};
+    }
+    let decided: ReturnType<RoutePlanner['decideDynamic']>;
+    try {
+      decided = this.decideDynamic(raw, headers, requestedId, subscription);
+    } catch {
+      // No decision is a decision to stay; the session is not asked again.
+      record('stayed', { reason: 'no decision' });
+      return {};
+    }
+    const { decision, complexity } = decided;
+    const detail: Partial<OverflowDecision> = {
+      complexity,
+      pressure: finiteOrNull(decision.pressure.factor),
+      reason: decision.reason,
+    };
+    if (decision.stay || decision.choice === requestedId) {
+      record('stayed', detail);
+      return {};
+    }
+    const hop = hopFor(decision.choice);
+    if (!carries(hop)) {
+      record('guard', { ...detail, choice: decision.choice });
+      return {};
+    }
+    if (spent >= cap) {
+      record('cap', { ...detail, choice: decision.choice });
+      return {};
+    }
+    record('moved', { ...detail, choice: decision.choice });
+    return { hop };
+  }
+
+  /** The live budget state a downgrade is decided on. */
+  liveBudgetState(): BudgetDowngradeState {
+    const breach = this.deps.budget?.breachDowngrade();
+    return { percent: this.budgetPercent(), ...(breach ? { breach } : {}) };
+  }
+
+  /**
+   * Budget downgrade: swap the primary model for a cheaper one when the budget
+   * threshold is crossed. The swap is a distinct, header-marked routing event
+   * (fallbackTrigger 'downgrade'), not a post-failure hop. A policy that pins
+   * the model (neverDowngrade) suppresses it (FR-ROUTE-015). A reached budget
+   * ceiling under onBreach 'downgrade' routes to budget.downgradeTo (Task
+   * 60.2); the threshold downgrade wins.
+   */
+  budgetDowngrade(
+    route: RoutingDecision,
+    budget: BudgetDowngradeState,
+  ): DowngradeResult {
+    const model = route.primary.model;
+    if (route.neverDowngrade) {
+      return checkDowngrade(model, 0, {
+        enabled: false,
+        thresholdPercent: 100,
+        mapping: {},
+      });
+    }
+    const dgCfg = this.deps.config.routing.downgrade;
+    const downgrade = checkDowngrade(model, budget.percent, {
+      enabled: dgCfg.enabled,
+      thresholdPercent: dgCfg.thresholdPercent,
+      mapping:
+        Object.keys(dgCfg.mapping).length > 0
+          ? dgCfg.mapping
+          : DEFAULT_DOWNGRADE_MAPPING,
+    });
+    const breach = budget.breach;
+    if (!downgrade.downgraded && breach && breach.model !== model) {
+      return {
+        downgraded: true,
+        originalModel: model,
+        newModel: breach.model,
+        reason: `budget ${breach.breachType} ceiling reached (onBreach: downgrade)`,
+      };
+    }
+    return downgrade;
+  }
+
+  /** The primary hop after a downgrade, marked as one. */
+  downgradedPrimary(
+    resolved: { provider: string; model: string },
+    downgrade: DowngradeResult,
+  ): RoutingHop {
+    if (!downgrade.downgraded) {
+      return { provider: resolved.provider, model: resolved.model };
+    }
+    const re = resolveModel(downgrade.newModel, {
+      overrides: this.deps.config.models.overrides,
+    }) ?? { provider: resolved.provider, model: downgrade.newModel };
+    return {
+      provider: re.provider,
+      model: re.model,
+      fallbackFrom: downgrade.originalModel,
+      fallbackTrigger: 'downgrade',
+    };
+  }
+
+  /** Build the lifecycle routing context for one hop of a decision. */
+  hopRouting(
+    route: RoutingDecision,
+    hop: RoutingHop,
+  ): {
+    policy: string;
+    reason: string;
+    fallbackFrom?: string;
+    fallbackTrigger?: string;
+    accountLabel?: string;
+  } {
+    return {
+      policy: route.policy,
+      reason: route.reason,
+      fallbackFrom: hop.fallbackFrom,
+      fallbackTrigger: hop.fallbackTrigger,
+      accountLabel: hop.accountLabel,
+    };
+  }
+
+  /** Current budget utilisation percent (ledger daily percent, else 0). */
+  private budgetPercent(): number {
+    if (this.deps.budgetPercent) {
+      return this.deps.budgetPercent();
+    }
+    return this.deps.budget?.dailyPercent() ?? 0;
+  }
+
+  /** Ordered account labels for a provider (empty when rotation is unavailable). */
+  accountsFor(provider: string): string[] {
+    return this.deps.accountsFor?.(provider) ?? [];
+  }
+}

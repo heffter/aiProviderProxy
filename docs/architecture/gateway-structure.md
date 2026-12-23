@@ -8,16 +8,22 @@ other two; the review of 2026-12-22 lists the gaps that came from that.
 
 ## The parts
 
-| Part                 | File                            | What it owns                                                                                                              |
-| -------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| HTTP front           | `src/gateway/http-front.ts`     | The node:http server, the browser guard, the bounded body intake, writing a response (streamed or not), the orderly stop. |
-| Access token rule    | `src/gateway/gateway-auth.ts`   | Who may call the gateway off loopback; removing the gateway token before anything is forwarded.                           |
-| Management endpoints | `src/gateway/management-api.ts` | Dashboard page and API, memory views, cost estimate, council. None of them calls a provider directly.                     |
-| Surface codec        | `src/gateway/surface-codec.ts`  | The interface a client surface implements: build a hop's upstream body, write errors in its envelope, render the answer.  |
-| Gateway              | `src/gateway/server.ts`         | Request dispatch, route planning, the attempt loop (`runAttempts`), usage events, and the three surfaces' codecs.         |
+| Part                 | File                                                         | What it owns                                                                                                                |
+| -------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| HTTP front           | `src/gateway/http-front.ts`                                  | The node:http server, the browser guard, the bounded body intake, writing a response (streamed or not), the orderly stop.   |
+| Access token rule    | `src/gateway/gateway-auth.ts`                                | Who may call the gateway off loopback; removing the gateway token before anything is forwarded.                             |
+| Management endpoints | `src/gateway/management-api.ts`                              | Dashboard page and API, memory views, cost estimate, council. None of them calls a provider directly.                       |
+| Route planner        | `src/gateway/route-planner.ts`                               | The route and its fallbacks, session pins, what a hop may carry, eligibility, the budget downgrade, the dynamic choice.     |
+| Telemetry            | `src/gateway/telemetry.ts`                                   | Usage events (one per request, one per superseded hop), settling the hop that answered, the local content log.              |
+| Surface codec        | `src/gateway/surface-codec.ts`                               | The interface a client surface implements: build a hop's upstream body, write errors in its envelope, render the answer.    |
+| Gateway              | `src/gateway/server.ts`                                      | Request dispatch, the attempt loop (`runAttempts`), budget admission, retry and rotation, and the three surfaces' handlers. |
+| Small shared modules | `error-categories.ts`, `request-util.ts`, `surface-error.ts` | Error-category mappings per surface, header and JSON helpers, error bodies for failures before a handler runs.              |
 
-`Gateway` is still the largest part (about 5200 lines, from 6300). Route
-planning and usage-event emission are methods of it.
+`server.ts` went from 6315 to about 3960 lines. What is left in it is the
+attempt loop and the three surface handlers, each of which is now a
+request-specific preparation (parse, plan, tool policy, cache) followed by
+its codec. The codecs still live in that file; a later step can give each
+surface its own file without touching the loop.
 
 ## One attempt loop
 
@@ -79,4 +85,6 @@ after the single loop three times on the same machine:
 | Non-streaming overhead, p95       | 0.265 to 0.288 ms | 0.279 to 0.297 ms |
 | Streaming relay (205 chunks), p50 | 2.48 to 2.84 ms   | 2.63 to 2.93 ms   |
 
-The difference is smaller than the spread between runs.
+The difference is smaller than the spread between runs. After the last
+step (route planner and telemetry as their own classes) three more runs gave
+a non-streaming p50 of 0.196 to 0.201 ms and a p95 of 0.287 to 0.305 ms.

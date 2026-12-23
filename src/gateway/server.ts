@@ -25,11 +25,9 @@ import {
 } from './responses-bridge.js';
 import {
   RequestContext,
-  buildUsageEvent,
   type Clock,
   type EventSinkRegistry,
   type IdGen,
-  type TerminalState,
 } from '../lifecycle/index.js';
 import { requestNeverSent, timedOutAfterSend } from '../providers/errors.js';
 import { relayWithFailure } from './stream-failure.js';
@@ -50,32 +48,18 @@ import type {
   TransportResponse,
   UpstreamProtocol,
 } from '../providers/types.js';
-import {
-  CLAUDE_PLATFORMS,
-  platformModelId,
-  resolveModel,
-  speaksAnthropicMessages,
-} from '../models/index.js';
-import { buildModelRegistry } from '../models/builtin.js';
+import { resolveModel, speaksAnthropicMessages } from '../models/index.js';
 import type { ModelRegistry } from '../models/registry.js';
 import {
-  planRoute,
-  requestMessages,
-  requiredCapabilitiesFor,
-  checkDowngrade,
   applyDowngradeHeaders,
   applyOverflowHeaders,
   isReliabilityStatus,
   isReliabilityCategory,
-  DEFAULT_DOWNGRADE_MAPPING,
   backoffDelayMs,
   shouldPreStreamRetry,
   CooldownManager,
   type CooldownBlock,
   type CooldownTarget,
-  classifyComplexity,
-  resolvePolicy,
-  loadPolicyFile,
   type RoutingDecision,
   type FallbackTrigger,
   type RetryPolicy,
@@ -83,24 +67,14 @@ import {
   type DowngradeResult,
 } from '../routing/index.js';
 import {
-  checkContinuation,
   continuationMessage,
-  detectBoundState,
   stripBoundState,
   type BoundStateKind,
-  type ContinuationDecision,
   type ContinuationOrigin,
   type ContinuationPolicy,
   type ContinuationSurface,
 } from '../routing/continuation.js';
-import {
-  PINNING_MODES,
-  SessionBindingStore,
-  originKey,
-  policyVersion,
-  sessionKey,
-  type SessionBinding,
-} from '../routing/session.js';
+import { type SessionBinding } from '../routing/session.js';
 import {
   anthropicError,
   anthropicDefinedTools,
@@ -111,7 +85,6 @@ import {
   statusForAnthropicError,
   streamEventsForAnthropicMessage,
   type AnthropicErrorEnvelope,
-  type AnthropicErrorType,
   type ParsedMessagesRequest,
   type TranslatedRequest,
 } from '../protocols/anthropic/index.js';
@@ -130,7 +103,6 @@ import {
   stripDeniedFunctionTools,
   type ResponsesEcho,
   type ResponsesErrorEnvelope,
-  type ResponsesErrorType,
 } from '../protocols/openai-responses/index.js';
 import {
   anthropicResponseToChat,
@@ -141,7 +113,6 @@ import {
   encodeChatStream,
   parseChatRequest,
   streamEventsForChatResult,
-  type ChatErrorType,
   type ParsedChatRequest,
 } from '../protocols/openai-chat/index.js';
 import {
@@ -162,10 +133,6 @@ import {
   type ResponseCache,
 } from '../ops/cache/index.js';
 import type { MeshStore } from '../ops/mesh/index.js';
-import {
-  DEFAULT_LIABILITY_SETTINGS,
-  estimateInputTokens,
-} from '../ops/budget/liability.js';
 import { resolveSecret } from '../config/credentials.js';
 import { checkRequestLimits, type LimitPolicy } from './limits.js';
 import {
@@ -181,48 +148,29 @@ import {
   chatToResponsesStream,
   observeVerbatimStream,
   withoutChatUsageFrames,
-  type StreamCompletion,
-  type StreamEnd,
 } from './stream-pipeline.js';
 import type { UsageProvenance } from '../lifecycle/usage-event.js';
 import type { PriceSource } from '../ops/pricing/store.js';
 import {
-  checkEligibility,
   isDispatchable,
   type CredentialClass,
-  type EligibilityDecision,
 } from '../routing/eligibility.js';
-import { checkContentUse } from '../routing/content-use.js';
-import {
-  checkDataRegion,
-  PROJECT_HEADER,
-  projectFromHeader,
-} from '../routing/data-region.js';
-import { ratesFor } from '../ops/pricing/snapshot.js';
 import type { SubscriptionWindowTracker } from '../ops/subscription/windows.js';
+import { type ShadowRecorder } from '../routing/dynamic-shadow.js';
 import {
-  chooseDynamic,
-  downshiftOf,
-  qualityTable,
-  windowPressure,
-  type Candidate,
-  type QualityEntry,
-  type DynamicDecision,
-} from '../routing/dynamic.js';
-import {
-  finiteOrNull,
-  type ShadowRecorder,
-} from '../routing/dynamic-shadow.js';
-import {
-  inCanary,
-  PROBE_MAX_TOKENS,
-  type OverflowDecision,
   type OverflowDecisionStore,
   type OverflowSpend,
 } from '../routing/overflow.js';
-import type { Complexity } from '../routing/complexity.js';
 import type { ProviderLimitTracker } from '../ops/limits/provider-limits.js';
 import { HttpFront } from './http-front.js';
+import { Telemetry } from './telemetry.js';
+import { RoutePlanner, subscriptionAccount } from './route-planner.js';
+import {
+  categoryToAnthropicError,
+  categoryToChatError,
+  categoryToResponsesError,
+  categoryToTerminalState,
+} from './error-categories.js';
 import { isHopRejection, type SurfaceCodec } from './surface-codec.js';
 import { ManagementApi } from './management-api.js';
 import { chatErrorResponse, header, json } from './request-util.js';
@@ -244,12 +192,8 @@ import {
   type NativeBody,
 } from './native-fidelity.js';
 import {
-  DEFAULT_CREDENTIAL_MODE,
   classifyClientCredential,
-  headersForHop,
   type ClientCredentialKind,
-  type CredentialMode,
-  type HopRoute,
 } from './credential-policy.js';
 
 /**
@@ -491,17 +435,6 @@ function cacheScopeFor(
   };
 }
 
-/**
- * The account a subscription response belongs to (Task 67): a one-way
- * fingerprint of the client's credential, so readings from two accounts are
- * kept apart without the credential ever being stored.
- */
-function subscriptionAccount(headers: Record<string, string>): string {
-  const credential =
-    header(headers, 'authorization') ?? header(headers, 'x-api-key') ?? '';
-  return credentialFingerprint(`subscription:${credential}`).slice(0, 16);
-}
-
 /** A surface-shaped 401 for an inference request missing the gateway token. */
 function inferenceUnauthorized(path: string): GatewayResponse {
   const message =
@@ -577,51 +510,6 @@ function stripDeniedTools(
   }
 }
 
-/** Map a canonical error category to an Anthropic client error type. */
-export function categoryToAnthropicError(
-  category: ErrorCategory,
-): AnthropicErrorType {
-  switch (category) {
-    case 'provider_auth_error':
-    case 'client_auth_error':
-      return 'authentication_error';
-    case 'policy_rejected':
-      return 'permission_error';
-    case 'provider_rate_limited':
-      return 'rate_limit_error';
-    case 'provider_overloaded':
-      return 'overloaded_error';
-    case 'provider_validation_error':
-    case 'client_validation_error':
-      return 'invalid_request_error';
-    default:
-      return 'api_error';
-  }
-}
-
-/** Map a canonical error category to an OpenAI Responses client error. */
-export function categoryToResponsesError(category: ErrorCategory): {
-  type: ResponsesErrorType;
-  status: number;
-} {
-  switch (category) {
-    case 'provider_auth_error':
-    case 'client_auth_error':
-      return { type: 'authentication_error', status: 401 };
-    case 'policy_rejected':
-      return { type: 'permission_error', status: 403 };
-    case 'provider_rate_limited':
-    case 'provider_overloaded':
-      return { type: 'rate_limit_error', status: 429 };
-    case 'provider_validation_error':
-    case 'client_validation_error':
-    case 'capability_unsupported':
-      return { type: 'invalid_request_error', status: 400 };
-    default:
-      return { type: 'server_error', status: 500 };
-  }
-}
-
 /** An OpenAI-shaped error response for the Responses surface. */
 function responsesErrorResponse(
   status: number,
@@ -632,29 +520,6 @@ function responsesErrorResponse(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(envelope),
   };
-}
-
-/** Map a canonical error category to an OpenAI Chat client error. */
-export function categoryToChatError(category: ErrorCategory): {
-  type: ChatErrorType;
-  status: number;
-} {
-  switch (category) {
-    case 'provider_auth_error':
-    case 'client_auth_error':
-      return { type: 'authentication_error', status: 401 };
-    case 'policy_rejected':
-      return { type: 'permission_error', status: 403 };
-    case 'provider_rate_limited':
-    case 'provider_overloaded':
-      return { type: 'rate_limit_error', status: 429 };
-    case 'provider_validation_error':
-    case 'client_validation_error':
-    case 'capability_unsupported':
-      return { type: 'invalid_request_error', status: 400 };
-    default:
-      return { type: 'server_error', status: 500 };
-  }
 }
 
 /** The function-tool names in a chat `tools` array (skip malformed). */
@@ -744,7 +609,7 @@ export interface RoutingHop {
 }
 
 /** One request's session context (Task 38). */
-interface RequestSession {
+export interface RequestSession {
   /** The binding key; absent when the client sent no session id. */
   key?: string;
   /** The model-independent origin record's key (Task 55). */
@@ -803,29 +668,13 @@ export interface BudgetDowngradeState {
 }
 
 /** One request's provider-bound state (Task 38). */
-interface ContinuationGuard {
+export interface ContinuationGuard {
   surface: ContinuationSurface;
   kinds: BoundStateKind[];
   origin?: ContinuationOrigin;
   policy: ContinuationPolicy;
   /** Presumed issuers when the origin is unknown. */
   issuers: Partial<Record<BoundStateKind, string>>;
-}
-
-function categoryToTerminalState(category: ErrorCategory): TerminalState {
-  switch (category) {
-    case 'provider_timeout':
-      return 'timeout';
-    case 'client_cancelled':
-      return 'client_cancelled';
-    case 'client_validation_error':
-    case 'provider_validation_error':
-      return 'validation_error';
-    case 'policy_rejected':
-      return 'policy_rejected';
-    default:
-      return 'upstream_error';
-  }
 }
 
 /** Declares a Messages `thinking` request the routed provider has no control for. */
@@ -861,14 +710,13 @@ export class Gateway {
   private readonly deps: GatewayDeps;
   private readonly transport: Transport;
   private readonly toolAuthorizer: ToolAuthorizer;
-  private readonly modelRegistry: ModelRegistry;
   private readonly cooldown: CooldownManager;
-  private readonly routingPolicy: RoutingPolicy | null;
+  /** Route planning, session pins and per-hop routing rules (Task 108). */
+  private readonly routes: RoutePlanner;
+  /** Usage events and hop settlement (Task 108). */
+  private readonly telemetry: Telemetry;
   /** The dashboard, memory, estimate and council endpoints (Task 108). */
   private readonly management: ManagementApi;
-  /** Session pins and last-served hops (Task 38). */
-  private readonly sessions: SessionBindingStore;
-  private cachedPolicyVersion?: string;
   /** The gateway access token, resolved once from inline or a credentialRef. */
   private readonly accessToken: string | undefined;
   /** The HTTP server, its intake and its orderly stop (Task 108). */
@@ -879,7 +727,7 @@ export class Gateway {
     this.transport = deps.transport ?? httpTransport;
     this.toolAuthorizer =
       deps.toolAuthorizer ?? new ToolAuthorizer(deps.config.tools);
-    this.modelRegistry = deps.modelRegistry ?? buildModelRegistry();
+    this.routes = new RoutePlanner(deps);
     const cd = deps.config.routing.cooldown;
     this.cooldown =
       deps.cooldown ??
@@ -895,22 +743,8 @@ export class Gateway {
         },
         { now: deps.now },
       );
-    // Load the agent-routing policy only when enforcement is on and none was
-    // injected. A missing/invalid file yields null (enforcement is inert).
-    this.routingPolicy =
-      deps.routingPolicy !== undefined
-        ? deps.routingPolicy
-        : deps.config.routing.policy.enforce
-          ? loadPolicyFile()
-          : null;
-    const sessionCfg = deps.config.routing.session;
-    this.sessions = new SessionBindingStore({
-      ttlMs: (sessionCfg?.ttlMinutes ?? 120) * 60_000,
-      // A session holds a binding plus its origin record (Task 55).
-      maxEntries: 2 * (sessionCfg?.maxSessions ?? 2000),
-      now: deps.now,
-    });
     this.accessToken = resolveSecret(deps.config.server.accessToken);
+    this.telemetry = new Telemetry(deps, this.cooldown);
     this.management = new ManagementApi({
       deps,
       accessToken: this.accessToken,
@@ -925,314 +759,6 @@ export class Gateway {
     });
   }
 
-  /** The session id a client sent, if any (Task 38). */
-  private static sessionIdOf(
-    headers: Record<string, string>,
-  ): string | undefined {
-    return (
-      header(headers, 'x-aipp-session-id') ??
-      header(headers, 'x-claude-code-session-id') ??
-      // Codex CLI (observed with 0.114.0); Task 55.
-      header(headers, 'session_id')
-    );
-  }
-
-  /** Routing configuration a session pin is valid under. */
-  private policyVersion(): string {
-    this.cachedPolicyVersion ??= policyVersion(
-      this.deps.config.routing,
-      this.deps.config.models.overrides,
-      this.routingPolicy,
-    );
-    return this.cachedPolicyVersion;
-  }
-
-  /**
-   * Look up the request's session binding (Task 38) and, in a pinning mode,
-   * route the request to the session's pinned model. Hard policies win: a
-   * matched routing-policy rule is never overridden by a pin, a pin to a
-   * disabled provider is ignored, and eligibility is still checked per hop.
-   * A pin taken under other routing configuration, or (with
-   * breakOnCompaction) before a compaction, is discarded.
-   */
-  private applySession(
-    route: RoutingDecision,
-    headers: Record<string, string>,
-    surface: ContinuationSurface,
-    requestedModel: string,
-    messageCount: number,
-    pinnable: boolean,
-  ): RequestSession {
-    const sessionId = Gateway.sessionIdOf(headers);
-    const canPin =
-      pinnable &&
-      PINNING_MODES.has(this.deps.config.routing.mode) &&
-      !route.policy.startsWith('policy:');
-    const base: RequestSession = {
-      surface,
-      messageCount,
-      canPin,
-      planned: { provider: route.primary.provider, model: route.primary.model },
-      routeReason: route.reason,
-      pinned: false,
-    };
-    if (!sessionId) {
-      return base;
-    }
-    const key = sessionKey(sessionId, surface, requestedModel);
-    let binding = this.sessions.get(key);
-    const breakOnCompaction =
-      this.deps.config.routing.session?.breakOnCompaction ?? false;
-    if (
-      binding &&
-      (binding.policyVersion !== this.policyVersion() ||
-        (breakOnCompaction && messageCount < binding.messageCount))
-    ) {
-      this.sessions.delete(key);
-      binding = undefined;
-    }
-    // The session's last served hop, whatever model it asked for: a model
-    // switch keeps the origin of the state it carries (Task 55).
-    const oKey = originKey(sessionId, surface);
-    const session: RequestSession = {
-      ...base,
-      key,
-      originKey: oKey,
-      binding,
-      origin: this.sessions.get(oKey)?.lastServed ?? binding?.lastServed,
-    };
-    const pin = binding?.pin;
-    const disabled = this.deps.registry.disabledIds?.();
-    if (pin && canPin && !disabled?.has(pin.provider)) {
-      session.pinned = true;
-      if (
-        route.primary.provider !== pin.provider ||
-        route.primary.model !== pin.model
-      ) {
-        route.fallbacks = route.fallbacks.filter(
-          (f) => f.provider !== pin.provider || f.model !== pin.model,
-        );
-        route.primary = {
-          ...route.primary,
-          provider: pin.provider,
-          model: pin.model,
-          routedModel: pin.model,
-        };
-      }
-      route.reason = `session pinned to ${pin.provider}/${pin.model} (${pin.reason})`;
-    }
-    return session;
-  }
-
-  /**
-   * Remember where a session's turn was served (Task 38). The first served
-   * turn in a pinning mode also takes the pin: the model routing chose for
-   * it, not a reliability fallback that happened to serve it.
-   */
-  private recordServed(
-    session: RequestSession,
-    hop: RoutingHop,
-    credential?: CredentialClass,
-  ): void {
-    if (!session.key) {
-      return;
-    }
-    const now = this.sessions.timestamp();
-    const existing = session.binding;
-    const pin =
-      existing?.pin ??
-      (session.canPin
-        ? { ...session.planned, reason: session.routeReason }
-        : undefined);
-    const lastServed = {
-      provider: hop.provider,
-      ...(hop.accountLabel ? { account: hop.accountLabel } : {}),
-      ...(credential ? { credential } : {}),
-    };
-    this.sessions.set(session.key, {
-      ...(pin ? { pin } : {}),
-      lastServed,
-      surface: session.surface,
-      policyVersion: this.policyVersion(),
-      messageCount: session.messageCount,
-      createdAt: existing?.createdAt ?? now,
-      lastUsedAt: now,
-    });
-    if (session.originKey) {
-      this.sessions.set(session.originKey, {
-        lastServed,
-        surface: session.surface,
-        policyVersion: this.policyVersion(),
-        messageCount: session.messageCount,
-        createdAt: existing?.createdAt ?? now,
-        lastUsedAt: now,
-      });
-    }
-  }
-
-  /** The request's provider-bound state and how the guard treats it. */
-  private continuationFor(
-    surface: ContinuationSurface,
-    body: unknown,
-    origin: ContinuationOrigin | undefined,
-    issuers: Partial<Record<BoundStateKind, string>> = {},
-  ): ContinuationGuard {
-    return {
-      surface,
-      kinds: detectBoundState(surface, body),
-      origin,
-      issuers,
-      policy: this.deps.config.routing.continuation?.onBoundState ?? 'reject',
-    };
-  }
-
-  /**
-   * The continuation guard for a Responses request. With a known origin the
-   * origin decides. Without one, encrypted reasoning is presumed to come from
-   * the Responses provider the request is routed to (OpenAI, or Bedrock for
-   * Ergo, Task 39) when OpenAI is the only possible issuer. When Bedrock is
-   * usable as well the issuer cannot be told, so the reasoning is stripped
-   * and declared on every hop, whatever onBoundState says: neither forwarded
-   * on a guess nor refused (owner decision, Task 61.1).
-   */
-  private responsesGuard(
-    body: unknown,
-    origin: ContinuationOrigin | undefined,
-    primaryProvider: string,
-  ): ContinuationGuard {
-    const native = this.speaks(primaryProvider, 'openai_responses');
-    const guard = this.continuationFor(
-      'openai_responses',
-      body,
-      origin,
-      native ? { encrypted_reasoning: primaryProvider } : {},
-    );
-    if (
-      origin === undefined &&
-      guard.kinds.includes('encrypted_reasoning') &&
-      this.reasoningIssuerAmbiguous()
-    ) {
-      return {
-        ...guard,
-        issuers: { encrypted_reasoning: UNKNOWN_ISSUER },
-        policy: 'transform',
-      };
-    }
-    return guard;
-  }
-
-  /**
-   * Whether more than one provider could have issued encrypted reasoning:
-   * OpenAI always can (a client may bring its own key), and any other
-   * enabled, keyed provider that speaks Responses natively (Bedrock).
-   */
-  private reasoningIssuerAmbiguous(): boolean {
-    const disabled = this.deps.registry.disabledIds?.();
-    return (this.deps.registry.ids?.() ?? []).some(
-      (id) =>
-        id !== 'openai' &&
-        !disabled?.has(id) &&
-        this.deps.registry.hasKey?.(id) === true &&
-        this.speaks(id, 'openai_responses'),
-    );
-  }
-
-  /** The guard's verdict for one hop (Task 38). */
-  private continuationCheck(
-    guard: ContinuationGuard,
-    hop: RoutingHop,
-    native: boolean,
-    credential?: CredentialClass,
-  ): ContinuationDecision {
-    if (guard.kinds.length === 0) {
-      return { action: 'allow', transforms: [], strip: [] };
-    }
-    return checkContinuation(
-      guard.kinds,
-      {
-        provider: hop.provider,
-        account: hop.accountLabel,
-        native,
-        ...(credential ? { credential } : {}),
-      },
-      guard.origin,
-      guard.policy,
-      guard.issuers,
-    );
-  }
-
-  /** Whether `provider`'s adapter speaks `protocol` natively. */
-  private speaks(provider: string, protocol: string): boolean {
-    try {
-      return (
-        this.deps.registry.get(provider).upstreamProtocols as readonly string[]
-      ).includes(protocol);
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * Drop the hops that cannot carry the request's bound state before any is
-   * dispatched, so a failure can never fall back onto one (Task 38). A
-   * removed primary hands over to the next admissible hop as a fallback.
-   */
-  private admissibleQueue(
-    guard: ContinuationGuard,
-    hops: RoutingHop[],
-    native: (provider: string) => boolean,
-    exclusions: string[],
-    credentialOf?: (hop: RoutingHop, primary: boolean) => CredentialClass,
-    /** Another reason to keep a hop out, as the text to report (Task 97). */
-    unfit?: (hop: RoutingHop) => string | undefined,
-  ): RoutingHop[] {
-    const kept: RoutingHop[] = [];
-    for (const [i, hop] of hops.entries()) {
-      const reason = unfit?.(hop);
-      if (reason !== undefined) {
-        exclusions.push(reason);
-        continue;
-      }
-      // Only the first hop dispatched may carry the client's key (Task 33).
-      const decision = this.continuationCheck(
-        guard,
-        hop,
-        native(hop.provider),
-        credentialOf?.(hop, i === 0),
-      );
-      if (decision.action === 'reject') {
-        exclusions.push(decision.reason);
-      } else {
-        kept.push(hop);
-      }
-    }
-    if (kept.length > 0 && kept[0] !== hops[0]) {
-      kept[0] = {
-        ...kept[0],
-        fallbackFrom: kept[0].fallbackFrom ?? hops[0].model,
-        fallbackTrigger: kept[0].fallbackTrigger ?? 'eligibility',
-      };
-    }
-    return kept;
-  }
-
-  /**
-   * Keep a session on the account that served its last turn, so its bound
-   * state stays valid and the provider's prompt cache stays warm.
-   */
-  private stickyAccount(
-    hop: RoutingHop,
-    origin: ContinuationOrigin | undefined,
-  ): void {
-    if (
-      origin?.account &&
-      origin.provider === hop.provider &&
-      this.accountsFor(hop.provider).includes(origin.account)
-    ) {
-      hop.accountLabel = origin.account;
-    }
-  }
-
   /**
    * Plan the route for a request: resolve the requested model to a provider and
    * an ordered candidate list under the active routing mode. Returns null when
@@ -1241,88 +767,6 @@ export class Gateway {
    * defensively so this works across all three surfaces (`messages` for
    * Anthropic/Chat, `input` for Responses).
    */
-  /** `providers.<id>.credentialMode`, or the default (Task 33). */
-  private credentialMode(provider: string): CredentialMode {
-    const entry = (
-      this.deps.config.providers as Record<
-        string,
-        { credentialMode?: CredentialMode } | undefined
-      >
-    )[provider];
-    return entry?.credentialMode ?? DEFAULT_CREDENTIAL_MODE;
-  }
-
-  /**
-   * The provider of the model the client named, from the built-in catalogue
-   * only: an operator override or alias says where aipp sends the request,
-   * not whose key the client holds (Task 54.2).
-   */
-  private requestedProvider(route: RoutingDecision): string | undefined {
-    return resolveModel(route.requestedModel)?.provider;
-  }
-
-  /**
-   * Headers for one upstream hop with the client-credential policy applied,
-   * and the credential class the attempt records (Task 33).
-   */
-  private hopHeaders(
-    headers: Record<string, string>,
-    kind: ClientCredentialKind,
-    hop: HopRoute,
-  ): ReturnType<typeof headersForHop> {
-    return headersForHop(headers, kind, hop, this.credentialMode(hop.provider));
-  }
-
-  /**
-   * The eligibility of one hop's (provider, account, credential) tuple
-   * (Task 34). Checked before every dispatch; only `allowed` is sent.
-   */
-  private hopEligibility(
-    provider: string,
-    accountLabel: string | undefined,
-    credential: CredentialClass,
-    model: string,
-    headers: Record<string, string>,
-  ): EligibilityDecision {
-    const decision = checkEligibility(this.deps.config.routing.eligibility, {
-      provider,
-      account: accountLabel ?? 'default',
-      credential,
-    });
-    if (!isDispatchable(decision)) {
-      return decision;
-    }
-    // Task 80: session content goes only where the provider does not train
-    // on it; `unknown` is refused like `training`.
-    const contentUse = checkContentUse(this.deps.config.routing.contentUse, {
-      provider,
-      account: accountLabel ?? 'default',
-      credential,
-    });
-    if (!contentUse.allowed) {
-      return { status: 'disallowed', reason: contentUse.reason };
-    }
-    // Task 69: the hop's data region must be allowed for the request's
-    // project; refused hops join the eligibility exclusions like any other.
-    const region = checkDataRegion(this.deps.config.routing.dataRegion, {
-      provider,
-      model,
-      project: projectFromHeader(header(headers, PROJECT_HEADER)),
-    });
-    if (!region.allowed) {
-      return { status: 'disallowed', reason: region.reason };
-    }
-    // Task 77: provider limits bound API spend only; a subscription hop
-    // costs nothing extra and has its own windows.
-    if (credential !== 'subscription') {
-      const limit = this.deps.providerLimits?.check(provider, model);
-      if (limit && !limit.allowed) {
-        return { status: 'disallowed', reason: limit.reason ?? 'limits' };
-      }
-    }
-    return decision;
-  }
-
   /**
    * Soft spend admission for one hop (Task 36): reserve its estimated
    * liability and commit the dispatch intent, immediately before sending.
@@ -1554,11 +998,11 @@ export class Gateway {
       upstreamProtocol,
       routedModel: primaryHop.model,
       nativeModel: primaryHop.model,
-      routing: this.hopRouting(route, primaryHop),
+      routing: this.routes.hopRouting(route, primaryHop),
     });
     attempt.complete('success');
     ctx.complete('success');
-    this.emit(ctx, attempt, {
+    this.telemetry.emit(ctx, attempt, {
       notDispatched: true,
       success: true,
       outcome: 'cache_hit',
@@ -1567,486 +1011,6 @@ export class Gateway {
     return {
       body: cached,
       headers: { 'content-type': 'application/json', 'x-aipp-cache': 'hit' },
-    };
-  }
-
-  private planRouteFor(
-    requestedModel: string,
-    raw: unknown,
-    warn?: (message: string) => void,
-    headers?: Record<string, string>,
-    /**
-     * Pin the route (Task 33, subscription passthrough): resolve the requested
-     * model only, with no complexity, cascade, cross-provider or policy
-     * rewrite, and no fallbacks.
-     */
-    pin = false,
-  ): RoutingDecision | null {
-    const body = (raw ?? {}) as Record<string, unknown>;
-    const messages = requestMessages(body);
-    const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
-    const hasReasoning =
-      body.thinking != null ||
-      body.reasoning != null ||
-      body.reasoning_effort != null;
-    const decision = planRoute(
-      {
-        requestedModel,
-        messages,
-        requiredCapabilities: requiredCapabilitiesFor({
-          tools: hasTools,
-          reasoning: hasReasoning,
-        }),
-      },
-      {
-        routing: pin
-          ? {
-              ...this.deps.config.routing,
-              mode: 'passthrough',
-              crossProviderCascade: {
-                ...this.deps.config.routing.crossProviderCascade,
-                enabled: false,
-              },
-            }
-          : this.deps.config.routing,
-        overrides: this.deps.config.models.overrides,
-        registry: this.modelRegistry,
-        warn,
-        disabledProviders: this.deps.registry.disabledIds?.(),
-      },
-    );
-    if (decision && pin) {
-      decision.fallbacks = [];
-      decision.neverDowngrade = true;
-      return decision;
-    }
-    if (decision && this.deps.config.routing.policy.enforce) {
-      this.enforcePolicy(decision, messages, headers ?? {});
-    }
-    return decision;
-  }
-
-  /**
-   * Apply the agent-routing policy to a decision in place (FR-ROUTE-007/015).
-   * A matching rule overrides the primary selection and records the policy name
-   * and reason; a `neverDowngrade` rule blocks any later budget downgrade. Agent
-   * identity and task type come from request headers. Inert when no policy is
-   * loaded or no rule matches.
-   */
-  private enforcePolicy(
-    decision: RoutingDecision,
-    messages: Array<{ role: string; text: string }>,
-    headers: Record<string, string>,
-  ): void {
-    if (!this.routingPolicy) {
-      return;
-    }
-    const candidateModel = `${decision.primary.provider}/${decision.primary.model}`;
-    const complexity =
-      decision.complexity ?? classifyComplexity(messages).complexity;
-    const resolution = resolvePolicy(
-      this.routingPolicy,
-      header(headers, 'x-aipp-agent-fingerprint'),
-      header(headers, 'x-aipp-agent'),
-      header(headers, 'x-aipp-task-type') ?? 'general',
-      complexity,
-      candidateModel,
-    );
-    decision.neverDowngrade = resolution.neverDowngrade;
-    if (resolution.model === candidateModel) {
-      return;
-    }
-    const resolved = resolveModel(resolution.model, {
-      overrides: this.deps.config.models.overrides,
-    });
-    if (!resolved) {
-      return; // unknown policy target: leave the mode selection untouched
-    }
-    decision.primary = {
-      provider: resolved.provider,
-      model: resolved.model,
-      routedModel: resolved.model,
-    };
-    decision.policy = `policy:${resolution.resolvedBy}`;
-    decision.reason = resolution.reason;
-  }
-
-  /**
-   * The Messages route (Task 33): a subscription token pins it to the
-   * requested Anthropic model, with no rewrite and no fallback (D-012).
-   * Shared by the request path and policy explain (Task 58).
-   */
-  private planMessagesRoute(
-    model: string,
-    raw: unknown,
-    headers: Record<string, string>,
-    kind: ClientCredentialKind,
-  ): { route: RoutingDecision; pinned: boolean } | null {
-    if (kind === 'anthropic-subscription') {
-      const pinnedRoute = this.planRouteFor(
-        model,
-        raw,
-        undefined,
-        headers,
-        true,
-      );
-      if (pinnedRoute?.primary.provider === 'anthropic') {
-        return { route: pinnedRoute, pinned: true };
-      }
-    }
-    const route = this.planRouteFor(model, raw, undefined, headers);
-    return route ? { route, pinned: false } : null;
-  }
-
-  /**
-   * Where dynamic routing would send a Messages request (Tasks 68, 73): the
-   * candidates are the rated models with a price, a key, an allowed data
-   * region and a `no-training` record; the subscription is priced by its
-   * window pressure. Shared by shadow and live mode so they cannot drift.
-   *
-   * @param requested The planned `provider/model`.
-   * @param subscription Whether it is pinned to the client's subscription.
-   */
-  private decideDynamic(
-    raw: unknown,
-    headers: Record<string, string>,
-    requested: string,
-    subscription: boolean,
-  ): {
-    decision: DynamicDecision;
-    complexity: Complexity;
-    inputTokens: number;
-  } {
-    const cfg = this.deps.config.routing.dynamic;
-    const snapshot = this.deps.pricing?.current();
-    const body = (raw ?? {}) as Record<string, unknown>;
-    const messages = requestMessages(body);
-    const priced = (id: string) => {
-      const slash = id.indexOf('/');
-      return snapshot
-        ? ratesFor(snapshot, id.slice(0, slash), id.slice(slash + 1))
-        : undefined;
-    };
-    const candidates: Candidate[] = [];
-    const table = qualityTable(cfg.qualityTiers);
-    // Task 107: the requested Claude model on Bedrock and on Vertex. It is
-    // the same model, so it takes the rating of the requested one.
-    const twins = new Map<string, QualityEntry>();
-    const requestedQuality = table[requested];
-    if (requested.startsWith('anthropic/') && requestedQuality) {
-      const model = requested.slice('anthropic/'.length);
-      for (const platform of CLAUDE_PLATFORMS) {
-        const entry = this.deps.config.providers[platform];
-        const id = `${platform}/${platformModelId(platform, model, {
-          bedrockProfile: this.deps.config.providers.bedrock?.inferenceProfile,
-          models: entry?.models,
-        })}`;
-        if (!(id in table)) {
-          twins.set(id, requestedQuality);
-        }
-      }
-    }
-    for (const [id, quality] of [...Object.entries(table), ...twins]) {
-      const provider = id.slice(0, id.indexOf('/'));
-      const rates = priced(id);
-      // Task 69/70: never propose a model outside the project's regions.
-      const region = checkDataRegion(this.deps.config.routing.dataRegion, {
-        provider,
-        model: id.slice(id.indexOf('/') + 1),
-        project: projectFromHeader(header(headers, PROJECT_HEADER)),
-      });
-      // Task 80: overflow runs on aipp's configured keys, so a provider
-      // that may train on content is never proposed.
-      const contentUse = checkContentUse(this.deps.config.routing.contentUse, {
-        provider,
-        account: 'default',
-        credential: 'configured',
-      });
-      if (
-        rates &&
-        region.allowed &&
-        contentUse.allowed &&
-        (this.deps.providerLimits?.check(
-          provider,
-          id.slice(id.indexOf('/') + 1),
-        ).allowed ??
-          true) &&
-        this.deps.registry.has(provider) &&
-        !this.deps.registry.disabledIds?.().has(provider) &&
-        (this.deps.registry.hasKey?.(provider) ?? false)
-      ) {
-        candidates.push({
-          id,
-          quality,
-          rates,
-          ...(twins.has(id) ? { sameModel: true } : {}),
-        });
-      }
-    }
-    const account = subscriptionAccount(headers);
-    const reading = this.deps.subscriptionWindows?.snapshotFor(account);
-    // Task 77: subscriptions.claude may override the global limits.
-    const own = this.deps.config.subscriptions.claude;
-    const pressure = subscription
-      ? windowPressure(
-          reading,
-          {
-            softLimit: own?.softLimit ?? cfg.softLimit,
-            hardLimit: own?.hardLimit ?? cfg.hardLimit,
-          },
-          Date.now(),
-        )
-      : { factor: 0 };
-    const complexity = classifyComplexity(messages).complexity;
-    const inputTokens = estimateInputTokens(body);
-    const decision = chooseDynamic(
-      {
-        complexity,
-        requested,
-        subscription,
-        needsTools: Array.isArray(body.tools) && body.tools.length > 0,
-        needsVision: JSON.stringify(body.messages ?? '').includes(
-          '"type":"image"',
-        ),
-        inputTokens,
-        outputTokens: cfg.expectedOutputTokens,
-        cachedShare: cfg.cachedShare,
-        sessionTurns: cfg.sessionTurns,
-      },
-      priced(requested),
-      candidates,
-      pressure,
-      cfg.preferSameModel,
-    );
-    return { decision, complexity, inputTokens };
-  }
-
-  /**
-   * Shadow mode (Task 68.2): on a session's first Messages request, work out
-   * where dynamic routing would send it and append that to the shadow log.
-   * Never changes the route and never throws.
-   *
-   * @param requested The planned `provider/model`.
-   * @param subscription Whether it is pinned to the client's subscription.
-   */
-  private recordDynamicShadow(
-    raw: unknown,
-    headers: Record<string, string>,
-    requested: string,
-    subscription: boolean,
-  ): void {
-    const recorder = this.deps.dynamicShadow;
-    const sessionId = Gateway.sessionIdOf(headers);
-    if (!recorder || !sessionId || recorder.has(sessionId)) {
-      return;
-    }
-    try {
-      const cfg = this.deps.config.routing.dynamic;
-      const { decision, complexity, inputTokens } = this.decideDynamic(
-        raw,
-        headers,
-        requested,
-        subscription,
-      );
-      recorder.record({
-        ts: new Date().toISOString(),
-        sessionId,
-        surface: 'anthropic_messages',
-        complexity,
-        requested,
-        subscription,
-        choice: decision.choice,
-        stay: decision.stay,
-        floor: decision.floor,
-        pressure: finiteOrNull(decision.pressure.factor),
-        ...(decision.pressure.window
-          ? { window: decision.pressure.window }
-          : {}),
-        reason: decision.reason,
-        options: decision.options
-          .slice(0, 5)
-          .map((o) => ({ id: o.id, usd: finiteOrNull(o.usd) })),
-        inputTokens,
-        ...downshiftOf(cfg.downshift, requested, subscription, complexity),
-      });
-    } catch {
-      // Shadow mode is an observation; it must never fail a request.
-    }
-  }
-
-  /**
-   * Live overflow (Task 73, D-012 amendment of 2026-12-16). A canary share of
-   * new subscription sessions may move, once at their first real turn, to the
-   * model dynamic routing chooses when it beats the window-priced
-   * subscription. The decision is kept per session and requested model, so a
-   * session never moves mid-way. The moved hop is marked `overflow`: not the
-   * primary, so the credential policy strips the client's token and the
-   * configured key is used; the token never leaves Anthropic.
-   *
-   * At the overflow cap new sessions stay on the subscription, and a session
-   * already moved is refused (moving it back would be a mid-session move).
-   *
-   * @param requested The planned primary (the requested Anthropic model).
-   * @param subscription Whether the request is pinned to the subscription.
-   * @param carries Whether a hop can carry the conversation's bound state.
-   * @returns The hop to use as primary, a refusal, or neither (unchanged).
-   */
-  private liveOverflow(
-    raw: unknown,
-    headers: Record<string, string>,
-    requested: { provider: string; model: string },
-    subscription: boolean,
-    carries: (hop: RoutingHop) => boolean,
-  ): { hop?: RoutingHop; refusal?: string } {
-    const cfg = this.deps.config.routing.dynamic;
-    const store = this.deps.overflowDecisions;
-    const sessionId = Gateway.sessionIdOf(headers);
-    if (cfg.mode !== 'live' || !store || !subscription || !sessionId) {
-      return {};
-    }
-    const maxTokens = (raw as { max_tokens?: unknown } | null)?.max_tokens;
-    if (typeof maxTokens === 'number' && maxTokens < PROBE_MAX_TOKENS) {
-      // Claude Code's probes check the subscription itself; never decided on.
-      return {};
-    }
-    const requestedId = `${requested.provider}/${requested.model}`;
-    const cap = cfg.overflowMonthlyUsd;
-    const spent = this.deps.overflowSpend?.spent() ?? 0;
-    const hopFor = (choice: string): RoutingHop => {
-      const slash = choice.indexOf('/');
-      return {
-        provider: choice.slice(0, slash),
-        model: choice.slice(slash + 1),
-        fallbackFrom: requested.model,
-        fallbackTrigger: 'overflow',
-      };
-    };
-    const known = store.get(sessionId, requestedId);
-    if (known) {
-      if (known.outcome !== 'moved' || !known.choice) {
-        return {};
-      }
-      if (spent >= cap) {
-        return {
-          refusal:
-            `Overflow budget reached: $${spent.toFixed(2)} of the ` +
-            `$${cap.toFixed(2)} monthly overflow cap ` +
-            '(routing.dynamic.overflowMonthlyUsd). This session was moved ' +
-            `off the subscription to ${known.choice} and cannot move back ` +
-            'mid-session; start a new session to use the subscription.',
-        };
-      }
-      return { hop: hopFor(known.choice) };
-    }
-    const record = (
-      outcome: OverflowDecision['outcome'],
-      extra: Partial<OverflowDecision> = {},
-    ): void =>
-      store.set({
-        ts: new Date().toISOString(),
-        sessionId,
-        requested: requestedId,
-        outcome,
-        ...extra,
-      });
-    if (!inCanary(sessionId, cfg.canaryPercent)) {
-      record('control');
-      return {};
-    }
-    let decided: ReturnType<Gateway['decideDynamic']>;
-    try {
-      decided = this.decideDynamic(raw, headers, requestedId, subscription);
-    } catch {
-      // No decision is a decision to stay; the session is not asked again.
-      record('stayed', { reason: 'no decision' });
-      return {};
-    }
-    const { decision, complexity } = decided;
-    const detail: Partial<OverflowDecision> = {
-      complexity,
-      pressure: finiteOrNull(decision.pressure.factor),
-      reason: decision.reason,
-    };
-    if (decision.stay || decision.choice === requestedId) {
-      record('stayed', detail);
-      return {};
-    }
-    const hop = hopFor(decision.choice);
-    if (!carries(hop)) {
-      record('guard', { ...detail, choice: decision.choice });
-      return {};
-    }
-    if (spent >= cap) {
-      record('cap', { ...detail, choice: decision.choice });
-      return {};
-    }
-    record('moved', { ...detail, choice: decision.choice });
-    return { hop };
-  }
-
-  /** The live budget state a downgrade is decided on. */
-  private liveBudgetState(): BudgetDowngradeState {
-    const breach = this.deps.budget?.breachDowngrade();
-    return { percent: this.budgetPercent(), ...(breach ? { breach } : {}) };
-  }
-
-  /**
-   * Budget downgrade: swap the primary model for a cheaper one when the budget
-   * threshold is crossed. The swap is a distinct, header-marked routing event
-   * (fallbackTrigger 'downgrade'), not a post-failure hop. A policy that pins
-   * the model (neverDowngrade) suppresses it (FR-ROUTE-015). A reached budget
-   * ceiling under onBreach 'downgrade' routes to budget.downgradeTo (Task
-   * 60.2); the threshold downgrade wins.
-   */
-  private budgetDowngrade(
-    route: RoutingDecision,
-    budget: BudgetDowngradeState,
-  ): DowngradeResult {
-    const model = route.primary.model;
-    if (route.neverDowngrade) {
-      return checkDowngrade(model, 0, {
-        enabled: false,
-        thresholdPercent: 100,
-        mapping: {},
-      });
-    }
-    const dgCfg = this.deps.config.routing.downgrade;
-    const downgrade = checkDowngrade(model, budget.percent, {
-      enabled: dgCfg.enabled,
-      thresholdPercent: dgCfg.thresholdPercent,
-      mapping:
-        Object.keys(dgCfg.mapping).length > 0
-          ? dgCfg.mapping
-          : DEFAULT_DOWNGRADE_MAPPING,
-    });
-    const breach = budget.breach;
-    if (!downgrade.downgraded && breach && breach.model !== model) {
-      return {
-        downgraded: true,
-        originalModel: model,
-        newModel: breach.model,
-        reason: `budget ${breach.breachType} ceiling reached (onBreach: downgrade)`,
-      };
-    }
-    return downgrade;
-  }
-
-  /** The primary hop after a downgrade, marked as one. */
-  private downgradedPrimary(
-    resolved: { provider: string; model: string },
-    downgrade: DowngradeResult,
-  ): RoutingHop {
-    if (!downgrade.downgraded) {
-      return { provider: resolved.provider, model: resolved.model };
-    }
-    const re = resolveModel(downgrade.newModel, {
-      overrides: this.deps.config.models.overrides,
-    }) ?? { provider: resolved.provider, model: downgrade.newModel };
-    return {
-      provider: re.provider,
-      model: re.model,
-      fallbackFrom: downgrade.originalModel,
-      fallbackTrigger: 'downgrade',
     };
   }
 
@@ -2073,9 +1037,9 @@ export class Gateway {
     const kind = classifyClientCredential(headers);
     const messages = input.surface === 'anthropic_messages';
     const planned = messages
-      ? this.planMessagesRoute(requestedModel, input.body, headers, kind)
+      ? this.routes.planMessagesRoute(requestedModel, input.body, headers, kind)
       : (() => {
-          const r = this.planRouteFor(
+          const r = this.routes.planRouteFor(
             requestedModel,
             input.body,
             undefined,
@@ -2089,12 +1053,12 @@ export class Gateway {
     const route = planned.route;
     // The budget downgrade applies on every surface, as on the live path
     // (Task 108).
-    const downgrade = this.budgetDowngrade(
+    const downgrade = this.routes.budgetDowngrade(
       route,
-      input.budget ?? this.liveBudgetState(),
+      input.budget ?? this.routes.liveBudgetState(),
     );
     const primary = downgrade.downgraded
-      ? this.downgradedPrimary(route.primary, downgrade)
+      ? this.routes.downgradedPrimary(route.primary, downgrade)
       : route.primary;
     const clientProtocol =
       input.surface === 'anthropic_messages' ? 'anthropic' : input.surface;
@@ -2103,33 +1067,37 @@ export class Gateway {
     const native = (provider: string, model: string): boolean =>
       input.surface === 'anthropic_messages'
         ? speaksAnthropicMessages(provider, model)
-        : this.speaks(provider, input.surface);
+        : this.routes.speaks(provider, input.surface);
     const guard =
       input.surface === 'openai_responses'
-        ? this.responsesGuard(input.body, undefined, route.primary.provider)
-        : this.continuationFor(input.surface, input.body, undefined);
+        ? this.routes.responsesGuard(
+            input.body,
+            undefined,
+            route.primary.provider,
+          )
+        : this.routes.continuationFor(input.surface, input.body, undefined);
     const candidates = [primary, ...route.fallbacks];
     const hops = candidates.map((c, i): ExplainedHop => {
       const hop: RoutingHop = { provider: c.provider, model: c.model };
-      const accounts = this.accountsFor(c.provider);
+      const accounts = this.routes.accountsFor(c.provider);
       if (accounts.length > 0) {
         hop.accountLabel = accounts[0];
       }
       const isNative = native(c.provider, c.model);
-      const auth = this.hopHeaders(headers, kind, {
+      const auth = this.routes.hopHeaders(headers, kind, {
         provider: c.provider,
         native: isNative,
         primary: i === 0,
-        requestedProvider: this.requestedProvider(route),
+        requestedProvider: this.routes.requestedProvider(route),
       });
-      const eligibility = this.hopEligibility(
+      const eligibility = this.routes.hopEligibility(
         c.provider,
         hop.accountLabel,
         auth.credentialClass,
         c.model,
         headers,
       );
-      const continuation = this.continuationCheck(
+      const continuation = this.routes.continuationCheck(
         guard,
         hop,
         isNative,
@@ -2290,291 +1258,6 @@ export class Gateway {
         `No route for ${request.method} ${path}`,
       ),
     };
-  }
-
-  private emitEvent(
-    kind: 'attempt' | 'logical_request',
-    ctx: RequestContext,
-    attempt: RequestContext['attempts'][number],
-    input: {
-      success: boolean;
-      outcome: string;
-      httpStatus?: number;
-      providerRequestId?: string;
-      providerResponseId?: string;
-      stopReason?: string;
-      usage?: ProviderUsage;
-      /** Skip the Tokemetry outbox (e.g. a cache hit consumed no tokens). */
-      skipExport?: boolean;
-      /**
-       * Nothing was sent upstream (cache hit, budget or policy rejection,
-       * cooldown, unsupported capability): usage is an exact zero, not unknown.
-       */
-      notDispatched?: boolean;
-      /** Overrides the provenance derived from `usage` (Task 32.3). */
-      provenance?: UsageProvenance;
-    },
-  ): void {
-    // Task 32: usage the provider did not report is unknown (null counts,
-    // provenance `uncertain`), never zero. Only a request that was never
-    // dispatched has a known zero usage.
-    const usage: ProviderUsage | undefined =
-      input.usage ??
-      (input.notDispatched ? { inputTokens: 0, outputTokens: 0 } : undefined);
-    const event = buildUsageEvent({
-      ctx,
-      attempt,
-      eventKind: kind,
-      finality: 'final',
-      sequence: 0,
-      success: input.success,
-      outcome: input.outcome,
-      httpStatus: input.httpStatus,
-      providerRequestId: input.providerRequestId,
-      providerResponseId: input.providerResponseId,
-      stopReason: input.stopReason,
-      streaming: ctx.streaming,
-      tokens: usage
-        ? {
-            inputTokens: usage.inputTokens,
-            outputTokens: usage.outputTokens,
-            cacheReadTokens: usage.cacheReadTokens,
-            cacheWriteShortTokens: usage.cacheWriteShortTokens,
-            cacheWriteLongTokens: usage.cacheWriteLongTokens,
-            reasoningTokens: usage.reasoningTokens,
-            subInferences: usage.subInferences,
-            extra: usage.extra,
-          }
-        : { inputTokens: null, outputTokens: null },
-      provenance: usage ? (input.provenance ?? 'observed') : 'uncertain',
-    });
-    try {
-      if (kind === 'attempt') {
-        this.deps.sinks?.emitAttemptFinal(event);
-      } else {
-        this.deps.sinks?.emitLogicalRequestFinal(event);
-      }
-      if (!input.skipExport) {
-        this.deps.outbox?.enqueue(event);
-      }
-    } catch {
-      // telemetry is best-effort and must never affect the response
-    }
-  }
-
-  /** Emit the terminal event for a logical request (winner or final error). */
-  private emit(
-    ctx: RequestContext,
-    attempt: RequestContext['attempts'][number],
-    input: {
-      success: boolean;
-      outcome: string;
-      httpStatus?: number;
-      providerRequestId?: string;
-      providerResponseId?: string;
-      stopReason?: string;
-      usage?: ProviderUsage;
-      skipExport?: boolean;
-      notDispatched?: boolean;
-      provenance?: UsageProvenance;
-    },
-  ): void {
-    this.emitEvent('logical_request', ctx, attempt, input);
-  }
-
-  /**
-   * Record how a hop that answered 2xx ended (Task 104). The returned
-   * function is called once: at once for a buffered answer, and when the
-   * stream ends for a streamed one.
-   *
-   * Before, a streamed hop was recorded as a success when its headers
-   * arrived: the attempt's latency was the time to the headers, the session
-   * was marked as served by it, and the provider's cooldown counter was
-   * reset, even when the stream then died. Now a stream that fails counts
-   * against the provider like any other failed call, and one the client
-   * abandoned counts neither way.
-   *
-   * @param served Marks the session as served by this hop (success only).
-   */
-  private settleHop(
-    ctx: RequestContext,
-    attempt: RequestContext['attempts'][number],
-    target: CooldownTarget,
-    httpStatus: number,
-    served: () => void,
-  ): (end: StreamEnd) => void {
-    let settled = false;
-    return (end) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      if (end === 'complete') {
-        attempt.complete('success', httpStatus);
-        ctx.complete('success');
-        served();
-        this.cooldown.recordSuccess(target);
-        return;
-      }
-      const state = categoryToTerminalState(
-        end === 'cancelled' ? 'client_cancelled' : 'provider_stream_error',
-      );
-      attempt.complete(state, httpStatus);
-      ctx.complete(state);
-      if (end === 'error') {
-        // The stream of this model broke; other models are not implicated.
-        this.cooldown.recordFailure(target, 'model');
-      }
-    };
-  }
-
-  /**
-   * Build the completion callback that emits a streaming response's usage event
-   * (Task 17, subtask 17.6).
-   *
-   * A streaming request's token counts only exist once the upstream's trailing
-   * frames arrive -- long after the status and headers were committed -- so
-   * emitting at dispatch time reports zero tokens for every stream. The emit is
-   * therefore deferred to the pipeline's completion callback, which fires on a
-   * normal end, a truncated stream, or a client disconnect.
-   *
-   * @param emit Called once with the upstream-reported usage, or undefined when
-   *   the upstream reported none (which marks the event a local estimate).
-   * @param capture Records the response content, when content logging is on.
-   * @param clientSignal The client's abort signal. When it fired, a failed
-   *   upstream read is the cancelled fetch, not a provider fault (Task 54.3).
-   * @param settle Records how the hop ended (see {@link settleHop}), called
-   *   once, before the event is emitted.
-   * @returns A completion callback safe to pass to a stream pipeline.
-   */
-  private emitOnStreamEnd(
-    emit: (usage: ProviderUsage | undefined, failure?: StreamFailure) => void,
-    capture?: (response: unknown) => void,
-    clientSignal?: AbortSignal,
-    settle?: (end: StreamEnd) => void,
-  ): (result: StreamCompletion) => void {
-    let emitted = false;
-    return ({ usage, response, end: reportedEnd, relayedChars }) => {
-      // The client leaving aborts the upstream fetch, so the pipeline sees a
-      // read error; that is still the client's cancellation (Task 54.3).
-      const end =
-        reportedEnd === 'error' && clientSignal?.aborted
-          ? 'cancelled'
-          : reportedEnd;
-      if (emitted) {
-        return; // a pipeline completes once; guard against a double drain
-      }
-      emitted = true;
-      // Before the event is built: it reads the attempt's terminal state,
-      // latency and first-token time (Task 104).
-      settle?.(end ?? 'complete');
-      // Content first: the sink drains the buffer as part of the usage event,
-      // so recording afterwards would always miss (see captureContent).
-      if (response !== undefined) {
-        capture?.(response);
-      }
-      const counters = {
-        cacheReadTokens: usage.cacheReadTokens,
-        cacheWriteShortTokens: usage.cacheWriteShortTokens,
-        cacheWriteLongTokens: usage.cacheWriteLongTokens,
-        reasoningTokens: usage.reasoningTokens,
-        subInferences: usage.subInferences,
-        extra: usage.extra,
-      };
-      if (end === 'cancelled' || end === 'error') {
-        // Tasks 32.3 and 32.6 (errata E-01): the stream stopped before the
-        // provider's final usage, because the client left or the upstream
-        // failed. The provider still bills what it generated, so the output is
-        // estimated from the relayed text (never below what was reported).
-        // Without a reported input count there is nothing honest to estimate
-        // from: the usage stays uncertain.
-        const outcome =
-          end === 'cancelled' ? 'client_cancelled' : 'provider_stream_error';
-        if (usage.inputTokens === undefined) {
-          emit(undefined, { outcome, provenance: 'uncertain' });
-          return;
-        }
-        // One characters-per-token setting serves both admission and this
-        // estimate (owner decision Q6). Low on purpose, so it leans high:
-        // hidden reasoning and unrelayed tokens are billed but never seen.
-        const charsPerToken =
-          this.deps.config.budget.admission?.charsPerToken ??
-          DEFAULT_LIABILITY_SETTINGS.charsPerToken;
-        const estimated = Math.ceil(
-          (relayedChars ?? 0) / Math.max(1, charsPerToken),
-        );
-        emit(
-          {
-            inputTokens: usage.inputTokens,
-            outputTokens: Math.max(usage.outputTokens ?? 0, estimated),
-            ...counters,
-          },
-          { outcome, provenance: 'abort-estimated' },
-        );
-        return;
-      }
-      const reported =
-        usage.inputTokens !== undefined || usage.outputTokens !== undefined;
-      emit(
-        reported
-          ? {
-              inputTokens: usage.inputTokens ?? 0,
-              outputTokens: usage.outputTokens ?? 0,
-              ...counters,
-            }
-          : undefined,
-      );
-    };
-  }
-
-  /**
-   * Record the winning attempt's request/response into the local content buffer
-   * so the HistorySink can write them to history.jsonl. Gated on
-   * `contentLog.enabled`; a no-op when content logging is off or no buffer is
-   * wired. Must be called BEFORE {@link emit}, since the sink drains the buffer
-   * (asynchronously) as part of the logical-request event. Content recorded
-   * here never reaches the canonical usage event or the Tokemetry export.
-   */
-  private captureContent(
-    logicalRequestId: string,
-    request: unknown,
-    response: unknown,
-  ): void {
-    if (!this.deps.config.contentLog.enabled) {
-      return;
-    }
-    this.deps.contentBuffer?.record(logicalRequestId, request, response);
-  }
-
-  /** Emit an event for a non-winning (superseded) fallback attempt. */
-  private emitAttempt(
-    ctx: RequestContext,
-    attempt: RequestContext['attempts'][number],
-    input: {
-      success: boolean;
-      outcome: string;
-      httpStatus?: number;
-      providerRequestId?: string;
-      usage?: ProviderUsage;
-      /** Never reached the provider: a known zero (Task 60.3). */
-      notDispatched?: boolean;
-      provenance?: UsageProvenance;
-    },
-  ): void {
-    this.emitEvent('attempt', ctx, attempt, input);
-  }
-
-  /** Current budget utilisation percent (ledger daily percent, else 0). */
-  private budgetPercent(): number {
-    if (this.deps.budgetPercent) {
-      return this.deps.budgetPercent();
-    }
-    return this.deps.budget?.dailyPercent() ?? 0;
-  }
-
-  /** Ordered account labels for a provider (empty when rotation is unavailable). */
-  private accountsFor(provider: string): string[] {
-    return this.deps.accountsFor?.(provider) ?? [];
   }
 
   /**
@@ -2838,7 +1521,7 @@ export class Gateway {
     accountCursor: Map<string, number>,
     admissible: (hop: RoutingHop) => boolean = () => true,
   ): boolean {
-    const accounts = this.accountsFor(hop.provider);
+    const accounts = this.routes.accountsFor(hop.provider);
     // Rotation starts after the hop's own account, which a session may have
     // made sticky (Task 38), and wraps until every account was tried once.
     let index = Math.max(0, accounts.indexOf(hop.accountLabel ?? ''));
@@ -2956,15 +1639,15 @@ export class Gateway {
       const hop = queue.shift() as RoutingHop;
       // Only the original hop may carry the client's credential: never a
       // retry, rotation, downgrade or fallback (Task 33).
-      const hopAuth = this.hopHeaders(request.headers, credentialKind, {
+      const hopAuth = this.routes.hopHeaders(request.headers, credentialKind, {
         provider: hop.provider,
         native: codec.nativeFor(hop),
         primary: firstHop && !hop.fallbackFrom,
-        requestedProvider: this.requestedProvider(route),
+        requestedProvider: this.routes.requestedProvider(route),
       });
       firstHop = false;
       const routingCtx = {
-        ...this.hopRouting(route, hop),
+        ...this.routes.hopRouting(route, hop),
         credentialClass: hopAuth.credentialClass,
         ...(exclusions.length > 0
           ? { eligibilityExclusions: [...exclusions] }
@@ -2974,7 +1657,7 @@ export class Gateway {
       // Eligibility (Task 34): a hard filter before every dispatch, retries
       // and fallbacks included. A skipped hop is not an attempt: the next
       // candidate becomes a fallback from it, and the reason rides along.
-      const eligibility = this.hopEligibility(
+      const eligibility = this.routes.hopEligibility(
         hop.provider,
         hop.accountLabel,
         hopAuth.credentialClass,
@@ -3007,7 +1690,7 @@ export class Gateway {
         });
         attempt.complete('policy_rejected');
         ctx.complete('policy_rejected');
-        this.emit(ctx, attempt, {
+        this.telemetry.emit(ctx, attempt, {
           notDispatched: true,
           success: false,
           outcome: 'policy_rejected',
@@ -3053,7 +1736,7 @@ export class Gateway {
         attempt.complete('upstream_error');
         ctx.complete('upstream_error');
         const refusal = this.coolingRefusal(hop, cooling);
-        this.emit(ctx, attempt, {
+        this.telemetry.emit(ctx, attempt, {
           notDispatched: true,
           success: false,
           outcome: refusal.category,
@@ -3079,7 +1762,7 @@ export class Gateway {
           });
           attempt.complete('internal_error');
           ctx.complete('internal_error');
-          this.emit(ctx, attempt, {
+          this.telemetry.emit(ctx, attempt, {
             notDispatched: true,
             success: false,
             outcome: 'capability_unsupported',
@@ -3101,7 +1784,7 @@ export class Gateway {
       if (isHopRejection(built)) {
         attempt.complete(built.reject.terminal);
         ctx.complete(built.reject.terminal);
-        this.emit(ctx, attempt, {
+        this.telemetry.emit(ctx, attempt, {
           notDispatched: true,
           success: false,
           outcome: built.reject.outcome,
@@ -3133,7 +1816,7 @@ export class Gateway {
           refusal.kind === 'cancelled' ? 'client_cancelled' : 'policy_rejected';
         attempt.complete(terminal);
         ctx.complete(terminal);
-        this.emit(ctx, attempt, {
+        this.telemetry.emit(ctx, attempt, {
           notDispatched: true,
           success: false,
           outcome: refusal.outcome,
@@ -3183,7 +1866,7 @@ export class Gateway {
             request.signal,
           ))
         ) {
-          this.emitAttempt(ctx, attempt, {
+          this.telemetry.emitAttempt(ctx, attempt, {
             success: false,
             outcome: category,
             notDispatched: neverSent,
@@ -3192,7 +1875,7 @@ export class Gateway {
           continue;
         }
         ctx.complete(categoryToTerminalState(category));
-        this.emit(ctx, attempt, {
+        this.telemetry.emit(ctx, attempt, {
           success: false,
           outcome: category,
           notDispatched: neverSent,
@@ -3249,7 +1932,7 @@ export class Gateway {
             request.signal,
           ))
         ) {
-          this.emitAttempt(ctx, attempt, {
+          this.telemetry.emitAttempt(ctx, attempt, {
             success: false,
             outcome: category,
             httpStatus: transportResponse.status,
@@ -3260,7 +1943,7 @@ export class Gateway {
           continue;
         }
         ctx.complete(categoryToTerminalState(category));
-        this.emit(ctx, attempt, {
+        this.telemetry.emit(ctx, attempt, {
           success: false,
           outcome: category,
           httpStatus: transportResponse.status,
@@ -3271,12 +1954,12 @@ export class Gateway {
       }
 
       // Success: this hop wins the request.
-      const settle = this.settleHop(
+      const settle = this.telemetry.settleHop(
         ctx,
         attempt,
         coolTarget,
         transportResponse.status,
-        () => this.recordServed(session, hop, hopAuth.credentialClass),
+        () => this.routes.recordServed(session, hop, hopAuth.credentialClass),
       );
       if (!transportResponse.stream) {
         settle('complete');
@@ -3284,7 +1967,7 @@ export class Gateway {
       // A streamed response has no body here; its content is reconstructed from
       // the deltas and recorded when the stream ends (Task 21).
       const captureResponse = (response: unknown): void => {
-        this.captureContent(
+        this.telemetry.captureContent(
           ctx.logicalRequestId,
           providerRequest.body,
           response,
@@ -3297,7 +1980,7 @@ export class Gateway {
         usage: ProviderUsage | undefined,
         failure?: StreamFailure,
       ): void => {
-        this.emit(ctx, attempt, {
+        this.telemetry.emit(ctx, attempt, {
           success: !failure,
           outcome: failure ? failure.outcome : 'success',
           provenance: failure?.provenance,
@@ -3336,7 +2019,7 @@ export class Gateway {
     if (refusal) {
       return refusal;
     }
-    const planned = this.planMessagesRoute(
+    const planned = this.routes.planMessagesRoute(
       parsed.request.model,
       parsed.request.raw,
       request.headers,
@@ -3355,7 +2038,7 @@ export class Gateway {
     // Task 38: a pinned session keeps its model; its last served hop is the
     // origin of any provider-bound state the request carries.
     const rawMessages = (parsed.request.raw as { messages?: unknown }).messages;
-    const session = this.applySession(
+    const session = this.routes.applySession(
       route,
       request.headers,
       'anthropic_messages',
@@ -3365,7 +2048,7 @@ export class Gateway {
     );
     const resolved = route.primary;
     // Task 68: shadow mode only observes; the route above is unchanged.
-    this.recordDynamicShadow(
+    this.routes.recordDynamicShadow(
       parsed.request.raw,
       request.headers,
       `${resolved.provider}/${resolved.model}`,
@@ -3377,26 +2060,26 @@ export class Gateway {
         clientProtocol: 'anthropic_messages',
         requestedModel: parsed.request.model,
         // The headers the session pin is keyed by (Task 99).
-        sessionId: Gateway.sessionIdOf(request.headers),
+        sessionId: RoutePlanner.sessionIdOf(request.headers),
         streaming: parsed.request.stream,
       },
       { clock: this.deps.clock, genId: this.deps.genId },
     );
 
-    const guard = this.continuationFor(
+    const guard = this.routes.continuationFor(
       'anthropic_messages',
       parsed.request.raw,
       session.origin,
     );
     // Task 73: live overflow may move a new subscription session; only to a
     // model that can carry the conversation's bound state on aipp's key.
-    const overflow = this.liveOverflow(
+    const overflow = this.routes.liveOverflow(
       parsed.request.raw,
       request.headers,
       resolved,
       pinned,
       (h) =>
-        this.continuationCheck(
+        this.routes.continuationCheck(
           guard,
           h,
           speaksAnthropicMessages(h.provider, h.model),
@@ -3410,13 +2093,13 @@ export class Gateway {
         routedModel: resolved.model,
         nativeModel: resolved.model,
         routing: {
-          ...this.hopRouting(route, resolved),
+          ...this.routes.hopRouting(route, resolved),
           fallbackTrigger: 'overflow',
         },
       });
       attempt.complete('policy_rejected');
       ctx.complete('policy_rejected');
-      this.emit(ctx, attempt, {
+      this.telemetry.emit(ctx, attempt, {
         notDispatched: true,
         success: false,
         outcome: 'budget_exceeded',
@@ -3435,28 +2118,28 @@ export class Gateway {
           newModel: resolved.model,
           reason: '',
         }
-      : this.budgetDowngrade(route, this.liveBudgetState());
+      : this.routes.budgetDowngrade(route, this.routes.liveBudgetState());
     // Ordered hop queue: the overflow or (possibly downgraded) primary, then
     // the capability-filtered cross-provider fallbacks from the routing
     // decision (none for a pinned subscription route).
     const primaryHop =
-      overflow.hop ?? this.downgradedPrimary(resolved, downgrade);
-    const primaryAccounts = this.accountsFor(primaryHop.provider);
+      overflow.hop ?? this.routes.downgradedPrimary(resolved, downgrade);
+    const primaryAccounts = this.routes.accountsFor(primaryHop.provider);
     if (primaryAccounts.length > 0) {
       primaryHop.accountLabel = primaryAccounts[0];
     }
-    this.stickyAccount(primaryHop, session.origin);
+    this.routes.stickyAccount(primaryHop, session.origin);
     // Hops skipped by eligibility (Task 34) or the continuation guard
     // (Task 38), carried on every later attempt.
     const exclusions: string[] = [];
     // The credential class a hop would be sent with (Task 56): retries,
     // rotations and fallbacks are never the primary.
     const credentialOf = (h: RoutingHop, primary: boolean): CredentialClass =>
-      this.hopHeaders(request.headers, credentialKind, {
+      this.routes.hopHeaders(request.headers, credentialKind, {
         provider: h.provider,
         native: h.provider === 'anthropic',
         primary,
-        requestedProvider: this.requestedProvider(route),
+        requestedProvider: this.routes.requestedProvider(route),
       }).credentialClass;
     // Task 97: tools Anthropic defines or runs itself (web search, bash,
     // computer use) exist only on a native route. A translated hop would have
@@ -3474,7 +2157,7 @@ export class Gateway {
         exclusions.push(reason);
         return false;
       }
-      const d = this.continuationCheck(
+      const d = this.routes.continuationCheck(
         guard,
         h,
         speaksAnthropicMessages(h.provider, h.model),
@@ -3487,7 +2170,7 @@ export class Gateway {
     };
     // Hops that cannot carry the request's bound state never enter the queue,
     // so no failure can fall back onto one.
-    const queue = this.admissibleQueue(
+    const queue = this.routes.admissibleQueue(
       guard,
       [
         primaryHop,
@@ -3508,13 +2191,13 @@ export class Gateway {
         routedModel: primaryHop.model,
         nativeModel: primaryHop.model,
         routing: {
-          ...this.hopRouting(route, primaryHop),
+          ...this.routes.hopRouting(route, primaryHop),
           eligibilityExclusions: [...exclusions],
         },
       });
       attempt.complete('policy_rejected');
       ctx.complete('policy_rejected');
-      this.emit(ctx, attempt, {
+      this.telemetry.emit(ctx, attempt, {
         notDispatched: true,
         success: false,
         outcome: 'policy_rejected',
@@ -3555,11 +2238,11 @@ export class Gateway {
             : 'openai_chat',
           routedModel: primaryHop.model,
           nativeModel: primaryHop.model,
-          routing: this.hopRouting(route, primaryHop),
+          routing: this.routes.hopRouting(route, primaryHop),
         });
         attempt.complete('policy_rejected');
         ctx.complete('policy_rejected');
-        this.emit(ctx, attempt, {
+        this.telemetry.emit(ctx, attempt, {
           notDispatched: true,
           success: false,
           outcome: 'policy_rejected',
@@ -3681,7 +2364,11 @@ export class Gateway {
               ? 'openai_responses'
               : 'openai_chat';
           // Task 38: what this hop must drop of the bound state, and declare.
-          const continuation = this.continuationCheck(guard, hop, verbatim);
+          const continuation = this.routes.continuationCheck(
+            guard,
+            hop,
+            verbatim,
+          );
           const strip =
             continuation.action === 'allow' ? continuation.strip : [];
           const declared =
@@ -3809,7 +2496,7 @@ export class Gateway {
                 applyTransformHeader(outHeaders, transforms);
                 applyDowngradeHeaders(outHeaders, downgrade);
                 applyOverflowHeaders(outHeaders, hop);
-                const onComplete = this.emitOnStreamEnd(
+                const onComplete = this.telemetry.emitOnStreamEnd(
                   emitSuccess,
                   captureResponse,
                   request.signal,
@@ -3907,26 +2594,6 @@ export class Gateway {
     });
   }
 
-  /** Build the lifecycle routing context for one hop of a decision. */
-  private hopRouting(
-    route: RoutingDecision,
-    hop: RoutingHop,
-  ): {
-    policy: string;
-    reason: string;
-    fallbackFrom?: string;
-    fallbackTrigger?: string;
-    accountLabel?: string;
-  } {
-    return {
-      policy: route.policy,
-      reason: route.reason,
-      fallbackFrom: hop.fallbackFrom,
-      fallbackTrigger: hop.fallbackTrigger,
-      accountLabel: hop.accountLabel,
-    };
-  }
-
   /**
    * Anthropic `POST /v1/messages/count_tokens` passthrough. Anthropic-only:
    * requests routed to any other provider get an explicit capability error
@@ -3983,12 +2650,12 @@ export class Gateway {
     if (refusal) {
       return refusal;
     }
-    const countAuth = this.hopHeaders(request.headers, credentialKind, {
+    const countAuth = this.routes.hopHeaders(request.headers, credentialKind, {
       provider: 'anthropic',
       native: true,
       primary: true,
     });
-    const countEligibility = this.hopEligibility(
+    const countEligibility = this.routes.hopEligibility(
       'anthropic',
       undefined,
       countAuth.credentialClass,
@@ -4089,7 +2756,7 @@ export class Gateway {
       );
     }
 
-    const route = this.planRouteFor(
+    const route = this.routes.planRouteFor(
       parsed.request.model,
       parsed.request.raw,
       undefined,
@@ -4108,7 +2775,7 @@ export class Gateway {
     // Task 38: a pinned session keeps its model; its last served hop is the
     // origin of any provider-bound state the request carries.
     const inputItems = (parsed.request.raw as { input?: unknown }).input;
-    const session = this.applySession(
+    const session = this.routes.applySession(
       route,
       request.headers,
       'openai_responses',
@@ -4117,7 +2784,7 @@ export class Gateway {
       true,
     );
 
-    const sessionId = Gateway.sessionIdOf(request.headers);
+    const sessionId = RoutePlanner.sessionIdOf(request.headers);
     const ctx = new RequestContext(
       {
         clientProtocol: 'openai_responses',
@@ -4149,7 +2816,7 @@ export class Gateway {
         });
         attempt.complete('policy_rejected');
         ctx.complete('policy_rejected');
-        this.emit(ctx, attempt, {
+        this.telemetry.emit(ctx, attempt, {
           notDispatched: true,
           success: false,
           outcome: 'policy_rejected',
@@ -4178,18 +2845,18 @@ export class Gateway {
     // tools, so no failure can fall back onto one.
     const exclusions: string[] = [];
     const nativeFor = (provider: string): boolean =>
-      this.speaks(provider, 'openai_responses');
-    const guard = this.responsesGuard(
+      this.routes.speaks(provider, 'openai_responses');
+    const guard = this.routes.responsesGuard(
       parsed.request.raw,
       session.origin,
       route.primary.provider,
     );
     const credentialOf = (h: RoutingHop, primary: boolean): CredentialClass =>
-      this.hopHeaders(request.headers, credentialKind, {
+      this.routes.hopHeaders(request.headers, credentialKind, {
         provider: h.provider,
         native: nativeFor(h.provider),
         primary,
-        requestedProvider: this.requestedProvider(route),
+        requestedProvider: this.routes.requestedProvider(route),
       }).credentialClass;
     // Task 99: what only a native OpenAI route can carry (an effort value,
     // tool type or input item type this gateway cannot translate) keeps the
@@ -4206,7 +2873,7 @@ export class Gateway {
       if (nativeFor(h.provider)) {
         return undefined;
       }
-      if (this.speaks(h.provider, 'anthropic')) {
+      if (this.routes.speaks(h.provider, 'anthropic')) {
         noMessagesTranslation = true;
         return `${h.provider} cannot serve /v1/responses (no translation to the Messages API)`;
       }
@@ -4220,7 +2887,7 @@ export class Gateway {
         exclusions.push(reason);
         return false;
       }
-      const d = this.continuationCheck(
+      const d = this.routes.continuationCheck(
         guard,
         h,
         nativeFor(h.provider),
@@ -4235,8 +2902,11 @@ export class Gateway {
     // never turns a servable request into a failure: when the cheaper model
     // cannot carry this request (hosted tools, bound reasoning state, no
     // translation), the request keeps its model.
-    let downgrade = this.budgetDowngrade(route, this.liveBudgetState());
-    let primaryHop = this.downgradedPrimary(route.primary, downgrade);
+    let downgrade = this.routes.budgetDowngrade(
+      route,
+      this.routes.liveBudgetState(),
+    );
+    let primaryHop = this.routes.downgradedPrimary(route.primary, downgrade);
     if (downgrade.downgraded) {
       const mark = exclusions.length;
       const flag = noMessagesTranslation;
@@ -4263,39 +2933,41 @@ export class Gateway {
         };
       }
     }
-    const primaryAccounts = this.accountsFor(primaryHop.provider);
+    const primaryAccounts = this.routes.accountsFor(primaryHop.provider);
     if (primaryAccounts.length > 0) {
       primaryHop.accountLabel = primaryAccounts[0];
     }
-    this.stickyAccount(primaryHop, session.origin);
-    const queue = this.admissibleQueue(
-      guard,
-      [
-        primaryHop,
-        ...route.fallbacks.map((f) => ({
-          provider: f.provider,
-          model: f.model,
-        })),
-      ],
-      nativeFor,
-      exclusions,
-      credentialOf,
-      unfit,
-    ).filter((h, i) => {
-      if (i === 0) {
+    this.routes.stickyAccount(primaryHop, session.origin);
+    const queue = this.routes
+      .admissibleQueue(
+        guard,
+        [
+          primaryHop,
+          ...route.fallbacks.map((f) => ({
+            provider: f.provider,
+            model: f.model,
+          })),
+        ],
+        nativeFor,
+        exclusions,
+        credentialOf,
+        unfit,
+      )
+      .filter((h, i) => {
+        if (i === 0) {
+          return true;
+        }
+        const hostedDecision = decideHostedTools(parsed.request.hostedTools, {
+          upstreamProvider: h.provider,
+          allowedHostedTools:
+            this.deps.config.protocols.openaiResponses.allowedHostedTools,
+        });
+        if (hostedDecision.action === 'reject') {
+          exclusions.push(`hosted tools not available on ${h.provider}`);
+          return false;
+        }
         return true;
-      }
-      const hostedDecision = decideHostedTools(parsed.request.hostedTools, {
-        upstreamProvider: h.provider,
-        allowedHostedTools:
-          this.deps.config.protocols.openaiResponses.allowedHostedTools,
       });
-      if (hostedDecision.action === 'reject') {
-        exclusions.push(`hosted tools not available on ${h.provider}`);
-        return false;
-      }
-      return true;
-    });
     if (queue.length === 0) {
       const attempt = ctx.startAttempt({
         provider: primaryHop.provider,
@@ -4303,13 +2975,13 @@ export class Gateway {
         routedModel: primaryHop.model,
         nativeModel: primaryHop.model,
         routing: {
-          ...this.hopRouting(route, primaryHop),
+          ...this.routes.hopRouting(route, primaryHop),
           eligibilityExclusions: [...exclusions],
         },
       });
       attempt.complete('policy_rejected');
       ctx.complete('policy_rejected');
-      this.emit(ctx, attempt, {
+      this.telemetry.emit(ctx, attempt, {
         notDispatched: true,
         success: false,
         outcome: 'policy_rejected',
@@ -4418,7 +3090,11 @@ export class Gateway {
           const native = nativeFor(resolved.provider);
           const upstreamProtocol = native ? 'openai_responses' : 'openai_chat';
           // Task 38: what this hop must drop of the bound state, and declare.
-          const continuation = this.continuationCheck(guard, resolved, native);
+          const continuation = this.routes.continuationCheck(
+            guard,
+            resolved,
+            native,
+          );
           const strip =
             continuation.action === 'allow' ? continuation.strip : [];
           const declared =
@@ -4550,7 +3226,7 @@ export class Gateway {
                       observeVerbatimStream(transportResponse.stream, {
                         adapter,
                         protocol: 'openai_responses',
-                        onComplete: this.emitOnStreamEnd(
+                        onComplete: this.telemetry.emitOnStreamEnd(
                           emitSuccess,
                           captureResponse,
                           request.signal,
@@ -4591,7 +3267,7 @@ export class Gateway {
                       {
                         adapter,
                         model: resolved.model,
-                        onComplete: this.emitOnStreamEnd(
+                        onComplete: this.telemetry.emitOnStreamEnd(
                           emitSuccess,
                           captureResponse,
                           request.signal,
@@ -4672,7 +3348,7 @@ export class Gateway {
     // Legacy rp:/relayplane: aliases still resolve, with a deprecation warning
     // surfaced to the client (FR-CHAT-005).
     const deprecations: string[] = [];
-    const route = this.planRouteFor(
+    const route = this.routes.planRouteFor(
       parsed.request.model,
       parsed.request.raw,
       (message) => deprecations.push(message),
@@ -4690,7 +3366,7 @@ export class Gateway {
     }
     // Task 38: a pinned session keeps its model. Chat Completions carries no
     // provider-bound state, so only the pin and the sticky account apply.
-    const session = this.applySession(
+    const session = this.routes.applySession(
       route,
       request.headers,
       'openai_chat',
@@ -4704,7 +3380,7 @@ export class Gateway {
     // The same headers the session pin above is keyed by (Task 99); before,
     // only Claude Code's header was read here, so a chat client's
     // x-aipp-session-id pinned the route but was missing from its records.
-    const sessionId = Gateway.sessionIdOf(request.headers);
+    const sessionId = RoutePlanner.sessionIdOf(request.headers);
     const ctx = new RequestContext(
       {
         clientProtocol: 'openai_chat',
@@ -4736,7 +3412,7 @@ export class Gateway {
         });
         attempt.complete('policy_rejected');
         ctx.complete('policy_rejected');
-        this.emit(ctx, attempt, {
+        this.telemetry.emit(ctx, attempt, {
           notDispatched: true,
           success: false,
           outcome: 'policy_rejected',
@@ -4759,13 +3435,16 @@ export class Gateway {
 
     // Ordered hop queue: the primary, then the fallbacks.
     // Task 108: the budget downgrade of /v1/messages applies here too.
-    const downgrade = this.budgetDowngrade(route, this.liveBudgetState());
-    const primaryHop = this.downgradedPrimary(route.primary, downgrade);
-    const primaryAccounts = this.accountsFor(primaryHop.provider);
+    const downgrade = this.routes.budgetDowngrade(
+      route,
+      this.routes.liveBudgetState(),
+    );
+    const primaryHop = this.routes.downgradedPrimary(route.primary, downgrade);
+    const primaryAccounts = this.routes.accountsFor(primaryHop.provider);
     if (primaryAccounts.length > 0) {
       primaryHop.accountLabel = primaryAccounts[0];
     }
-    this.stickyAccount(primaryHop, session.origin);
+    this.routes.stickyAccount(primaryHop, session.origin);
     const queue: RoutingHop[] = [
       primaryHop,
       ...route.fallbacks.map((f) => ({ provider: f.provider, model: f.model })),
@@ -4820,7 +3499,7 @@ export class Gateway {
       codec: {
         pinned: false,
         // Only a hop forwarded verbatim may carry the client's credential.
-        nativeFor: (h) => this.speaks(h.provider, 'openai_chat'),
+        nativeFor: (h) => this.routes.speaks(h.provider, 'openai_chat'),
         failure: (category, message) => {
           const mapped = categoryToChatError(category);
           return chatErrorResponse(
@@ -5037,7 +3716,7 @@ export class Gateway {
                         adapter,
                         protocol: 'openai_chat',
                         dropUsageChunk: usageInjected,
-                        onComplete: this.emitOnStreamEnd(
+                        onComplete: this.telemetry.emitOnStreamEnd(
                           emitSuccess,
                           captureResponse,
                           request.signal,
@@ -5080,7 +3759,7 @@ export class Gateway {
                       {
                         adapter,
                         model: resolved.model,
-                        onComplete: this.emitOnStreamEnd(
+                        onComplete: this.telemetry.emitOnStreamEnd(
                           emitSuccess,
                           captureResponse,
                           request.signal,
@@ -5275,9 +3954,6 @@ export class Gateway {
     this.front.close();
   }
 }
-
-/** An issuer no hop matches: the bound state is incompatible everywhere. */
-const UNKNOWN_ISSUER = '(unknown issuer)';
 
 /** Construct a gateway. */
 export function createGateway(deps: GatewayDeps): Gateway {

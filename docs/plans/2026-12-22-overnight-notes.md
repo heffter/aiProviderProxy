@@ -36,7 +36,8 @@ Ground rules kept overnight:
 | 104  | Done. Upstream timeouts are enforced and configurable, a timed-out request is not sent twice, a stream that fails ends with an error event and a cut connection, and success is recorded when the stream ends.                                      | `0ccdb0e`            |
 | 105  | Done. A stop waits for running requests (30 s by default), then cuts them, and closes the stores only afterwards; the proxy drains too; a second signal ends the wait.                                                                              | `7e354c0`            |
 | 106  | Done. Provider health is tracked per provider, model and account; a 429 is believed at once for the time the provider names; one probe after the wait; `retry-after` on translated errors; the unused token pool seam is removed.                   | `ff4d865`            |
-| 107  | Done, not run live. Claude on Bedrock (API key or SigV4, binary stream decoded) and on Vertex (Google token from a credentials file) with the Messages body; overflow prefers the same model on a platform; no client credential leaves for either. | this commit          |
+| 107  | Done, not run live. Claude on Bedrock (API key or SigV4, binary stream decoded) and on Vertex (Google token from a credentials file) with the Messages body; overflow prefers the same model on a platform; no client credential leaves for either. | `c843488`          |
+| 108  | Done. The Gateway class is split (HTTP front, management endpoints, route planner, telemetry, one attempt loop with a codec per surface); the response cache, budget downgrade and subscription gate now work on Responses and Chat too. Overhead unchanged within measurement spread. | `1dcfba4`, `9d49407`, `4d650a5`, this commit |
 
 ## Decisions taken
 
@@ -622,6 +623,45 @@ For operators: `docs/integrations/claude-platforms.md`. Decision record:
 - **Credential lookup in tests never reads the real home directory**: with
   an injected environment the home comes from that environment.
 
+### Task 108: splitting the Gateway class
+
+Structure and the per-surface table: `docs/architecture/gateway-structure.md`.
+
+- **Mechanical moves first, behaviour second.** Three commits change no
+  behaviour (the test suite passed unchanged after each); one commit adds
+  the missing features. The code was moved by script, not retyped.
+- **One loop, a codec per surface.** The loop asks the surface for three
+  things: build this hop's body, write this error, render this answer.
+  Everything else (credential, eligibility, cooldown, budget, retry,
+  rotation, settlement) is in the loop once.
+- **One visible ordering change:** an attempt is now started after its
+  upstream body is built, not before. The attempt's start time moves by the
+  time it takes to build the body (microseconds).
+- **Parity, added:** response cache and budget downgrade on Chat and
+  Responses; the `subscriptionPassthrough: false` refusal on Chat and
+  Responses.
+- **Parity, not added, with the reason:**
+  - *Live overflow and subscription-window readings on Chat and Responses.*
+    Both act on a request that travels on the Claude subscription token,
+    and that token only ever travels on `/v1/messages` (D-012). There is
+    nothing to observe or move on the other surfaces.
+  - *Continuation guard on Chat.* A chat request cannot carry signed
+    thinking or encrypted reasoning.
+  - *Cache for streamed Responses requests.* Replaying a stored object as
+    an event stream would mean inventing the events. So the cache does not
+    act on Codex, which always streams.
+- **A downgrade never breaks a request.** On Responses, if the cheaper
+  model cannot serve the request (hosted tools, reasoning state bound to
+  another provider, a Claude model), the request keeps its model. The
+  alternative was to fail it at the budget threshold.
+- **The cache key now includes the surface** for Chat and Responses. The
+  same JSON can be a valid Messages body and a valid Chat body; without
+  this a Chat client could have been handed a stored Anthropic message.
+  Messages keys are unchanged, so entries already on disk still match.
+- **Subscription token on Chat or Responses, passthrough on (your
+  setting):** unchanged. The token is removed and the request is served on
+  the configured API key. See "Open concerns".
+
 ## Waiting for the owner
 
 - **Live run for Bedrock and Vertex (Task 107).** Needs cloud accounts and
@@ -670,6 +710,20 @@ For operators: `docs/integrations/claude-platforms.md`. Decision record:
   `content-type: application/json` gets 415 (Task 93).
 
 ## Open concerns
+
+- **A Claude subscription token sent to `/v1/chat/completions` or
+  `/v1/responses` is served on the API key without a warning** (seen
+  during Task 108; behaviour not changed). With passthrough on, those
+  surfaces remove the token and use the configured key, which is paid
+  per token. That is the opposite of "subscriptions first" for any client
+  that sends the token there. Claude Code does not (it uses
+  `/v1/messages`), so this may never happen in your setup. Options: refuse
+  such a request with an explanation, or add a response header that says
+  the plan was not used.
+- **The benchmark's documented baseline is ten times lower than today's
+  measurement** (0.03 ms against 0.28 ms, p95; Task 108). The difference
+  was there before this task and was not investigated. Still far under the
+  50 ms target.
 
 - **Bedrock and Vertex were never called** (Task 107). Wire details come
   from documentation. Most likely to need a correction after the live run:
