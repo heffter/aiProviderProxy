@@ -160,11 +160,6 @@ export function scrubValue(
   return value;
 }
 
-/** Convenience wrapper: scrub a top-level JSON value. */
-export function scrubJson(value: unknown): unknown {
-  return scrubValue(value, undefined, false);
-}
-
 /** Shape of a placeholder emitted by {@link scrubText}. */
 const CONTENT_PLACEHOLDER_RE = /^<scrubbed:\d+:[0-9a-f]{8}>$/;
 

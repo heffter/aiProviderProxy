@@ -9,7 +9,6 @@ import {
   extractAnthropicUsage,
   parseAnthropicSse,
   setAnthropicAuth,
-  TokenPool,
 } from '../../../src/providers/anthropic/index.js';
 import type { Transport } from '../../../src/providers/types.js';
 import { assertAdapterConformance } from '../conformance.js';
@@ -177,57 +176,5 @@ describe('parseAnthropicSse and classifyError', () => {
       body: '{}',
     });
     expect(await createAnthropicAdapter({ env }).healthCheck(ok)).toBe(true);
-  });
-});
-
-describe('TokenPool', () => {
-  it('rotates, skips 429-limited tokens, and quarantines after two 401s', () => {
-    const pool = new TokenPool();
-    pool.registerConfigAccounts(
-      [
-        { apiKey: 'k1', priority: 1 },
-        { apiKey: 'k2', priority: 2 },
-      ],
-      0,
-    );
-
-    // Lowest priority first.
-    expect(pool.selectToken(0)?.apiKey).toBe('k1');
-
-    // 429 on k1 -> next selection prefers k2.
-    pool.record429('k1', 30, 1000);
-    expect(pool.selectToken(1000)?.apiKey).toBe('k2');
-
-    // Two 401s on k2 -> quarantined; k1 still rate-limited at t=2000 -> null.
-    pool.recordAuthFailure('k2', 2000);
-    pool.recordAuthFailure('k2', 2000);
-    expect(pool.selectToken(2000)).toBeNull();
-
-    // After k1's rate-limit window expires it is available again.
-    expect(pool.selectToken(60_000)?.apiKey).toBe('k1');
-  });
-
-  it('learns the RPM limit and proactively skips a near-cap token', () => {
-    const pool = new TokenPool();
-    pool.registerConfigAccounts([{ apiKey: 'k1' }], 0);
-    pool.recordResponseHeaders(
-      'k1',
-      { 'anthropic-ratelimit-requests-limit': '10' },
-      0,
-    );
-    // 9 requests reaches 90% of 10 -> token becomes unavailable.
-    for (let i = 0; i < 9; i += 1) {
-      pool.selectToken(0);
-    }
-    expect(pool.selectToken(0)).toBeNull();
-  });
-
-  it('recordSuccess resets the auth-failure counter', () => {
-    const pool = new TokenPool();
-    pool.registerConfigAccounts([{ apiKey: 'k1' }], 0);
-    pool.recordAuthFailure('k1', 0);
-    pool.recordSuccess('k1');
-    pool.recordAuthFailure('k1', 0); // only 1 consecutive now -> not quarantined
-    expect(pool.selectToken(0)?.apiKey).toBe('k1');
   });
 });

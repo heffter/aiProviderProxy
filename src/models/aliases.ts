@@ -85,65 +85,6 @@ export const DEFAULT_SMART_ALIASES: Record<string, ResolvedModel> = {
   'rp:balanced': { provider: 'anthropic', model: 'claude-sonnet-4-6' },
 };
 
-/**
- * Build provider-aware smart aliases from available API keys (ported priority:
- * OpenRouter > Anthropic > OpenAI > Anthropic passthrough default).
- */
-export function buildSmartAliases(env: NodeJS.ProcessEnv = process.env): {
-  aliases: Record<string, ResolvedModel>;
-  via: string;
-} {
-  if (env.OPENROUTER_API_KEY) {
-    return {
-      via: 'openrouter',
-      aliases: {
-        'rp:best': {
-          provider: 'openrouter',
-          model: 'anthropic/claude-sonnet-4.6',
-        },
-        'rp:fast': {
-          provider: 'openrouter',
-          model: 'anthropic/claude-haiku-4.5',
-        },
-        'rp:cheap': {
-          provider: 'openrouter',
-          model: 'google/gemini-2.5-flash-lite',
-        },
-        'rp:balanced': {
-          provider: 'openrouter',
-          model: 'anthropic/claude-haiku-4.5',
-        },
-      },
-    };
-  }
-  if (env.ANTHROPIC_API_KEY) {
-    return {
-      via: 'anthropic',
-      aliases: {
-        'rp:best': { provider: 'anthropic', model: 'claude-sonnet-4-6' },
-        'rp:fast': { provider: 'anthropic', model: 'claude-haiku-4-5' },
-        'rp:cheap': { provider: 'anthropic', model: 'claude-haiku-4-5' },
-        'rp:balanced': { provider: 'anthropic', model: 'claude-haiku-4-5' },
-      },
-    };
-  }
-  if (env.OPENAI_API_KEY) {
-    return {
-      via: 'openai',
-      aliases: {
-        'rp:best': { provider: 'openai', model: 'gpt-4o' },
-        'rp:fast': { provider: 'openai', model: 'gpt-4o-mini' },
-        'rp:cheap': { provider: 'openai', model: 'gpt-4o-mini' },
-        'rp:balanced': { provider: 'openai', model: 'gpt-4o-mini' },
-      },
-    };
-  }
-  return {
-    via: 'anthropic (passthrough)',
-    aliases: { ...DEFAULT_SMART_ALIASES },
-  };
-}
-
 const VALID_SLASH_PROVIDERS = new Set([
   'openai',
   'anthropic',

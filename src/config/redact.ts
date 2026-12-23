@@ -93,21 +93,3 @@ export function redactError(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err);
   return redactString(message);
 }
-
-/**
- * Allowlist-based diagnostic serializer: return an object containing only the
- * allowlisted top-level keys, each redacted. Everything not allowlisted is
- * omitted entirely.
- */
-export function serializeForDiagnostics(
-  value: Record<string, unknown>,
-  allowlist: readonly string[],
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const key of allowlist) {
-    if (Object.prototype.hasOwnProperty.call(value, key)) {
-      out[key] = redactValue(value[key], key);
-    }
-  }
-  return out;
-}

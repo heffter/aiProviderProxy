@@ -9,7 +9,6 @@ import {
   extractZaiUsage,
 } from '../../../src/providers/zai/adapter.js';
 import {
-  extractGlmRequestExtensions,
   extractGlmResponseExtras,
   extractGlmUsageExtras,
   extractGlmReasoningContent,
@@ -45,31 +44,6 @@ describe('adapter conformance', () => {
 });
 
 describe('GLM request extensions', () => {
-  it('extracts typed thinking / reasoning_effort / tool_stream', () => {
-    expect(
-      extractGlmRequestExtensions({
-        thinking: { type: 'enabled' },
-        reasoning_effort: 'high',
-        tool_stream: true,
-        model: 'glm-5.2',
-      }),
-    ).toEqual({
-      thinking: { type: 'enabled' },
-      reasoning_effort: 'high',
-      tool_stream: true,
-    });
-  });
-
-  it('ignores malformed extension fields', () => {
-    expect(
-      extractGlmRequestExtensions({
-        thinking: { type: 'maybe' },
-        reasoning_effort: 5,
-        tool_stream: 'yes',
-      }),
-    ).toEqual({});
-  });
-
   it('serializeRequest forwards GLM extensions verbatim with bearer auth', () => {
     const req = adapter().serializeRequest({
       model: 'glm-5.2',

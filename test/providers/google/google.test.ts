@@ -12,7 +12,7 @@ import {
 import { chatToAnthropicStream } from '../../../src/gateway/stream-pipeline.js';
 import type { StreamCompletion } from '../../../src/gateway/stream-pipeline.js';
 import {
-  chatToGeminiRequest,
+  translateChatToGemini,
   geminiFailureNote,
   geminiResponseToChat,
   geminiUsage,
@@ -45,7 +45,7 @@ describe('adapter conformance', () => {
 
 describe('chatToGeminiRequest', () => {
   it('maps system to systemInstruction and messages to contents', () => {
-    const body = chatToGeminiRequest({
+    const body = translateChatToGemini({
       messages: [
         { role: 'system', content: 'be terse' },
         { role: 'user', content: 'hi' },
@@ -53,7 +53,7 @@ describe('chatToGeminiRequest', () => {
       ],
       max_tokens: 128,
       temperature: 0.4,
-    });
+    }).body;
     expect(body.systemInstruction).toEqual({ parts: [{ text: 'be terse' }] });
     expect(body.contents).toEqual([
       { role: 'user', parts: [{ text: 'hi' }] },
@@ -66,7 +66,7 @@ describe('chatToGeminiRequest', () => {
   });
 
   it('maps tools to functionDeclarations and tool calls/results', () => {
-    const body = chatToGeminiRequest({
+    const body = translateChatToGemini({
       messages: [
         {
           role: 'assistant',
@@ -96,7 +96,7 @@ describe('chatToGeminiRequest', () => {
           },
         },
       ],
-    });
+    }).body;
     expect(body.tools).toEqual([
       {
         functionDeclarations: [
@@ -130,7 +130,7 @@ describe('Gemini function responses (Task 98)', () => {
   it('names a response after the function, found by tool call id', () => {
     // Clients send no name on a tool message; before, the id went out as
     // the name and Gemini could not pair the response with its call.
-    const body = chatToGeminiRequest({
+    const body = translateChatToGemini({
       messages: [
         {
           role: 'assistant',
@@ -139,7 +139,7 @@ describe('Gemini function responses (Task 98)', () => {
         },
         { role: 'tool', tool_call_id: 'toolu_9', content: 'file text' },
       ],
-    });
+    }).body;
     expect(body.contents[1]).toEqual({
       role: 'user',
       parts: [
@@ -154,7 +154,7 @@ describe('Gemini function responses (Task 98)', () => {
   });
 
   it('puts the responses to parallel calls in one turn, in call order', () => {
-    const body = chatToGeminiRequest({
+    const body = translateChatToGemini({
       messages: [
         { role: 'user', content: 'compare' },
         {
@@ -172,7 +172,7 @@ describe('Gemini function responses (Task 98)', () => {
         { role: 'tool', tool_call_id: 'c2', content: 'second' },
         { role: 'user', content: 'and now?' },
       ],
-    });
+    }).body;
     expect(body.contents.map((c) => c.role)).toEqual([
       'user',
       'model',
@@ -188,14 +188,14 @@ describe('Gemini function responses (Task 98)', () => {
   });
 
   it('starts a new response turn for the next round of calls', () => {
-    const body = chatToGeminiRequest({
+    const body = translateChatToGemini({
       messages: [
         { role: 'assistant', content: null, tool_calls: [call('a', 'Read')] },
         { role: 'tool', tool_call_id: 'a', content: '1' },
         { role: 'assistant', content: null, tool_calls: [call('b', 'Grep')] },
         { role: 'tool', tool_call_id: 'b', content: '2' },
       ],
-    });
+    }).body;
     expect(body.contents.map((c) => c.parts.length)).toEqual([1, 1, 1, 1]);
     expect(body.contents[3].parts[0]).toEqual({
       functionResponse: { name: 'Grep', response: { content: '2' } },
@@ -203,12 +203,12 @@ describe('Gemini function responses (Task 98)', () => {
   });
 
   it('falls back to the message name, then the id, for an unknown call', () => {
-    const body = chatToGeminiRequest({
+    const body = translateChatToGemini({
       messages: [
         { role: 'tool', tool_call_id: 'x', name: 'Named', content: '1' },
         { role: 'tool', tool_call_id: 'y', content: '2' },
       ],
-    });
+    }).body;
     expect(body.contents).toHaveLength(1);
     expect(
       body.contents[0].parts.map(
@@ -221,7 +221,7 @@ describe('Gemini function responses (Task 98)', () => {
 
 describe('Gemini user images (Task 98)', () => {
   it('sends a data URL image as inlineData and a remote one as fileData', () => {
-    const body = chatToGeminiRequest({
+    const body = translateChatToGemini({
       messages: [
         {
           role: 'user',
@@ -238,7 +238,7 @@ describe('Gemini user images (Task 98)', () => {
           ],
         },
       ],
-    });
+    }).body;
     expect(body.contents[0].parts).toEqual([
       { inlineData: { mimeType: 'image/png', data: 'QUJD' } },
       {
@@ -594,13 +594,13 @@ describe('Gemini tool schemas (Task 75.3)', () => {
       required: ['file_path'],
       additionalProperties: false,
     };
-    const body = chatToGeminiRequest({
+    const body = translateChatToGemini({
       model: 'gemini-3.5-flash',
       messages: [{ role: 'user', content: 'read it' }],
       tools: [
         { type: 'function', function: { name: 'Read', parameters: schema } },
       ],
-    });
+    }).body;
     const decl = body.tools?.[0]?.functionDeclarations[0] as unknown as Record<
       string,
       unknown
@@ -617,11 +617,11 @@ describe('Gemini tool schemas (Task 75.3)', () => {
   });
 
   it('omits parameters when the tool has none', () => {
-    const body = chatToGeminiRequest({
+    const body = translateChatToGemini({
       model: 'gemini-3.5-flash',
       messages: [{ role: 'user', content: 'hi' }],
       tools: [{ type: 'function', function: { name: 'Ping' } }],
-    });
+    }).body;
     expect(body.tools?.[0]?.functionDeclarations[0]).toEqual({ name: 'Ping' });
   });
 });

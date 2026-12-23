@@ -10,15 +10,6 @@
 
 import type { ErrorCategory, ErrorClassifierInput } from './types.js';
 
-/** Categories that are safe to retry (subject to per-adapter retry safety). */
-export const RETRYABLE_CATEGORIES: ReadonlySet<ErrorCategory> = new Set([
-  'provider_rate_limited',
-  'provider_overloaded',
-  'provider_timeout',
-  'provider_connection_error',
-  'provider_stream_error',
-]);
-
 /** A classification result retaining provider status where safe. */
 export interface Classification {
   category: ErrorCategory;
@@ -288,21 +279,4 @@ export function classifyGenericError(
   return input.status !== undefined
     ? classifyHttpStatus(input.status)
     : 'internal_error';
-}
-
-/**
- * Decide whether an attempt with the given category may be retried. Keys on the
- * category and stream phase ONLY (never a message string).
- */
-export function isRetryable(
-  category: ErrorCategory,
-  phase: 'pre_stream' | 'post_stream',
-  retrySafety: { preStream: boolean; postStream: boolean },
-): boolean {
-  if (!RETRYABLE_CATEGORIES.has(category)) {
-    return false;
-  }
-  return phase === 'pre_stream'
-    ? retrySafety.preStream
-    : retrySafety.postStream;
 }

@@ -9,7 +9,6 @@ import {
   responsesToChatDrops,
   mapReasoningControls,
   chatResponseToCanonical,
-  chatUsageToCanonical,
   finishReasonToStatus,
 } from '../../../src/protocols/openai-responses/translate.js';
 import {
@@ -355,12 +354,17 @@ describe('reasoning controls', () => {
 describe('chat usage extraction', () => {
   it('extracts input/output with cached and reasoning counters', () => {
     expect(
-      chatUsageToCanonical({
-        prompt_tokens: 100,
-        completion_tokens: 40,
-        prompt_tokens_details: { cached_tokens: 30 },
-        completion_tokens_details: { reasoning_tokens: 12 },
-      }),
+      chatResponseToCanonical(
+        {
+          usage: {
+            prompt_tokens: 100,
+            completion_tokens: 40,
+            prompt_tokens_details: { cached_tokens: 30 },
+            completion_tokens_details: { reasoning_tokens: 12 },
+          },
+        },
+        'm',
+      ).usage,
     ).toEqual({
       inputTokens: 100,
       outputTokens: 40,
@@ -370,7 +374,9 @@ describe('chat usage extraction', () => {
   });
 
   it('returns undefined when usage is absent', () => {
-    expect(chatUsageToCanonical(undefined)).toBeUndefined();
+    expect(
+      chatResponseToCanonical({ usage: undefined }, 'm').usage,
+    ).toBeUndefined();
   });
 });
 

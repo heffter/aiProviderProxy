@@ -55,10 +55,7 @@ import {
   type RoutingPolicy,
 } from '../../src/routing/index.js';
 import { buildModelRegistry } from '../../src/models/builtin.js';
-import {
-  mapToIngest,
-  dedupeByEventId,
-} from '../../src/integrations/tokemetry/mapper.js';
+import { mapToIngest } from '../../src/integrations/tokemetry/mapper.js';
 
 const env = {
   ANTHROPIC_API_KEY: 'sk-ant-api03-envkey',
@@ -317,11 +314,9 @@ describe('FR-ROUTE-004/005/006/012 end-to-end fallback telemetry', () => {
     expect(finals[0]).toMatchObject({ provider: 'zai', success: true });
     expect(finals[0].routing.attemptIndex).toBe(1);
 
-    // FR-ROUTE-006: attempts are never collapsed -- distinct event ids survive dedup.
-    const ingest = dedupeByEventId(
-      [...attempts, finals[0]].map((e) =>
-        mapToIngest(e, { proxyVersion: 't' }),
-      ),
+    // FR-ROUTE-006: attempts are never collapsed -- each has its own event id.
+    const ingest = [...attempts, finals[0]].map((e) =>
+      mapToIngest(e, { proxyVersion: 't' }),
     );
     expect(ingest).toHaveLength(2);
     expect(new Set(ingest.map((e) => e.event_id)).size).toBe(2);

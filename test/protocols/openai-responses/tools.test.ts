@@ -6,7 +6,6 @@ import { describe, it, expect } from 'vitest';
 import { parseResponsesRequest } from '../../../src/protocols/openai-responses/request.js';
 import {
   responsesFunctionToolToChat,
-  responsesFunctionToolsToChat,
   responsesToolChoiceToChat,
   decideHostedTools,
   gateParallelToolCalls,
@@ -46,14 +45,6 @@ describe('function tool mapping', () => {
     expect(
       responsesFunctionToolToChat({ type: 'function', name: 'f' }),
     ).toEqual({ type: 'function', function: { name: 'f' } });
-  });
-
-  it('maps a whole tools array', () => {
-    const tools = responsesFunctionToolsToChat([
-      { type: 'function', name: 'a' },
-      { type: 'function', name: 'b' },
-    ]);
-    expect(tools.map((t) => t.function.name)).toEqual(['a', 'b']);
   });
 });
 

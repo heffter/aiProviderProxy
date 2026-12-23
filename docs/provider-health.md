@@ -121,5 +121,3 @@ above, so the client SDK waits as long as the provider asked.
   account list, but the runtime has no setting that names a second account
   (Task 129). Until then "account" is the kind of credential.
 - **The state is in memory.** A restart forgets every open breaker.
-- **`TokenPool`** (`src/providers/anthropic/token-pool.ts`) is retired:
-  nothing uses it. See its header comment.

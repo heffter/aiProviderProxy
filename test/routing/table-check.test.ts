@@ -6,7 +6,7 @@ import { describe, it, expect } from 'vitest';
 import { buildCatalogue } from '../../src/models/catalogue.js';
 import { loadCatalogue } from '../../src/models/shipped.js';
 import { routingTableGaps } from '../../src/routing/table-check.js';
-import { lacksCapability, knownUnsupported } from '../../src/routing/engine.js';
+import { lacksCapability } from '../../src/routing/engine.js';
 import { modelRecord } from '../../src/models/registry.js';
 import {
   MODEL_ALIAS_HEADER,
@@ -119,12 +119,6 @@ describe('lacksCapability', () => {
   it('accepts supported and conditional', () => {
     expect(lacksCapability(record, ['tools', 'reasoning'])).toBe(false);
     expect(lacksCapability(record, ['tools', 'vision'])).toBe(true);
-  });
-
-  it('differs from knownUnsupported exactly on what is not known', () => {
-    expect(knownUnsupported(record, ['documents'])).toBe(false);
-    expect(knownUnsupported(undefined, ['tools'])).toBe(false);
-    expect(knownUnsupported(record, ['vision'])).toBe(true);
   });
 });
 

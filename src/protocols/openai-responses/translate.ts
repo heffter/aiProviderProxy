@@ -24,11 +24,7 @@ import { answerCalls, answerText } from '../canonical/response.js';
 import { writeChatFinish } from '../canonical/write-response.js';
 import { writeChat, type ChatWriteOptions } from '../canonical/write-chat.js';
 import type { ParsedResponsesRequest } from './request.js';
-import type {
-  CanonicalResponseResult,
-  CanonicalResponseUsage,
-  ResponseStatus,
-} from './response.js';
+import type { CanonicalResponseResult, ResponseStatus } from './response.js';
 import {
   gateParallelToolCalls,
   responsesToolChoiceToChat,
@@ -182,27 +178,6 @@ export function finishReasonToStatus(finish: string | undefined): {
     default:
       return { status: 'completed' };
   }
-}
-
-/** Extract canonical usage from a Chat Completions usage object. */
-export function chatUsageToCanonical(
-  usage: unknown,
-): CanonicalResponseUsage | undefined {
-  if (!usage || typeof usage !== 'object') {
-    return undefined;
-  }
-  const u = usage as {
-    prompt_tokens?: number;
-    completion_tokens?: number;
-    prompt_tokens_details?: { cached_tokens?: number };
-    completion_tokens_details?: { reasoning_tokens?: number };
-  };
-  return {
-    inputTokens: u.prompt_tokens ?? 0,
-    outputTokens: u.completion_tokens ?? 0,
-    cachedInputTokens: u.prompt_tokens_details?.cached_tokens,
-    reasoningTokens: u.completion_tokens_details?.reasoning_tokens,
-  };
 }
 
 /**

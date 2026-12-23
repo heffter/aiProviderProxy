@@ -51,13 +51,6 @@ export function responsesFunctionToolToChat(
   };
 }
 
-/** Map every Responses function tool to the Chat tools array. */
-export function responsesFunctionToolsToChat(
-  tools: ResponsesFunctionTool[],
-): ChatFunctionTool[] {
-  return tools.map(responsesFunctionToolToChat);
-}
-
 /**
  * Map a Responses `tool_choice` to the Chat Completions equivalent. Returns
  * `undefined` for choices with no Chat representation (e.g. selecting a hosted

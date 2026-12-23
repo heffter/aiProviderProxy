@@ -12,7 +12,7 @@ import {
 import { chatToAnthropicStream } from '../../../src/gateway/stream-pipeline.js';
 import type { StreamCompletion } from '../../../src/gateway/stream-pipeline.js';
 import {
-  chatToOllamaRequest,
+  translateChatToOllama,
   ollamaResponseToChat,
   ollamaChunkToChat,
   ollamaFinishToChat,
@@ -39,7 +39,7 @@ describe('adapter conformance', () => {
 
 describe('chatToOllamaRequest', () => {
   it('maps messages and moves sampling under options', () => {
-    const body = chatToOllamaRequest({
+    const body = translateChatToOllama({
       model: 'llama3.1',
       messages: [
         { role: 'system', content: 'be terse' },
@@ -48,7 +48,7 @@ describe('chatToOllamaRequest', () => {
       max_tokens: 64,
       temperature: 0.5,
       top_p: 0.9,
-    });
+    }).body;
     expect(body.messages).toEqual([
       { role: 'system', content: 'be terse' },
       { role: 'user', content: 'hi' },
@@ -61,7 +61,7 @@ describe('chatToOllamaRequest', () => {
   });
 
   it('parses assistant tool_call arguments into objects for Ollama', () => {
-    const body = chatToOllamaRequest({
+    const body = translateChatToOllama({
       model: 'llama3.1',
       messages: [
         {
@@ -76,7 +76,7 @@ describe('chatToOllamaRequest', () => {
           ],
         },
       ],
-    });
+    }).body;
     expect(body.messages[0].tool_calls).toEqual([
       { function: { name: 'get_time', arguments: { tz: 'UTC' } } },
     ]);

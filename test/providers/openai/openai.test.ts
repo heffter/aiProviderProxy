@@ -6,7 +6,6 @@ import { describe, it, expect } from 'vitest';
 import {
   createOpenAIAdapter,
   extractOpenAIUsage,
-  extractServiceTier,
   parseOpenAIStream,
 } from '../../../src/providers/openai/index.js';
 import { assertAdapterConformance } from '../conformance.js';
@@ -82,7 +81,9 @@ describe('parseResponse — chat completions', () => {
       cacheReadTokens: 30,
       reasoningTokens: 12,
     });
-    expect(extractServiceTier(parsed.body)).toBe('default');
+    expect((parsed.body as { service_tier?: string }).service_tier).toBe(
+      'default',
+    );
   });
 });
 

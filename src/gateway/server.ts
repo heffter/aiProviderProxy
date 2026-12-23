@@ -411,9 +411,9 @@ export interface GatewayDeps {
    */
   contentBuffer?: ContentBuffer;
   /**
-   * Ordered account labels available for a provider, used for token-pool
-   * account rotation on an auth failure. Defaults to none (no rotation). The
-   * real token-pool source is wired in a later subtask.
+   * Ordered account labels available for a provider, used for account
+   * rotation on an auth failure. Defaults to none (no rotation); the runtime
+   * has no setting that names a second account yet (Task 129).
    */
   accountsFor?: (provider: string) => string[];
   /** Backoff sleep (injected for deterministic retry tests). */

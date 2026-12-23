@@ -10,7 +10,7 @@ import {
   DEFAULT_RETRY_POLICY,
   type RetryPolicy,
 } from '../../src/routing/retry.js';
-import { isRetryable } from '../../src/providers/errors.js';
+
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 
 const safe = { preStream: true, postStream: false };
@@ -81,12 +81,5 @@ describe('post-stream retry is forbidden (FR-ROUTE-008/009)', () => {
     for (const id of ['anthropic', 'openai', 'google', 'ollama', 'zai']) {
       expect(registry.get(id).retrySafety.postStream).toBe(false);
     }
-  });
-
-  it('isRetryable never permits a post-stream retry for these adapters', () => {
-    expect(isRetryable('provider_timeout', 'post_stream', safe)).toBe(false);
-    expect(isRetryable('provider_connection_error', 'pre_stream', safe)).toBe(
-      true,
-    );
   });
 });

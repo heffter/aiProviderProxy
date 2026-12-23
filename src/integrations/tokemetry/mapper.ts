@@ -223,25 +223,3 @@ export function mapToIngest(
     },
   };
 }
-
-/**
- * Collapse ingest events sharing an event_id to the one with the highest
- * sequence (final wins), mirroring the server's event_id upsert so a batch never
- * carries redundant snapshots of the same event.
- */
-export function dedupeByEventId(events: IngestEvent[]): IngestEvent[] {
-  const byId = new Map<string, IngestEvent>();
-  for (const event of events) {
-    const existing = byId.get(event.event_id);
-    if (
-      !existing ||
-      event.sequence > existing.sequence ||
-      (event.sequence === existing.sequence &&
-        event.finality === 'final' &&
-        existing.finality !== 'final')
-    ) {
-      byId.set(event.event_id, event);
-    }
-  }
-  return [...byId.values()];
-}

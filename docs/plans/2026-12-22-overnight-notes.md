@@ -1753,11 +1753,7 @@ Committed in parts, each with the gate green.
   models. The database from before is in
   `~/.config/tokemetry/backups/`. Left as it is: one `gpt-5-nano` event
   filed under `anthropic`.
-- Task 133, four more exports used only by their tests since Task 131:
-  `openAIFinishToAnthropicStop`, `anthropicUsageToChat`,
-  `chatUsageToCanonical`, `glmReasoningToAnthropicBlock`. Removing them
-  deletes tests, so I left them.
-
+- Task 133: done, see below.
 - **Decided 2026-12-23 (Task 135):** `aipp connect claude` does not write a
   local key. Closed.
 - Task 124: choose `conformance.targets`, look at the plan, and approve the
@@ -1767,18 +1763,9 @@ Committed in parts, each with the gate green.
   To get data: set `routing.sessionClasses.mode` to `shadow`, add the
   routes you are considering, restart. After two weeks,
   `aipp policy classes` shows what would move; then decide on Task 134.
-- **Task 114, test-only exports.** These are exported, have tests, and no
-  product code uses them. Proposed: remove each with its tests, or say
-  which one has a planned use. Thin wrappers around a function that is
-  used: `chatToAnthropicRequest`, `chatToGeminiRequest`,
-  `chatToOllamaRequest`. Z.ai reasoning helpers:
-  `responsesEffortToGlm`, `glmReasoningToResponsesSummary`,
-  `reasoningDiagnostic`, `gateToolStream`. Others: `isRetryable`
-  (`src/providers/errors.ts`), `dedupeByEventId` (Tokemetry mapper),
-  `knownUnsupported` (`src/routing/engine.ts`), `extractServiceTier`
-  (OpenAI adapter), `extractGlmRequestExtensions`,
-  `responsesFunctionToolsToChat`, `serializeForDiagnostics`,
-  `buildSmartAliases`, `scrubJson`.
+- **Decided 2026-12-23 (Task 133):** the 20 test-only exports and
+  `TokenPool` are removed with the tests that checked only them. Tests of
+  behaviour that still exists now call the functions the product uses.
 
 - **Decided 2026-12-23 (Task 130):** `openai/gpt-6-luna` replaces
   `openai/gpt-5-mini` as the fast OpenAI model for overflow ($0.10 in,
@@ -1807,10 +1794,7 @@ Committed in parts, each with the gate green.
   Claude on Vertex and add a `routing.contentUse` record; until then
   Vertex is never used.
 
-- **Delete `src/providers/anthropic/token-pool.ts`** and the `TokenPool`
-  tests in `test/providers/anthropic/anthropic.test.ts` (Task 106). Nothing
-  uses the class any more. I did not delete a tracked file without your
-  word.
+- **`TokenPool` is deleted** (Task 133).
 - **How a second account of a provider is configured** (Task 129): where
   its key is stored. Until that is decided, account rotation exists but
   has nothing to rotate.

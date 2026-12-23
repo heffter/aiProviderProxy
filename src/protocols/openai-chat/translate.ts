@@ -15,7 +15,7 @@
  * chat request is routed to an Anthropic model.
  */
 
-import type { CanonicalChatResult, CanonicalChatUsage } from './response.js';
+import type { CanonicalChatResult } from './response.js';
 import type { ParsedChatRequest } from './request.js';
 import { readChat } from '../canonical/read-chat.js';
 import { readMessagesResponse } from '../canonical/read-response.js';
@@ -85,15 +85,6 @@ export interface ChatTranslationDiagnostic {
   count: number;
 }
 
-/** The Anthropic body alone; see {@link translateChatRequest}. */
-export function chatToAnthropicRequest(
-  request: ParsedChatRequest,
-  model: string,
-  options: ChatTranslateOptions = {},
-): AnthropicMessagesBody {
-  return translateChatRequest(request, model, options).body;
-}
-
 /**
  * Translate a Chat Completions request into an Anthropic Messages body, and
  * report what could not be carried over: the Chat reader, then the
@@ -126,33 +117,6 @@ export function anthropicStopToChatFinish(stop: string | undefined): string {
     default:
       return 'stop';
   }
-}
-
-/** Extract Anthropic usage into canonical chat usage, preserving cache tokens. */
-export function anthropicUsageToChat(
-  usage: unknown,
-): CanonicalChatUsage | undefined {
-  if (!usage || typeof usage !== 'object') {
-    return undefined;
-  }
-  const u = usage as {
-    input_tokens?: number;
-    output_tokens?: number;
-    cache_read_input_tokens?: number;
-    cache_creation_input_tokens?: number;
-  };
-  return {
-    // Anthropic's input_tokens leaves out cached input; chat's prompt_tokens
-    // is the whole prompt, of which cached_tokens is a part (Task 99). A
-    // client that divides cached by prompt got more than 100% before.
-    promptTokens:
-      (u.input_tokens ?? 0) +
-      (u.cache_read_input_tokens ?? 0) +
-      (u.cache_creation_input_tokens ?? 0),
-    completionTokens: u.output_tokens ?? 0,
-    // Fix (1): cache-read tokens are preserved rather than dropped.
-    cachedTokens: u.cache_read_input_tokens,
-  };
 }
 
 /** Collect namespaced diagnostics for thinking blocks the chat wire can't carry. */

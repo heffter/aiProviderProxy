@@ -192,14 +192,3 @@ export function createOpenAIAdapter(
       ),
   };
 }
-
-/** Extract the OpenAI service tier from a response body, if present. */
-export function extractServiceTier(body: unknown): string | undefined {
-  if (body && typeof body === 'object') {
-    const tier = (body as { service_tier?: unknown }).service_tier;
-    if (typeof tier === 'string') {
-      return tier;
-    }
-  }
-  return undefined;
-}

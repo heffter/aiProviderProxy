@@ -3,11 +3,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import {
-  dedupeByEventId,
-  mapToIngest,
-} from '../../../src/integrations/tokemetry/mapper.js';
-import type { IngestEvent } from '../../../src/integrations/tokemetry/mapper.js';
+import { mapToIngest } from '../../../src/integrations/tokemetry/mapper.js';
+
 import type { CanonicalUsageEvent } from '../../../src/lifecycle/usage-event.js';
 
 function canonical(
@@ -262,21 +259,5 @@ describe('project modes', () => {
 
   it('defaults to hashing the project so raw names do not leak', () => {
     expect(mapToIngest(canonical()).project).toMatch(/^sha256:/);
-  });
-});
-
-describe('dedupeByEventId (cross-source keep-max)', () => {
-  it('keeps the highest sequence / final event per event_id', () => {
-    const mk = (seq: number, finality: IngestEvent['finality']): IngestEvent =>
-      mapToIngest(canonical({ sequence: seq, finality }), {
-        project: { mode: 'omit' },
-      });
-    const deduped = dedupeByEventId([
-      mk(0, 'snapshot'),
-      mk(1, 'snapshot'),
-      mk(1, 'final'),
-    ]);
-    expect(deduped).toHaveLength(1);
-    expect(deduped[0]).toMatchObject({ sequence: 1, finality: 'final' });
   });
 });

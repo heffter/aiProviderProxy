@@ -224,7 +224,7 @@ Every attempt that follows a skipped hop carries the reasons, in the form
 ## Not yet wired
 
 Multiple accounts for one provider (`accountsFor`) are not composed into
-the runtime yet (Task 129; the unused `TokenPool` was retired in Task 106).
+the runtime yet (Task 129).
 That subtask starts when a second account is configured. Until then the account is always `default`. The filter already
 checks account labels and skips a disallowed account during rotation, which
 the tests cover with an injected account list.

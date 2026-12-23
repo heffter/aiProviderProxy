@@ -4,7 +4,6 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-  buildSmartAliases,
   DEFAULT_SMART_ALIASES,
   MODEL_MAPPING,
   resolveModel,
@@ -135,20 +134,6 @@ describe('smart aliases and rp/aipp prefixes', () => {
     );
   });
 
-  it('rebuilds smart aliases from available keys', () => {
-    expect(
-      buildSmartAliases({ OPENROUTER_API_KEY: 'x' } as NodeJS.ProcessEnv).via,
-    ).toBe('openrouter');
-    expect(
-      buildSmartAliases({ OPENAI_API_KEY: 'x' } as NodeJS.ProcessEnv).aliases[
-        'rp:best'
-      ],
-    ).toEqual({ provider: 'openai', model: 'gpt-4o' });
-    expect(buildSmartAliases({} as NodeJS.ProcessEnv).via).toContain(
-      'passthrough',
-    );
-  });
-
   it('applies config models.overrides before resolution', () => {
     expect(
       resolveModel('fast', { overrides: { fast: 'claude-3-5-haiku' } }),
@@ -259,21 +244,9 @@ describe('no retired models in the built-in tables (Task 60.4)', () => {
         id.endsWith(`/${r.replace(/-(latest|\d{8})$/, '')}`),
     );
 
-  it('aliases, smart aliases, downgrade and family maps name none', () => {
+  it('aliases, downgrade and family maps name none', () => {
     const named: string[] = [];
     for (const [k, v] of Object.entries(MODEL_MAPPING)) named.push(k, v.model);
-    for (const env of [
-      { OPENROUTER_API_KEY: 'x' },
-      { ANTHROPIC_API_KEY: 'x' },
-      { OPENAI_API_KEY: 'x' },
-      {},
-    ]) {
-      for (const v of Object.values(
-        buildSmartAliases(env as NodeJS.ProcessEnv).aliases,
-      )) {
-        named.push(v.model);
-      }
-    }
     for (const [k, v] of Object.entries(DEFAULT_DOWNGRADE_MAPPING))
       named.push(k, v);
     for (const to of Object.values(BUILT_IN_MODEL_MAPPING)) {
@@ -319,8 +292,6 @@ describe('OpenRouter ids and current Claude models (Task 62)', () => {
         }
       }
     }
-    const smart = buildSmartAliases({ OPENROUTER_API_KEY: 'k' });
-    for (const a of Object.values(smart.aliases)) ids.push(a.model);
     return ids;
   };
 

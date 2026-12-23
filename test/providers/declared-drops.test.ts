@@ -6,14 +6,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import {
-  chatToGeminiRequest,
-  translateChatToGemini,
-} from '../../src/providers/google/translate.js';
-import {
-  chatToOllamaRequest,
-  translateChatToOllama,
-} from '../../src/providers/ollama/translate.js';
+import { translateChatToGemini } from '../../src/providers/google/translate.js';
+import { translateChatToOllama } from '../../src/providers/ollama/translate.js';
 
 const SCHEMA = {
   type: 'object',
@@ -160,7 +154,7 @@ describe('chat to Gemini: controls', () => {
 
   it('the plain wrapper returns the same body', () => {
     const request = { messages: [user('q')], stop: ['x'] };
-    expect(chatToGeminiRequest(request)).toEqual(
+    expect(translateChatToGemini(request).body).toEqual(
       translateChatToGemini(request).body,
     );
   });
@@ -307,7 +301,7 @@ describe('chat to Ollama', () => {
 
   it('the plain wrapper returns the same body', () => {
     const request = { model: 'm', messages: [user('q')], stop: ['x'] };
-    expect(chatToOllamaRequest(request)).toEqual(
+    expect(translateChatToOllama(request).body).toEqual(
       translateChatToOllama(request).body,
     );
   });

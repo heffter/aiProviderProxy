@@ -24,7 +24,6 @@ export {
 export {
   planRoute,
   filterByCapabilities,
-  knownUnsupported,
   requiredCapabilitiesFor,
   type RoutingRequest,
   type RoutingDecision,

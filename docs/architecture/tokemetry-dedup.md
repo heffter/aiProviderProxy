@@ -28,9 +28,8 @@ Proxy-side guarantees that make this work:
   deterministic hash (FR-USAGE-004), which the transcript collector cannot match
   — so a fallback-id event is proxy-only and never double-counted.
 - Snapshots of one attempt reuse the `event_id` with an increasing `sequence`;
-  the final is flagged. The exporter's local `dedupeByEventId` collapses
-  snapshots to the highest sequence before sending, and the server keep-max
-  handles any that still arrive separately.
+  the final is flagged. The exporter sends each as it is; the server's
+  keep-max reduces them to one.
 - `provenance = "local_estimate"` and `source = "aiproviderproxy"` let the
   server distinguish proxy-reported rows from transcript-derived rows at the same
   trust level.

@@ -25,13 +25,6 @@ export interface GlmThinking {
   type: 'enabled' | 'disabled';
 }
 
-/** Typed GLM request extension fields. */
-export interface GlmRequestExtensions {
-  thinking?: GlmThinking;
-  reasoning_effort?: string;
-  tool_stream?: boolean;
-}
-
 /** GLM response extras captured for mapping and namespaced telemetry. */
 export interface GlmResponseExtras {
   /** Provider request id (response header or body id). */
@@ -50,36 +43,6 @@ const STANDARD_USAGE_KEYS: ReadonlySet<string> = new Set([
   'prompt_tokens_details',
   'completion_tokens_details',
 ]);
-
-/** Extract and validate the typed GLM request extensions from a chat body. */
-export function extractGlmRequestExtensions(
-  body: unknown,
-): GlmRequestExtensions {
-  if (!body || typeof body !== 'object') {
-    return {};
-  }
-  const b = body as {
-    thinking?: unknown;
-    reasoning_effort?: unknown;
-    tool_stream?: unknown;
-  };
-  const out: GlmRequestExtensions = {};
-  if (
-    b.thinking &&
-    typeof b.thinking === 'object' &&
-    ((b.thinking as { type?: unknown }).type === 'enabled' ||
-      (b.thinking as { type?: unknown }).type === 'disabled')
-  ) {
-    out.thinking = { type: (b.thinking as GlmThinking).type };
-  }
-  if (typeof b.reasoning_effort === 'string') {
-    out.reasoning_effort = b.reasoning_effort;
-  }
-  if (typeof b.tool_stream === 'boolean') {
-    out.tool_stream = b.tool_stream;
-  }
-  return out;
-}
 
 /** Namespace GLM-specific numeric usage counters under `zai.*`. */
 export function extractGlmUsageExtras(usage: unknown): Record<string, number> {

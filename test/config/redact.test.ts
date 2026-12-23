@@ -11,7 +11,6 @@ import {
   redactString,
   redactValue,
   safeStringify,
-  serializeForDiagnostics,
 } from '../../src/config/redact.js';
 
 const SECRETS = {
@@ -108,17 +107,6 @@ describe('safeStringify / redactError', () => {
     expect(
       redactError(new Error(`upstream rejected ${SECRETS.openai}`)),
     ).not.toContain(SECRETS.openai);
-  });
-});
-
-describe('serializeForDiagnostics', () => {
-  it('keeps only allowlisted keys, redacted', () => {
-    const out = serializeForDiagnostics(
-      { host: '127.0.0.1', accessToken: 'secret', internal: 'drop-me' },
-      ['host', 'accessToken'],
-    );
-    expect(out).toEqual({ host: '127.0.0.1', accessToken: REDACTED });
-    expect(out).not.toHaveProperty('internal');
   });
 });
 

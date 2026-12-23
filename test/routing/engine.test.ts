@@ -9,7 +9,6 @@ import { describe, it, expect } from 'vitest';
 import {
   planRoute,
   filterByCapabilities,
-  knownUnsupported,
   requiredCapabilitiesFor,
   type RoutePlannerContext,
   type RoutingRequest,
@@ -299,16 +298,6 @@ describe('capability-preserving candidate filter', () => {
       { ...ctx({ mode: 'passthrough' }), registry: shippedModelRegistry() },
     );
     expect(d!.primary.model).toBe('glm-5.2');
-  });
-
-  it('knownUnsupported is false for an unregistered record', () => {
-    expect(knownUnsupported(undefined, ['reasoning'])).toBe(false);
-    expect(knownUnsupported(registry.get('glm-5-turbo'), ['reasoning'])).toBe(
-      true,
-    );
-    expect(knownUnsupported(registry.get('glm-5.2'), ['reasoning'])).toBe(
-      false,
-    );
   });
 
   it('filterByCapabilities is a no-op with no required capabilities', () => {

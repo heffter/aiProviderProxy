@@ -11,8 +11,6 @@ import {
   classifyHttpStatus,
   timedOutAfterSend,
   classifyOpenAIError,
-  isRetryable,
-  RETRYABLE_CATEGORIES,
   CredentialUnavailableError,
   requestNeverSent,
 } from '../../src/providers/errors.js';
@@ -103,28 +101,9 @@ describe('classifyGenericError', () => {
   });
 });
 
-describe('isRetryable keys on category only (no message matching)', () => {
-  const safety = { preStream: true, postStream: false };
-
-  it('retries retryable categories pre-stream but not post-stream', () => {
-    for (const category of RETRYABLE_CATEGORIES) {
-      expect(isRetryable(category, 'pre_stream', safety)).toBe(true);
-      expect(isRetryable(category, 'post_stream', safety)).toBe(false);
-    }
-  });
-
-  it('never retries non-retryable categories', () => {
-    for (const category of [
-      'provider_auth_error',
-      'provider_validation_error',
-      'client_cancelled',
-    ] as ErrorCategory[]) {
-      expect(isRetryable(category, 'pre_stream', safety)).toBe(false);
-    }
-  });
-
-  it('is independent of any error message (signature takes only category/phase/safety)', () => {
-    // Same category, regardless of the words a provider used, retries identically.
+describe('errors are classified by status and type, not by message', () => {
+  it('a category does not depend on the words a provider used', () => {
+    // Same category, regardless of the words a provider used.
     const a = classifyOpenAIError({
       status: 429,
       body: { error: { type: 'requests', message: 'slow down please' } },
@@ -134,9 +113,6 @@ describe('isRetryable keys on category only (no message matching)', () => {
       body: { error: { type: 'requests', message: 'RATE LIMITED, back off' } },
     });
     expect(a).toBe(b);
-    expect(isRetryable(a, 'pre_stream', safety)).toBe(
-      isRetryable(b, 'pre_stream', safety),
-    );
   });
 });
 

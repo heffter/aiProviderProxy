@@ -184,14 +184,6 @@ function toolsToGemini(
   return decls.length > 0 ? [{ functionDeclarations: decls }] : undefined;
 }
 
-/** {@link translateChatToGemini} without the declared losses. */
-export function chatToGeminiRequest(
-  body: unknown,
-  signatureOf: SignatureLookup = () => undefined,
-): GeminiRequestBody {
-  return translateChatToGemini(body, signatureOf).body;
-}
-
 /** A tool choice as Gemini's function calling mode. */
 function toolConfigOf(
   choice: CanonToolChoice | undefined,

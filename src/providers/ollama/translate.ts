@@ -60,11 +60,6 @@ interface OllamaMessage {
   tool_call_id?: string;
 }
 
-/** {@link translateChatToOllama} without the declared losses. */
-export function chatToOllamaRequest(body: unknown): OllamaRequestBody {
-  return translateChatToOllama(body).body;
-}
-
 /**
  * Translate an OpenAI chat body into an Ollama /api/chat body: the Chat
  * reader, then {@link writeOllama} (Task 110, D-024).

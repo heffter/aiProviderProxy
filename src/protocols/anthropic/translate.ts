@@ -126,26 +126,6 @@ export function anthropicToOpenAIRequest(
   };
 }
 
-/** Map an OpenAI finish_reason to an Anthropic stop_reason. */
-export function openAIFinishToAnthropicStop(
-  finish: string | undefined,
-): string {
-  switch (finish) {
-    case 'length':
-      return 'max_tokens';
-    case 'tool_calls':
-    case 'function_call':
-      return 'tool_use';
-    case 'content_filter':
-      // As the stream translator does. It was 'stop_sequence', which tells
-      // the client one of its own stop strings ended the answer (Task 98).
-      return 'refusal';
-    case 'stop':
-    default:
-      return 'end_turn';
-  }
-}
-
 /** An Anthropic message response (subset produced by translation). */
 export interface AnthropicMessageResponse {
   id: string;

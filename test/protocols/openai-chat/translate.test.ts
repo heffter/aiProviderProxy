@@ -7,9 +7,7 @@ import { describe, it, expect } from 'vitest';
 import { parseChatRequest } from '../../../src/protocols/openai-chat/request.js';
 import {
   translateChatRequest,
-  chatToAnthropicRequest,
   anthropicResponseToChat,
-  anthropicUsageToChat,
   anthropicStopToChatFinish,
   collectThinkingDiagnostics,
 } from '../../../src/protocols/openai-chat/translate.js';
@@ -28,7 +26,7 @@ function parse(body: Record<string, unknown>) {
 
 describe('chatToAnthropicRequest', () => {
   it('hoists system/developer messages into the system field', () => {
-    const body = chatToAnthropicRequest(
+    const body = translateChatRequest(
       parse({
         messages: [
           { role: 'system', content: 'be terse' },
@@ -37,7 +35,7 @@ describe('chatToAnthropicRequest', () => {
         ],
       }),
       'claude-sonnet-4',
-    );
+    ).body;
     expect(body.system).toBe('be terse\nand precise');
     expect(body.messages).toEqual([
       { role: 'user', content: [{ type: 'text', text: 'hello' }] },
@@ -46,7 +44,7 @@ describe('chatToAnthropicRequest', () => {
   });
 
   it('maps assistant tool_calls and tool results to Anthropic blocks', () => {
-    const body = chatToAnthropicRequest(
+    const body = translateChatRequest(
       parse({
         messages: [
           { role: 'user', content: 'run it' },
@@ -66,7 +64,7 @@ describe('chatToAnthropicRequest', () => {
         max_tokens: 256,
       }),
       'claude-sonnet-4',
-    );
+    ).body;
     expect(body.max_tokens).toBe(256);
     expect(body.messages[1]).toEqual({
       role: 'assistant',
@@ -88,7 +86,7 @@ describe('chatToAnthropicRequest', () => {
   });
 
   it('maps tools and tool_choice', () => {
-    const body = chatToAnthropicRequest(
+    const body = translateChatRequest(
       parse({
         tools: [
           {
@@ -103,7 +101,7 @@ describe('chatToAnthropicRequest', () => {
         tool_choice: { type: 'function', function: { name: 'f' } },
       }),
       'claude-sonnet-4',
-    );
+    ).body;
     expect(body.tools).toEqual([
       { name: 'f', description: 'do f', input_schema: { type: 'object' } },
     ]);
@@ -119,14 +117,14 @@ describe('chat request controls on an Anthropic route (Task 99)', () => {
 
   it('honours max_completion_tokens, which wins over max_tokens', () => {
     expect(
-      chatToAnthropicRequest(parse({ max_completion_tokens: 9000 }), 'c')
+      translateChatRequest(parse({ max_completion_tokens: 9000 }), 'c').body
         .max_tokens,
     ).toBe(9000);
     expect(
-      chatToAnthropicRequest(
+      translateChatRequest(
         parse({ max_completion_tokens: 9000, max_tokens: 100 }),
         'c',
-      ).max_tokens,
+      ).body.max_tokens,
     ).toBe(9000);
     const named = translateChatRequest(parse({ max_tokens: 100 }), 'c');
     expect(named.body.max_tokens).toBe(100);
@@ -151,7 +149,7 @@ describe('chat request controls on an Anthropic route (Task 99)', () => {
   });
 
   it('keeps images: a data URL as base64, any other URL as a URL source', () => {
-    const body = chatToAnthropicRequest(
+    const body = translateChatRequest(
       parse({
         messages: [
           {
@@ -171,7 +169,7 @@ describe('chat request controls on an Anthropic route (Task 99)', () => {
         ],
       }),
       'c',
-    );
+    ).body;
     expect(body.messages).toEqual([
       {
         role: 'user',
@@ -191,7 +189,7 @@ describe('chat request controls on an Anthropic route (Task 99)', () => {
   });
 
   it('never sends an empty text block for an image-only message', () => {
-    const body = chatToAnthropicRequest(
+    const body = translateChatRequest(
       parse({
         messages: [
           {
@@ -206,7 +204,7 @@ describe('chat request controls on an Anthropic route (Task 99)', () => {
         ],
       }),
       'c',
-    );
+    ).body;
     expect(body.messages[0].content).toEqual([
       {
         type: 'image',
@@ -217,7 +215,7 @@ describe('chat request controls on an Anthropic route (Task 99)', () => {
   });
 
   it('puts the results of parallel calls and the next user text in one turn', () => {
-    const body = chatToAnthropicRequest(
+    const body = translateChatRequest(
       parse({
         messages: [
           { role: 'user', content: 'go' },
@@ -243,7 +241,7 @@ describe('chat request controls on an Anthropic route (Task 99)', () => {
         ],
       }),
       'c',
-    );
+    ).body;
     expect(body.messages.map((m) => m.role)).toEqual([
       'user',
       'assistant',
@@ -258,51 +256,52 @@ describe('chat request controls on an Anthropic route (Task 99)', () => {
 
   it('maps stop to stop_sequences', () => {
     expect(
-      chatToAnthropicRequest(parse({ stop: 'END' }), 'c').stop_sequences,
+      translateChatRequest(parse({ stop: 'END' }), 'c').body.stop_sequences,
     ).toEqual(['END']);
     expect(
-      chatToAnthropicRequest(parse({ stop: ['A', 'B'] }), 'c').stop_sequences,
+      translateChatRequest(parse({ stop: ['A', 'B'] }), 'c').body
+        .stop_sequences,
     ).toEqual(['A', 'B']);
-    expect('stop_sequences' in chatToAnthropicRequest(parse({}), 'c')).toBe(
+    expect('stop_sequences' in translateChatRequest(parse({}), 'c').body).toBe(
       false,
     );
   });
 
   it('forbids tool calls when the client said tool_choice none', () => {
     // Before, the tools were sent with no choice, so the model could call one.
-    const body = chatToAnthropicRequest(
+    const body = translateChatRequest(
       parse({ tools: [tool], tool_choice: 'none' }),
       'c',
-    );
+    ).body;
     expect(body.tool_choice).toEqual({ type: 'none' });
   });
 
   it('carries parallel_tool_calls false', () => {
     expect(
-      chatToAnthropicRequest(
+      translateChatRequest(
         parse({ tools: [tool], parallel_tool_calls: false }),
         'c',
-      ).tool_choice,
+      ).body.tool_choice,
     ).toEqual({ type: 'auto', disable_parallel_tool_use: true });
     expect(
-      chatToAnthropicRequest(
+      translateChatRequest(
         parse({
           tools: [tool],
           tool_choice: 'required',
           parallel_tool_calls: false,
         }),
         'c',
-      ).tool_choice,
+      ).body.tool_choice,
     ).toEqual({ type: 'any', disable_parallel_tool_use: true });
   });
 
   it('sends no tool choice without tools', () => {
     expect(
       'tool_choice' in
-        chatToAnthropicRequest(
+        translateChatRequest(
           parse({ tool_choice: 'auto', parallel_tool_calls: false }),
           'c',
-        ),
+        ).body,
     ).toBe(false);
   });
 
@@ -367,23 +366,33 @@ describe('finish reason and usage mapping', () => {
 
   it('preserves cache-read tokens (fix 1)', () => {
     expect(
-      anthropicUsageToChat({
-        input_tokens: 100,
-        output_tokens: 20,
-        cache_read_input_tokens: 40,
-      }),
+      anthropicResponseToChat(
+        {
+          usage: {
+            input_tokens: 100,
+            output_tokens: 20,
+            cache_read_input_tokens: 40,
+          },
+        },
+        'm',
+      ).result.usage,
       // The whole prompt, cached input included (Task 99): 100 + 40.
     ).toEqual({ promptTokens: 140, completionTokens: 20, cachedTokens: 40 });
   });
 
   it('counts cache writes in the prompt total too', () => {
     expect(
-      anthropicUsageToChat({
-        input_tokens: 12,
-        output_tokens: 4,
-        cache_read_input_tokens: 9,
-        cache_creation_input_tokens: 6,
-      }),
+      anthropicResponseToChat(
+        {
+          usage: {
+            input_tokens: 12,
+            output_tokens: 4,
+            cache_read_input_tokens: 9,
+            cache_creation_input_tokens: 6,
+          },
+        },
+        'm',
+      ).result.usage,
     ).toEqual({ promptTokens: 27, completionTokens: 4, cachedTokens: 9 });
   });
 

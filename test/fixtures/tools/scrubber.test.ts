@@ -11,7 +11,6 @@ import {
   containsSecret,
   redactSecrets,
   scrubHeaders,
-  scrubJson,
   scrubText,
   scrubValue,
   SECRET_PLACEHOLDER,
@@ -115,7 +114,7 @@ describe('scrubValue structure preservation', () => {
       output_tokens: 56,
       cache_read_input_tokens: 7,
     };
-    expect(scrubJson(usage)).toEqual(usage); // all numbers preserved verbatim
+    expect(scrubValue(usage)).toEqual(usage); // all numbers preserved verbatim
 
     const block = { type: 'text', text: PROMPT };
     const scrubbed = scrubValue(block) as { type: string; text: string };
@@ -185,7 +184,7 @@ describe('scrubValue whole-payload guarantee', () => {
   };
 
   it('drops all raw content and secrets but keeps structure', () => {
-    const serialized = JSON.stringify(scrubJson(request));
+    const serialized = JSON.stringify(scrubValue(request));
 
     // No raw content survives.
     expect(serialized).not.toContain(PROMPT);

@@ -11,9 +11,10 @@ import {
   TOOL_RESULT_IMAGES_TRANSFORM,
   anthropicDefinedTools,
   anthropicToOpenAIRequest,
-  openAIFinishToAnthropicStop,
   openAIResponseToAnthropic,
 } from '../../../src/protocols/anthropic/translate.js';
+import { readChatFinish } from '../../../src/protocols/canonical/read-response.js';
+import { writeMessagesStop } from '../../../src/protocols/canonical/write-response.js';
 
 function parse(body: Record<string, unknown>) {
   const res = parseMessagesRequest({
@@ -606,12 +607,12 @@ describe('openAIResponseToAnthropic', () => {
 
 describe('openAIFinishToAnthropicStop', () => {
   it('maps finish reasons', () => {
-    expect(openAIFinishToAnthropicStop('stop')).toBe('end_turn');
-    expect(openAIFinishToAnthropicStop('length')).toBe('max_tokens');
-    expect(openAIFinishToAnthropicStop('tool_calls')).toBe('tool_use');
-    expect(openAIFinishToAnthropicStop(undefined)).toBe('end_turn');
+    expect(writeMessagesStop(readChatFinish('stop'))).toBe('end_turn');
+    expect(writeMessagesStop(readChatFinish('length'))).toBe('max_tokens');
+    expect(writeMessagesStop(readChatFinish('tool_calls'))).toBe('tool_use');
+    expect(writeMessagesStop(readChatFinish(undefined))).toBe('end_turn');
     // A filtered answer is a refusal, as on the streaming path; it was
     // 'stop_sequence', which no client stop string caused (Task 98).
-    expect(openAIFinishToAnthropicStop('content_filter')).toBe('refusal');
+    expect(writeMessagesStop(readChatFinish('content_filter'))).toBe('refusal');
   });
 });

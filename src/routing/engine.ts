@@ -174,22 +174,6 @@ function cascadeChain(
 }
 
 /**
- * True when the registry KNOWS this model lacks one of the required
- * capabilities. An unregistered model (undefined record) or any state other than
- * `unsupported` returns false -- the engine never excludes a model it has no
- * capability data for.
- */
-export function knownUnsupported(
-  record: ModelRecord | undefined,
-  required: CapabilityName[],
-): boolean {
-  if (!record) {
-    return false;
-  }
-  return required.some((cap) => record.capabilities[cap] === 'unsupported');
-}
-
-/**
  * True when a model cannot be relied on for one of the required
  * capabilities (Task 109): the catalogue says `unsupported`, says nothing,
  * or has no record of the model at all.
