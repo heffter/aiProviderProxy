@@ -4,6 +4,16 @@
  * A self-contained, dependency-free page (rebranded aiproviderproxy) that polls
  * the local dashboard API. No external resources are loaded and no analytics
  * ping is sent (the legacy dashboard telemetry is deleted).
+ *
+ * Second generation (Task 123): budget and overflow spend, local keys,
+ * sessions with a timeline, a live tail of requests, the route one request
+ * took, and the outbox's dead letters with a redrive action. The rules of
+ * the first page hold for all of it: every value that came from a request,
+ * a response or a log is escaped before it is put into the page, a row is
+ * told apart by a data attribute and never by generated script, and the
+ * page talks to nothing but this gateway. Request and response content is
+ * shown only when the API returns it, which it does only while content
+ * logging is on.
  */
 
 /** The dashboard page HTML. Static and self-contained. */
@@ -23,19 +33,34 @@ export function dashboardHtml(): string {
   table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
   th, td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid #262b36; }
   .ok { color: #4ade80; } .bad { color: #f87171; }
+  .l { color: #8b93a1; font-size: 0.8rem; }
+  tr.pick { cursor: pointer; } tr.pick:hover { background: #1d212b; }
+  button { background: #262b36; color: #e6e6e6; border: 1px solid #3a4150; border-radius: 6px; padding: 0.3rem 0.7rem; cursor: pointer; }
+  #detail:empty { display: none; }
+  #detail { background: #171a21; border: 1px solid #3a4150; border-radius: 8px; padding: 0.25rem 1rem 1rem; margin-top: 1rem; }
+  pre { white-space: pre-wrap; word-break: break-word; background: #0f1115; padding: 0.75rem; border-radius: 6px; max-height: 24rem; overflow: auto; font-size: 0.8rem; }
 </style>
 </head>
 <body>
 <h1>aiproviderproxy &mdash; local dashboard</h1>
 <div class="grid" id="summary"></div>
+<h2>Budget and overflow</h2>
+<div class="grid" id="budget"></div>
 <h2>Subscription windows</h2>
 <div class="grid" id="windows"></div>
 <h2>Prompt cache</h2>
 <div class="grid" id="cache"></div>
 <h2>Exporter health</h2>
 <div class="grid" id="exporter"></div>
-<h2>Recent requests</h2>
+<div id="deadnote" class="l"></div>
+<div id="dead"></div>
+<h2>Local keys</h2>
+<table><thead><tr><th>key</th><th>requests</th><th>cost</th></tr></thead><tbody id="keys"></tbody></table>
+<h2>Sessions</h2>
+<table><thead><tr><th>last request</th><th>session</th><th>requests</th><th>models</th><th>tokens in/out</th><th>cost</th><th>key</th></tr></thead><tbody id="sessions"></tbody></table>
+<h2>Recent requests <label class="l"><input type="checkbox" id="live" /> live tail</label></h2>
 <table id="runs"><thead><tr><th>time</th><th>provider</th><th>model</th><th>outcome</th><th>tokens</th><th>cost</th></tr></thead><tbody></tbody></table>
+<div id="detail"></div>
 <script>
 async function j(u){ const r = await fetch(u); if(!r.ok) throw new Error(u+': '+r.status); return r.json(); }
 // Every value that came from a request, a response or the log is escaped
@@ -43,9 +68,160 @@ async function j(u){ const r = await fetch(u); if(!r.ok) throw new Error(u+': '+
 // client- or upstream-influenced.
 function esc(v){ return String(v).replace(/[&<>"']/g,function(c){ return '&#'+c.charCodeAt(0)+';'; }); }
 function card(l,n){ return '<div class="card"><div class="n">'+n+'</div><div class="l">'+l+'</div></div>'; }
+function el(id){ return document.getElementById(id); }
+// A part of the page whose data is not there shows nothing rather than
+// stopping the parts after it.
+function quiet(u){ return j(u).catch(function(){ return null; }); }
+function money(v){ return '$'+(Number(v)||0).toFixed(2); }
+function count(v){ return v == null ? '?' : esc(v); }
+function dur(ms){ ms = Number(ms)||0; return ms < 1000 ? Math.round(ms)+' ms' : ms < 60000 ? (ms/1000).toFixed(1)+' s' : Math.floor(ms/60000)+' min '+Math.round(ms%60000/1000)+' s'; }
+function meter(label, used, limit){
+  const over = limit > 0 && used >= limit;
+  return '<div class="card"><div class="n '+(over?'bad':'ok')+'">'+money(used)+'</div><div class="l">'+label+(limit > 0 ? ' of '+money(limit) : '')+'</div></div>';
+}
+// The requests the table shows, newest first.
+let shown = [];
+const SHOWN_MAX = 300;
+function runRow(r){
+  return '<tr class="pick" data-run="'+esc(r.id)+'"><td>'+esc(r.timestamp)+'</td><td>'+esc(r.provider)+'</td><td>'+esc(r.routedModel)+'</td>'+
+    '<td class="'+(r.success?'ok':'bad')+'">'+esc(r.outcome)+'</td>'+
+    '<td>'+(r.inputTokens==null?'?':esc(r.inputTokens))+'/'+(r.outputTokens==null?'?':esc(r.outputTokens))+'</td><td>'+esc((Number(r.costEstimateUsd)||0).toFixed(4))+'</td></tr>';
+}
+function renderRuns(){ document.querySelector('#runs tbody').innerHTML = shown.map(runRow).join(''); }
+// Live tail: only what is newer than the newest row is asked for.
+async function tail(){
+  const live = el('live');
+  if (!live || !live.checked) return;
+  const newest = shown.length > 0 ? Date.parse(shown[0].timestamp) : 0;
+  const fresh = await quiet('/api/runs?limit=200'+(newest > 0 ? '&since='+newest : ''));
+  if (!fresh || fresh.length === 0) return;
+  const have = {};
+  shown.forEach(function(r){ have[r.id] = true; });
+  const added = fresh.filter(function(r){ return !have[r.id]; });
+  if (added.length === 0) return;
+  shown = added.concat(shown).slice(0, SHOWN_MAX);
+  renderRuns();
+}
+async function refreshBudget(){
+  const b = await quiet('/api/budget');
+  const o = await quiet('/api/overflow');
+  let h = '';
+  if (!b) h += card('budget', '&ndash;');
+  else if (!b.enabled) h += card('budget', 'off');
+  else {
+    h += meter('spent today', b.dailySpend, b.dailyLimit) + meter('spent this hour', b.hourlySpend, b.hourlyLimit);
+    if (b.monthlyLimit > 0) h += meter('spent this month', b.monthlySpend, b.monthlyLimit);
+    if (b.breached) h += '<div class="card"><div class="n bad">'+esc(b.breachType)+'</div><div class="l">budget breached</div></div>';
+    if (b.unpricedEvents > 0) h += card('requests without a price', esc(b.unpricedEvents));
+    if (b.uncertainEvents > 0) h += card('requests with unknown usage', esc(b.uncertainEvents));
+    if (b.subscriptionEvents > 0) h += card('on a subscription, worth at API prices', money(b.subscriptionEquivalentUsd));
+  }
+  if (o) h += o.mode === 'off' ? card('overflow', 'off') :
+    meter('overflow this month ('+esc(o.mode)+')', (Number(o.bookedUsd)||0)+(Number(o.reservedUsd)||0), o.capUsd);
+  el('budget').innerHTML = h;
+}
+function renderKeys(s){
+  const keys = Object.keys((s && s.byClientKey) || {}).sort();
+  el('keys').innerHTML = keys.length === 0 ? '<tr><td colspan="3" class="l">no request presented a local key</td></tr>' :
+    keys.map(function(k){ const v = s.byClientKey[k]; return '<tr><td>'+esc(k)+'</td><td>'+esc(v.requests)+'</td><td>'+esc(money(v.costUsd))+'</td></tr>'; }).join('');
+}
+async function refreshSessions(){
+  const list = await quiet('/api/sessions');
+  if (!list) return;
+  el('sessions').innerHTML = list.length === 0 ? '<tr><td colspan="7" class="l">no session yet</td></tr>' :
+    list.map(function(s){
+      return '<tr class="pick" data-session="'+esc(s.sessionId)+'"><td>'+esc(s.lastAt)+'</td><td>'+esc(String(s.sessionId).slice(0,8))+'</td>'+
+        '<td>'+esc(s.requests)+(s.failures > 0 ? ' <span class="bad">('+esc(s.failures)+' failed)</span>' : '')+'</td>'+
+        '<td>'+esc((s.models || []).join(', '))+'</td><td>'+esc(s.inputTokens)+'/'+esc(s.outputTokens)+'</td>'+
+        '<td>'+esc(money(s.costUsd))+'</td><td>'+esc((s.clientKeys || []).join(', '))+'</td></tr>';
+    }).join('');
+}
+async function refreshDead(){
+  const d = await quiet('/api/exporter/dead');
+  if (!d) return;
+  el('dead').innerHTML = d.total === 0 ? '' :
+    '<p><span class="bad">'+esc(d.total)+' event(s) could not be delivered to Tokemetry.</span> <button data-action="redrive">Put them back in the queue</button></p>'+
+    '<table><thead><tr><th>events</th><th>last error</th></tr></thead><tbody>'+
+    d.byError.map(function(e){ return '<tr><td>'+esc(e.count)+'</td><td>'+esc(e.error || '(no error recorded)')+'</td></tr>'; }).join('')+'</tbody></table>'+
+    '<table><thead><tr><th>dead since</th><th>attempts</th><th>provider</th><th>model</th><th>request</th></tr></thead><tbody>'+
+    d.rows.map(function(r){
+      return '<tr'+(r.logicalRequestId ? ' class="pick" data-run="'+esc(r.logicalRequestId)+'"' : '')+'><td>'+esc(r.deadAt ? new Date(r.deadAt).toISOString() : '')+'</td><td>'+esc(r.attempts)+'</td>'+
+        '<td>'+esc(r.provider || '')+'</td><td>'+esc(r.model || '')+'</td><td>'+esc(String(r.logicalRequestId || '').slice(0,8))+'</td></tr>';
+    }).join('')+'</tbody></table>'+
+    (d.total > d.rows.length ? '<p class="l">the oldest '+esc(d.rows.length)+' of '+esc(d.total)+' are listed</p>' : '');
+}
+// The page's one change. A POST with a JSON content type from this
+// origin: the gateway refuses it from anywhere else.
+async function redrive(){
+  let note;
+  try {
+    const r = await fetch('/api/exporter/redrive', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    const d = await r.json();
+    note = r.ok ? esc(d.revived)+' event(s) put back in the queue' : 'not done: '+esc(d.error || r.status);
+  } catch (err) { note = 'not done: '+esc(err && err.message || err); }
+  el('deadnote').innerHTML = note;
+  await refreshDead();
+}
+async function showSession(id){
+  const d = await quiet('/api/sessions/'+encodeURIComponent(id));
+  const runs = (d && d.runs) || [];
+  let before = 0;
+  el('detail').innerHTML = '<h2>Session '+esc(id)+' <button data-action="close">close</button></h2>'+
+    (runs.length === 0 ? '<p class="l">no request of this session is among the newest requests</p>' :
+    '<table><thead><tr><th>time</th><th>after</th><th>model</th><th>outcome</th><th>tokens in/out</th><th>read from cache</th><th>took</th><th>cost</th></tr></thead><tbody>'+
+    runs.map(function(r){
+      const at = Date.parse(r.timestamp);
+      const gap = before > 0 && at >= before ? dur(at-before) : '';
+      before = at;
+      return '<tr class="pick" data-run="'+esc(r.id)+'"><td>'+esc(r.timestamp)+'</td><td>'+esc(gap)+'</td><td>'+esc(r.routedModel)+'</td>'+
+        '<td class="'+(r.success?'ok':'bad')+'">'+esc(r.outcome)+'</td><td>'+count(r.inputTokens)+'/'+count(r.outputTokens)+'</td>'+
+        '<td>'+count(r.cacheReadTokens)+'</td><td>'+esc(dur(r.latencyMs))+'</td><td>'+esc((Number(r.costEstimateUsd)||0).toFixed(4))+'</td></tr>';
+    }).join('')+'</tbody></table>');
+}
+async function showRun(id){
+  const run = await quiet('/api/runs/'+encodeURIComponent(id));
+  const route = await quiet('/api/runs/'+encodeURIComponent(id)+'/route');
+  const attempts = (route && route.attempts) || [];
+  const field = function(l, v){ return v == null || v === '' ? '' : '<tr><td class="l">'+l+'</td><td>'+esc(v)+'</td></tr>'; };
+  let h = '<h2>Request '+esc(id)+' <button data-action="close">close</button></h2>';
+  if (!run) h += '<p class="l">this request is no longer in the history log</p>';
+  else {
+    h += '<table><tbody>'+field('time', run.timestamp)+field('asked for', run.requestedModel)+field('served by', run.provider+' / '+run.routedModel)+
+      field('outcome', run.outcome)+field('tokens in / out', (run.inputTokens == null ? '?' : run.inputTokens)+' / '+(run.outputTokens == null ? '?' : run.outputTokens))+
+      field('read from cache', run.cacheReadTokens)+field('took', dur(run.latencyMs))+field('cost estimate', (Number(run.costEstimateUsd)||0).toFixed(4))+
+      field('credential', run.credentialClass)+field('session', run.sessionId)+field('local key', run.clientKey)+'</tbody></table>';
+    if (run.sessionId) h += '<p><button data-session="'+esc(run.sessionId)+'">show its session</button></p>';
+  }
+  h += '<h2>Route</h2>'+(attempts.length === 0 ? '<p class="l">the routing log has no record of this request</p>' :
+    '<table><thead><tr><th>#</th><th>provider</th><th>model</th><th>outcome</th><th>status</th><th>took</th><th>why</th><th>skipped before it</th></tr></thead><tbody>'+
+    attempts.map(function(a){
+      const why = [a.policy, a.reason, a.fallbackFrom ? 'after '+a.fallbackFrom+(a.fallbackTrigger ? ' ('+a.fallbackTrigger+')' : '') : ''].filter(Boolean).join('; ');
+      return '<tr><td>'+esc(a.attemptIndex)+'</td><td>'+esc(a.provider)+'</td><td>'+esc(a.routedModel)+'</td><td class="'+(a.success?'ok':'bad')+'">'+esc(a.outcome)+'</td>'+
+        '<td>'+esc(a.httpStatus == null ? '' : a.httpStatus)+'</td><td>'+esc(dur(a.latencyMs))+'</td><td>'+esc(why)+'</td><td>'+esc((a.eligibilityExclusions || []).join(', '))+'</td></tr>';
+    }).join('')+'</tbody></table>');
+  // Content is there only while content logging is on.
+  if (run && run.content !== undefined) h += '<h2>Content</h2><pre>'+esc(JSON.stringify(run.content, null, 2))+'</pre>';
+  else if (run) h += '<p class="l">Request and response content is not shown: none was recorded for this request (content logging is off, or was when it ran).</p>';
+  el('detail').innerHTML = h;
+}
+if (document.addEventListener) document.addEventListener('click', function(ev){
+  const target = ev.target;
+  if (!target || !target.closest) return;
+  const action = target.closest('[data-action]');
+  if (action) {
+    if (action.getAttribute('data-action') === 'redrive') redrive();
+    else if (action.getAttribute('data-action') === 'close') el('detail').innerHTML = '';
+    return;
+  }
+  const run = target.closest('[data-run]');
+  if (run) { showRun(run.getAttribute('data-run')); return; }
+  const session = target.closest('[data-session]');
+  if (session) showSession(session.getAttribute('data-session'));
+});
 async function refresh(){
   try {
     const s = await j('/api/summary');
+    renderKeys(s);
     document.getElementById('summary').innerHTML =
       card('requests', s.totalRequests) +
       card('success', (s.successRate*100).toFixed(0)+'%') +
@@ -86,16 +262,20 @@ async function refresh(){
       card('exported', e.exported) +
       card('dead-lettered', e.dead) +
       '<div class="card"><div class="n '+(e.healthy?'ok':'bad')+'">'+(e.healthy?'healthy':'degraded')+'</div><div class="l">status</div></div>';
-    const runs = await j('/api/runs');
-    document.querySelector('#runs tbody').innerHTML = runs.map(function(r){
-      return '<tr><td>'+esc(r.timestamp)+'</td><td>'+esc(r.provider)+'</td><td>'+esc(r.routedModel)+'</td>'+
-        '<td class="'+(r.success?'ok':'bad')+'">'+esc(r.outcome)+'</td>'+
-        '<td>'+(r.inputTokens==null?'?':esc(r.inputTokens))+'/'+(r.outputTokens==null?'?':esc(r.outputTokens))+'</td><td>'+esc((Number(r.costEstimateUsd)||0).toFixed(4))+'</td></tr>';
-    }).join('');
+    const latest = await j('/api/runs');
+    // While the live tail runs it owns the list: a refresh must not cut it
+    // back to the newest hundred.
+    const live = el('live');
+    if (!(live && live.checked) || shown.length === 0) shown = latest;
+    renderRuns();
+    await refreshBudget();
+    await refreshSessions();
+    await refreshDead();
   } catch (err) { console.error(err); }
 }
 refresh();
 setInterval(refresh, 5000);
+setInterval(tail, 2000);
 </script>
 </body>
 </html>`;

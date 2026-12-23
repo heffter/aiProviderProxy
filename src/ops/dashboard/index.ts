@@ -14,4 +14,14 @@ export {
   type HistoryReadOptions,
 } from './data.js';
 
+export {
+  listSessions,
+  sessionTimeline,
+  routeOfRun,
+  deadLetterView,
+  type SessionSummary,
+  type DeadLetterRow,
+  type DeadLetterView,
+} from './views.js';
+
 export { dashboardHtml } from './html.js';

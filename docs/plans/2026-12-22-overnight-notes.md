@@ -52,7 +52,8 @@ Ground rules kept overnight:
 | 127  | Done. `integrations.tokemetry.batchMaxBytes` and `queueMaxBytes` are enforced instead of removed: exports are split by request size; a full outbox sheds exported rows, then refuses new events with a count and a warning. The Tokemetry commands and doctor now read the outbox at `queuePath`. | 41e0866 |
 | 120  | Done. Outbound secret scan: key-shaped text in a request that leaves for another provider is logged (default), redacted or keeps the request from that provider, per provider. 15 key formats plus an optional generic rule. `aipp policy secrets`, a line per hop in `aipp policy explain`. Never on a subscription request. | 19eb480 |
 | 128  | Done. `aipp stop [--force] [--timeout N]`: an orderly stop from another process, on every platform (the first one on Windows). The gateway writes an owner-only control file with a per-run token; `POST /api/shutdown` needs that token. 30 tests, 21 mutations all caught. Not tried against the running gateway (it runs the old build and is not restarted). | `a991ef6` |
-| 122  | Done, with three parts left as tasks 135-137. Local keys: `aipp key create|list|revoke`, the `x-aipp-key` header, label on usage (history, dashboard data, Tokemetry), model allowlist (403), daily and monthly budget per key (429), `server.localKeys.mode` optional by default, `proxy.clientKey`. 39 tests plus proxy, council and pass-through checks. 28 mutations: 25 caught at once; of the 3 survivors one was a branch with no effect (removed) and two were closed with tests. Not tried against the running gateway. | (this commit) |
+| 122  | Done, with three parts left as tasks 135-137. Local keys: `aipp key create|list|revoke`, the `x-aipp-key` header, label on usage (history, dashboard data, Tokemetry), model allowlist (403), daily and monthly budget per key (429), `server.localKeys.mode` optional by default, `proxy.clientKey`. 38 tests plus proxy, council and pass-through checks. 28 mutations: 25 caught at once; of the 3 survivors one was a branch with no effect (removed) and two were closed with tests. Not tried against the running gateway. | `436198b` |
+| 123  | Done. Dashboard v2: budget and overflow, local keys, sessions with a timeline, live tail, the route a request took, content while content logging is on, dead letters with a redrive button. Six new data routes. 36 tests, 26 mutations (25 caught at once, one closed by fixing a test). Checked by running the page's script against a fake page, not in a browser. | (this commit) |
 
 ## Decisions taken
 
@@ -1597,6 +1598,43 @@ Committed in parts, each with the gate green.
 - **Suggested first use:** `aipp key create claude-code`, put it in
   `proxy.clientKey` as an environment reference, restart once. I did not
   do this: it creates a credential and changes the configuration.
+### Task 123: dashboard v2
+
+- **Extended the page, did not replace it.** The existing sections and
+  their tests stay as they were; the new sections are added around them.
+  Still one document with inline script and style, the same
+  Content-Security-Policy, nothing loaded from anywhere.
+- **No script is built from data.** Session ids, model names, outcomes and
+  errors are chosen by clients or providers. Rows carry their id in a
+  `data-` attribute (escaped) and one click handler reads it; ids go
+  into URLs through `encodeURIComponent`. The tests feed an
+  `<img onerror>` string through every new view and check it arrives as
+  text.
+- **Content in one place only.** The request view shows content when the
+  API returns it (content logging on). Sessions, timelines, the route and
+  the dead letters never carry content; the new data functions drop it
+  while reading.
+- **Redrive is the page's only action**, a POST. The browser guard from
+  Task 93 (Origin, Host, JSON content type) already covers it at the
+  listener; off loopback it needs the access token. I added the path to
+  the gateway's token gate because a POST has its token taken off before
+  the management routes see it (the same thing I ran into with
+  `/api/shutdown`).
+- **Live tail is a poll, not a stream.** Every two seconds it asks for
+  requests newer than the newest row (`/api/runs?since=`). A push
+  channel (SSE) would need a long-lived management connection that the
+  shutdown drain and the request counters would have to know about; for
+  one local viewer a poll does the same job.
+- **The route view reads the routing log**, attempt by attempt. It is the
+  record of what happened, not a re-run of the planner, so it shows the
+  policy, reason, fallback trigger and eligibility exclusions that were
+  logged, not the full candidate list of `aipp policy explain`.
+- **Sessions come from the newest 5,000 history entries**, read backwards
+  in chunks like the run list, so a large history file is not loaded.
+- **Not looked at in a real browser.** The gateway on this machine runs
+  the old build and I did not restart it. The tests run the page's actual
+  script against a fake document. Worth a look by eye after the next
+  restart: layout is the part tests do not see.
 
 ## Waiting for the owner
 

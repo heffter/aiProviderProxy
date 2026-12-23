@@ -1467,7 +1467,9 @@ export class Gateway {
         (incoming.method === 'POST' && path === '/api/council') ||
         // Stopping the gateway (Task 128): the access token here, before it
         // is taken off the headers, and the control token in the route.
-        (incoming.method === 'POST' && path === '/api/shutdown')) &&
+        (incoming.method === 'POST' && path === '/api/shutdown') ||
+        // The dashboard's one change (Task 123), for the same reason.
+        (incoming.method === 'POST' && path === '/api/exporter/redrive')) &&
       !gatewayAuthorized(incoming.headers, this.deps.config, this.accessToken)
     ) {
       return inferenceUnauthorized(path);

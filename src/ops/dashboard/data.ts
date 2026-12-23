@@ -102,7 +102,7 @@ function parseLine(
  * visitor returns false to stop early, so a "latest N" read touches only the
  * tail of the file.
  */
-async function scanBackward(
+export async function scanBackward(
   path: string,
   visit: (line: Buffer) => boolean,
   chunkBytes: number,

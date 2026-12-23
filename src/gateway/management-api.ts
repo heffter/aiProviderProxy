@@ -18,9 +18,13 @@ import { exporterHealth } from '../integrations/tokemetry/index.js';
 import { DEFAULT_LIABILITY_SETTINGS } from '../ops/budget/liability.js';
 import {
   dashboardHtml,
+  deadLetterView,
   getRun,
   HistorySummarizer,
   listRuns,
+  listSessions,
+  routeOfRun,
+  sessionTimeline,
 } from '../ops/dashboard/index.js';
 import { ratesFor } from '../ops/pricing/snapshot.js';
 import { dataFile, DATA_FILES } from '../ops/trackers/paths.js';
@@ -41,6 +45,34 @@ const DASHBOARD_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
   "connect-src 'self'; base-uri 'none'; form-action 'none'; " +
   "frame-ancestors 'none'";
+
+/** Requests `GET /api/runs` lists by default, and at most. */
+const DEFAULT_RUNS_LIMIT = 100;
+const MAX_RUNS_LIMIT = 500;
+
+/** `/api/runs/<id>/route`: the route one request took (Task 123). */
+const RUN_ROUTE_SUFFIX = '/route';
+
+/** A whole number from a query value, within 1..max; else the default. */
+function boundedInt(
+  raw: string | undefined,
+  fallback: number,
+  max: number,
+): number {
+  const value = Number(raw);
+  return raw !== undefined && Number.isInteger(value) && value >= 1
+    ? Math.min(value, max)
+    : fallback;
+}
+
+/** A path segment with its percent-encoding undone; undefined when bad. */
+function decoded(segment: string): string | undefined {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+}
 
 /** What the management endpoints need from the gateway. */
 export interface ManagementDeps {
@@ -98,6 +130,9 @@ export class ManagementApi {
     }
     if (request.method === 'POST' && path === '/api/shutdown') {
       return this.handleShutdown(request);
+    }
+    if (request.method === 'POST' && path === '/api/exporter/redrive') {
+      return this.handleRedrive();
     }
     if (request.method === 'GET' && path === '/metrics') {
       return this.handleMetrics(request);
@@ -185,7 +220,71 @@ export class ManagementApi {
       return json(200, await this.historySummarizer.read());
     }
     if (path === '/api/runs') {
-      return json(200, await listRuns(historyPath, contentOn));
+      // Task 123: `limit` for a longer list, `since` (ms since the epoch)
+      // for the live tail, which asks only for what is new.
+      const limit = boundedInt(
+        queryParam(request.url, 'limit'),
+        DEFAULT_RUNS_LIMIT,
+        MAX_RUNS_LIMIT,
+      );
+      const since = Number(queryParam(request.url, 'since'));
+      return json(
+        200,
+        await listRuns(
+          historyPath,
+          contentOn,
+          limit,
+          Number.isFinite(since) && since > 0 ? { since } : {},
+        ),
+      );
+    }
+    if (path.startsWith('/api/runs/') && path.endsWith(RUN_ROUTE_SUFFIX)) {
+      // Task 123: the attempts one request made, from the routing log.
+      const id = decoded(
+        path.slice('/api/runs/'.length, -RUN_ROUTE_SUFFIX.length),
+      );
+      if (id === undefined) {
+        return json(400, { error: 'run id is not valid percent-encoding' });
+      }
+      return json(200, {
+        id,
+        attempts: await routeOfRun(
+          dataFile(DATA_FILES.routingLog, this.deps.dataDir),
+          id,
+        ),
+      });
+    }
+    if (path === '/api/sessions') {
+      return json(200, await listSessions(historyPath));
+    }
+    if (path.startsWith('/api/sessions/')) {
+      const id = decoded(path.slice('/api/sessions/'.length));
+      if (id === undefined) {
+        return json(400, { error: 'session id is not valid percent-encoding' });
+      }
+      return json(200, {
+        sessionId: id,
+        runs: await sessionTimeline(historyPath, id),
+      });
+    }
+    if (path === '/api/exporter/dead') {
+      return json(
+        200,
+        this.deps.outbox
+          ? deadLetterView(this.deps.outbox)
+          : { total: 0, byError: [], rows: [] },
+      );
+    }
+    if (path === '/api/overflow') {
+      // Task 123: the overflow cap and what this month has used of it.
+      const dynamic = this.deps.config.routing.dynamic;
+      const spend = this.deps.overflowSpend;
+      return json(200, {
+        mode: dynamic.mode,
+        capUsd: dynamic.overflowMonthlyUsd,
+        bookedUsd: spend?.booked() ?? 0,
+        reservedUsd: spend?.reserved() ?? 0,
+      });
     }
     if (path.startsWith('/api/runs/')) {
       let id: string;
@@ -239,6 +338,21 @@ export class ManagementApi {
       return json(200, this.deps.budget?.getStatus() ?? { enabled: false });
     }
     return json(404, { error: `no dashboard route for ${path}` });
+  }
+
+  /**
+   * `POST /api/exporter/redrive` (Task 123): put every dead letter back
+   * in the queue, as `aipp tokemetry redrive` does. A change, so a
+   * POST: the listener's browser guard (Task 93) refuses it from another
+   * origin or without a JSON content type, and off loopback the gateway
+   * has already asked for its access token (Gateway.handle).
+   */
+  private handleRedrive(): GatewayResponse {
+    if (!this.deps.outbox) {
+      return json(404, { error: 'the Tokemetry export is off' });
+    }
+    const revived = this.deps.outbox.redrive(this.deps.now?.() ?? Date.now());
+    return json(200, { revived });
   }
 
   /**

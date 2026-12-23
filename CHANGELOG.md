@@ -6,6 +6,17 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Dashboard, second generation (Task 123): budget and overflow spend,
+  requests and cost per local key, sessions with a timeline (the time
+  between requests, tokens, the part read from cache), a live tail of
+  requests, the route one request took (every attempt, why, and what was
+  skipped), its content while content logging is on, and the outbox's dead
+  letters with a button that puts them back in the queue. New routes:
+  `/api/sessions`, `/api/sessions/:id`, `/api/runs/:id/route`,
+  `/api/exporter/dead`, `POST /api/exporter/redrive`, `/api/overflow`;
+  `/api/runs` takes `limit` and `since`. The page is still one
+  self-contained document under the same Content-Security-Policy, with
+  every value escaped. See `docs/dashboard.md`.
 - Local keys (Task 122): `aipp key create|list|revoke` gives each client
   (Claude Code, Codex, a script, a project) a key of its own, presented in
   the `x-aipp-key` header. Its requests are recorded under the key's label

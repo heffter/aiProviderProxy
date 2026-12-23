@@ -249,6 +249,7 @@ definition for a manual install.
   [routing control per request and session](docs/routing-control.md),
   [outbound secret scan](docs/secret-scan.md),
   [local keys per client](docs/local-keys.md),
+  [the local dashboard](docs/dashboard.md),
   [subscription windows](docs/subscription-windows.md),
   [prompt-cache health](docs/cache-health.md),
   [balance](docs/balance.md),
