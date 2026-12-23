@@ -165,6 +165,10 @@ function gatewayPoster(
           'content-type': 'application/json',
           ...(token ? { 'x-aipp-token': token } : {}),
           ...(project ? { 'x-aipp-project': project } : {}),
+          // Task 122: a gateway that requires local keys gets this one.
+          ...(process.env.AIPP_KEY
+            ? { 'x-aipp-key': process.env.AIPP_KEY }
+            : {}),
         },
         body: JSON.stringify(body),
       });

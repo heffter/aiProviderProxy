@@ -24,6 +24,7 @@ import { configPath } from '../config/index.js';
 import { type CliDeps, defaultIO } from './shared.js';
 import { cmdVersion, cmdStart } from './commands/start.js';
 import { cmdStop } from './commands/stop.js';
+import { cmdKey } from './commands/key.js';
 import { cmdConfigShow, cmdContentLog, cmdMigrate } from './commands/config.js';
 import { cmdPreset } from './commands/preset.js';
 import { cmdTokemetry } from './commands/tokemetry.js';
@@ -63,6 +64,7 @@ export const COMMANDS = [
   'tokemetry',
   'policy',
   'preset',
+  'key',
   'alerts',
   'cache',
   'budget',
@@ -106,6 +108,7 @@ function helpText(): string {
     '  policy replay|explain     Simulate a policy over the routing log, or explain one route',
     '  policy classes [--days N] What the session-class shadow log recorded',
     '  policy secrets [--days N] What the outbound secret scan found (counts only)',
+    '  key create|list|revoke    Local keys: an identity and limits per client',
     '  preset list|show|use|clear',
     '                            List the routing presets, switch to one, or go back',
     '  alerts recent|counts      Show recent alerts or counts by type',
@@ -188,6 +191,8 @@ export async function runCli(
       return cmdContentLog(args, io, file);
     case 'preset':
       return cmdPreset(args, io, file);
+    case 'key':
+      return cmdKey(args, io, deps.key);
     case 'tokemetry':
       return cmdTokemetry(args, io, deps, file);
     case 'policy':

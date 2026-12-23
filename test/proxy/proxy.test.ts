@@ -212,6 +212,7 @@ beforeAll(async () => {
     interceptHosts: [HOST],
     gatewayUrl: `http://127.0.0.1:${(gateway.address() as AddressInfo).port}`,
     gatewayToken: 'gw-secret',
+    clientKey: 'proxy-local-key',
     upstream: {
       host: '127.0.0.1',
       port: (anthropic.address() as AddressInfo).port,
@@ -328,6 +329,18 @@ describe('Claude Code proxy end to end', () => {
     expect(seen.headers['x-aipp-token']).toBe('gw-secret');
     expect(seen.headers['x-aipp-project']).toBe('p1');
     expect(seen.headers['proxy-authorization']).toBeUndefined();
+    // Task 122: a request without a local key gets the proxy's.
+    expect(seen.headers['x-aipp-key']).toBe('proxy-local-key');
+  });
+
+  it('leaves a local key the client sent itself (Task 122)', async () => {
+    gatewaySeen = [];
+    const r = await viaProxy('POST', '/v1/messages', '{"model":"m"}', {
+      authorization: 'Bearer oauth-token',
+      'x-aipp-key': 'the-projects-own-key',
+    });
+    expect(r.status).toBe(200);
+    expect(gatewaySeen[0].headers['x-aipp-key']).toBe('the-projects-own-key');
   });
 
   it('sends count_tokens to the gateway too', async () => {

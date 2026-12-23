@@ -66,6 +66,8 @@ import {
   type ProviderLimits,
 } from '../ops/limits/provider-limits.js';
 import { SHADOW_FILE, ShadowRecorder } from '../routing/dynamic-shadow.js';
+import { LocalKeyGate } from '../clients/local-keys.js';
+import { LocalKeySpend, LocalKeySpendSink } from '../clients/key-spend.js';
 import {
   newControlToken,
   removeControlFile,
@@ -692,6 +694,20 @@ export function createGatewayRuntime(
     sinks.register(new BudgetSink(budget));
   }
 
+  // Task 122: local keys. What each key used is booked from its usage
+  // events, priced as the budget prices them.
+  const keySpend = new LocalKeySpend(home, { warn });
+  closables.push(keySpend);
+  sinks.register(
+    new LocalKeySpendSink(
+      keySpend,
+      (event) =>
+        estimateEventCost(event, pricing?.current(), config.budget.unpriced),
+      now,
+    ),
+  );
+  const localKeys = new LocalKeyGate(home, keySpend, { now, warn });
+
   // --- Live overflow spend (Task 73, live mode only) ------------------------
   let overflowSpend: OverflowSpend | undefined;
   if (config.routing.dynamic.mode === 'live') {
@@ -955,6 +971,7 @@ export function createGatewayRuntime(
     ...(shadowRecorder ? { dynamicShadow: shadowRecorder } : {}),
     ...(sessionClassRecorder ? { sessionClasses: sessionClassRecorder } : {}),
     secretScans: secretScanRecorder,
+    localKeys,
     // Task 128: `aipp stop` presents this token to stop the gateway.
     control: {
       token: controlToken,
@@ -1088,6 +1105,7 @@ export function createGatewayRuntime(
       ? '127.0.0.1'
       : gatewayHost;
     const gatewayToken = resolveSecret(config.server.accessToken);
+    const proxyClientKey = resolveSecret(config.proxy.clientKey);
     proxy = createClaudeProxy({
       host: config.proxy.host,
       port: config.proxy.port,
@@ -1096,6 +1114,7 @@ export function createGatewayRuntime(
       interceptHosts: INTERCEPT_HOSTS,
       gatewayUrl: `http://${target.includes(':') ? `[${target}]` : target}:${gatewayPort}`,
       ...(gatewayToken ? { gatewayToken } : {}),
+      ...(proxyClientKey ? { clientKey: proxyClientKey } : {}),
       // Off loopback the proxy must not lend remote callers this machine's
       // view of the local network (Task 94).
       refusePrivateTunnels: !isLoopbackHost(config.proxy.host),

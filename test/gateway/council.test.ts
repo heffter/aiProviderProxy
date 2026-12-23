@@ -14,6 +14,10 @@ import type {
 import type { PriceSnapshot } from '../../src/ops/pricing/snapshot.js';
 import type { PriceSource } from '../../src/ops/pricing/store.js';
 import { familyOf } from '../../src/council/index.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { LocalKeyGate, createLocalKey } from '../../src/clients/local-keys.js';
 
 const env = {
   ANTHROPIC_API_KEY: 'sk-ant-api03-configured',
@@ -49,7 +53,10 @@ function anthropicReply(text: string) {
   });
 }
 
-function setup(tweak: (c: Config) => void = () => undefined) {
+function setup(
+  tweak: (c: Config) => void = () => undefined,
+  extra: Partial<Parameters<typeof createGateway>[0]> = {},
+) {
   const config = defaultConfig();
   config.routing.retry.maxAttempts = 1;
   config.council = { ...config.council, enabled: true };
@@ -96,6 +103,7 @@ function setup(tweak: (c: Config) => void = () => undefined) {
     registry: buildProviderRegistry({ env }),
     transport,
     pricing,
+    ...extra,
   });
   const ask = (body: unknown, headers: Record<string, string> = {}) =>
     gateway.handle({
@@ -188,6 +196,31 @@ describe('POST /api/council', () => {
     expect(res.status).toBe(422);
     expect(res.body).toContain('cap');
     expect(requests).toHaveLength(0);
+  });
+
+  it('its own requests carry the local key of the caller (Task 122)', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'aipp-council-key-'));
+    try {
+      const { key } = createLocalKey(home, 'council-user');
+      // Required mode: a stage request without the caller's key would be
+      // refused, and the council with it.
+      const { ask, requests } = setup(
+        (c) => {
+          c.server.localKeys.mode = 'required';
+        },
+        { localKeys: new LocalKeyGate(home) },
+      );
+      expect((await ask({ question: 'Q?' })).status).toBe(401);
+      expect(requests).toHaveLength(0);
+      const res = await ask({ question: 'Q?' }, { 'x-aipp-key': key });
+      expect(res.status).toBe(200);
+      expect(requests.length).toBeGreaterThan(1);
+      for (const r of requests) {
+        expect(JSON.stringify(r.headers)).not.toContain(key);
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it('needs the gateway token off loopback', async () => {

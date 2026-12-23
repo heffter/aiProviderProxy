@@ -66,6 +66,7 @@ reference in the config, or are passed through from the client.
 ```
 aipp start                     Start the gateway
 aipp stop [--force]            Stop the running gateway in an orderly way
+aipp key create|list|revoke    Local keys: an identity and limits per client
 aipp config show               Print the effective config (secrets redacted)
 aipp content-log on|off|status Toggle local request-content logging (+ disclosure)
 aipp tokemetry status|dlq|backfill  Exporter health / dead letters / history backfill
@@ -247,6 +248,7 @@ definition for a manual install.
 - [Dynamic routing](docs/dynamic-routing.md),
   [routing control per request and session](docs/routing-control.md),
   [outbound secret scan](docs/secret-scan.md),
+  [local keys per client](docs/local-keys.md),
   [subscription windows](docs/subscription-windows.md),
   [prompt-cache health](docs/cache-health.md),
   [balance](docs/balance.md),

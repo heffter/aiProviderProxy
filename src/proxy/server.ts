@@ -63,6 +63,11 @@ export interface ClaudeProxyOptions {
   gatewayUrl: string;
   /** The gateway access token, when the gateway requires one. */
   gatewayToken?: string;
+  /**
+   * The local key (Task 122) presented to the gateway for a request that
+   * brings none of its own.
+   */
+  clientKey?: string;
   /** Where intercepted non-gateway requests go; tests point it elsewhere. */
   upstream?: { port?: number; ca?: string; host?: string };
   /** One line per event; never receives a header or body. */
@@ -237,6 +242,10 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
       headers.host = gateway.host;
       if (options.gatewayToken) {
         headers['x-aipp-token'] = options.gatewayToken;
+      }
+      // A key the client sent itself (a project's own) wins.
+      if (options.clientKey && headers['x-aipp-key'] === undefined) {
+        headers['x-aipp-key'] = options.clientKey;
       }
       up = http.request(
         {

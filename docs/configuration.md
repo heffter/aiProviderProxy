@@ -117,6 +117,7 @@ protects.
 | `server.host`                   | `"127.0.0.1"` | Listen host.                                                                                                                                                                                                   |
 | `server.accessToken`            | `null`        | Gateway access token: a credential reference (preferred) or an inline string (deprecated). `null` means no token.                                                                                              |
 | `server.allowedHosts`           | `[]`          | Extra names accepted in the `Host` header of a loopback-bound gateway, besides `127.0.0.1`, `localhost` and `::1`. Any other name is refused with 403 (DNS-rebinding defence).                                 |
+| `server.localKeys.mode` | `"optional"` | Local keys, an identity per client (`x-aipp-key`, `aipp key create`): `optional` serves a request without a key as before and refuses an unknown or revoked key; `required` makes inference need a valid key; `off` ignores the header. Needs a restart. See [local-keys.md](local-keys.md). |
 | `server.allowedOrigins`         | `[]`          | Browser origins (`scheme://host[:port]`) allowed to call the gateway. A request carrying any other `Origin` than the gateway's own is refused with 403.                                                        |
 | `server.requireJsonContentType` | `true`        | POST requests must send `content-type: application/json`; anything else is refused with 415.                                                                                                                   |
 | `server.shutdownGraceSeconds`   | `30`          | How long a stopping gateway waits for running requests before it cuts them (0-3600). `0` cuts at once. A second stop signal ends the wait. See [operator.md](operator.md#stopping-and-restarting-the-gateway). |
@@ -141,6 +142,7 @@ host is refused at startup. Unknown keys are rejected in this section.
 | `proxy.enabled` | `true`        | Start the proxy.             |
 | `proxy.host`    | `"127.0.0.1"` | Proxy listen host.           |
 | `proxy.port`    | `4101`        | Proxy listen port (1-65535). |
+| `proxy.clientKey` | `null` | The local key the proxy presents for requests that bring none, so Claude Code in proxy mode has an identity. Inline or a credential reference. See [local-keys.md](local-keys.md). |
 
 See [remote-control.md](remote-control.md) and
 [architecture/decisions/D-022-claude-proxy.md](architecture/decisions/D-022-claude-proxy.md).

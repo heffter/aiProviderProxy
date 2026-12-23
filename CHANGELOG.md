@@ -6,6 +6,17 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Local keys (Task 122): `aipp key create|list|revoke` gives each client
+  (Claude Code, Codex, a script, a project) a key of its own, presented in
+  the `x-aipp-key` header. Its requests are recorded under the key's label
+  (`clientKey` in `history.jsonl`, `byClientKey` in the dashboard data,
+  `extra.gateway.client_key` in Tokemetry), may only ask for the models
+  the key allows (403), and are refused once the key has spent its daily
+  or monthly budget (429). Keys are stored hashed and take effect on a
+  running gateway within a second. `server.localKeys.mode` is `optional`
+  by default (a request without a key is served as before); `required`
+  makes inference need a key. `proxy.clientKey` lets the Claude Code proxy
+  present a key. See `docs/local-keys.md`.
 - `aipp stop [--force] [--timeout SECONDS]` (Task 128): stops the running
   gateway from another process in the same orderly way as a stop signal,
   and returns when it has stopped. This is the first orderly stop on

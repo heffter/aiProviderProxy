@@ -28,6 +28,8 @@ export interface CliDeps {
   openTokemetryOutbox?: () => TokemetryOutbox;
   /** Replacements for what `aipp stop` uses from the outside (tests). */
   stop?: import('./commands/stop.js').StopDeps;
+  /** Replacements for what `aipp key` uses from the outside (tests). */
+  key?: import('./commands/key.js').KeyDeps;
   /** Boots the gateway for `start`; injected in tests. Resolves when it stops. */
   startGateway?: (io: CliIO, configFile?: string) => Promise<number>;
   /** Whether the gateway answers at a base URL; injected in tests (Task 66). */

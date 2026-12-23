@@ -30,6 +30,8 @@ export interface RequestContextInit {
   project?: string;
   machine?: string;
   agentId?: string;
+  /** Label of the local key the request presented (Task 122). */
+  clientKey?: string;
   streaming?: boolean;
 }
 
@@ -50,6 +52,8 @@ export class RequestContext {
   project?: string;
   machine?: string;
   agentId?: string;
+  /** Label of the local key the request presented (Task 122). */
+  clientKey?: string;
   /**
    * Short hashes of the request's tool list and system prompt (Task 118),
    * for telling why a prompt cache was missed. Never the text itself.
@@ -72,6 +76,7 @@ export class RequestContext {
     this.project = init.project;
     this.machine = init.machine;
     this.agentId = init.agentId;
+    this.clientKey = init.clientKey;
     this.streaming = init.streaming ?? false;
     this.startedWall = this.clock.wall();
   }

@@ -68,6 +68,20 @@ export const serverSchema = z
      */
     allowedHosts: z.array(z.string().min(1)).default([]),
     /**
+     * Local keys (Task 122): an identity per client, presented in the
+     * `x-aipp-key` header and made with `aipp key create`. `optional`
+     * (the default): a request without a key is served as before, one with
+     * a key is recorded under the key's label and held to its limits, and
+     * an unknown or revoked key is refused. `required`: inference needs a
+     * valid key. `off`: the header is ignored. See docs/local-keys.md.
+     */
+    localKeys: z
+      .object({
+        mode: z.enum(['off', 'optional', 'required']).default('optional'),
+      })
+      .strict()
+      .prefault({}),
+    /**
      * Browser origins (scheme://host[:port]) allowed to call the gateway.
      * Empty by default: a request carrying any other `Origin` header than
      * the gateway's own is refused (Task 93).
@@ -1452,6 +1466,15 @@ export const proxySchema = z
     enabled: z.boolean().default(true),
     host: z.string().min(1).default('127.0.0.1'),
     port: port.default(4101),
+    /**
+     * The local key (Task 122) the proxy presents for requests that come
+     * without one, so Claude Code in proxy mode has an identity without a
+     * key in its own settings. Inline or a credential reference.
+     */
+    clientKey: z
+      .union([z.string().min(1), credentialRefSchema])
+      .nullable()
+      .default(null),
   })
   .strict();
 

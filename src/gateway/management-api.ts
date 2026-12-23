@@ -425,7 +425,13 @@ export class ManagementApi {
     }
     const project = body.project ?? header(request.headers, 'x-aipp-project');
     const deps = councilHost({
-      handle: (r) => this.handle(r),
+      // The council's own requests are the caller's (Task 122): they are
+      // recorded under its local key and held to that key's limits.
+      handle: (r) =>
+        this.handle({
+          ...r,
+          ...(request.client ? { client: request.client } : {}),
+        }),
       pricing: () => this.deps.pricing?.current(),
       charsPerToken:
         this.deps.config.budget.admission?.charsPerToken ??

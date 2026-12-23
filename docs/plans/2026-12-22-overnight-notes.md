@@ -51,7 +51,8 @@ Ground rules kept overnight:
 | 119  | Done in three commits. Request override headers (`x-aipp-model`, `x-aipp-cache`, `x-aipp-fallback`, `x-aipp-dynamic`, per request or kept for the session); named routing presets with `aipp preset`, switchable while the gateway runs; session classes in shadow mode with `aipp policy classes`. A stale-pin bug in hot reload found and fixed on the way. Live session-class routing is Task 134. | aeb3a36, a386d6e, fe83266 |
 | 127  | Done. `integrations.tokemetry.batchMaxBytes` and `queueMaxBytes` are enforced instead of removed: exports are split by request size; a full outbox sheds exported rows, then refuses new events with a count and a warning. The Tokemetry commands and doctor now read the outbox at `queuePath`. | 41e0866 |
 | 120  | Done. Outbound secret scan: key-shaped text in a request that leaves for another provider is logged (default), redacted or keeps the request from that provider, per provider. 15 key formats plus an optional generic rule. `aipp policy secrets`, a line per hop in `aipp policy explain`. Never on a subscription request. | 19eb480 |
-| 128  | Done. `aipp stop [--force] [--timeout N]`: an orderly stop from another process, on every platform (the first one on Windows). The gateway writes an owner-only control file with a per-run token; `POST /api/shutdown` needs that token. 30 tests, 21 mutations all caught. Not tried against the running gateway (it runs the old build and is not restarted). | (this commit) |
+| 128  | Done. `aipp stop [--force] [--timeout N]`: an orderly stop from another process, on every platform (the first one on Windows). The gateway writes an owner-only control file with a per-run token; `POST /api/shutdown` needs that token. 30 tests, 21 mutations all caught. Not tried against the running gateway (it runs the old build and is not restarted). | `a991ef6` |
+| 122  | Done, with three parts left as tasks 135-137. Local keys: `aipp key create|list|revoke`, the `x-aipp-key` header, label on usage (history, dashboard data, Tokemetry), model allowlist (403), daily and monthly budget per key (429), `server.localKeys.mode` optional by default, `proxy.clientKey`. 39 tests plus proxy, council and pass-through checks. 28 mutations: 25 caught at once; of the 3 survivors one was a branch with no effect (removed) and two were closed with tests. Not tried against the running gateway. | (this commit) |
 
 ## Decisions taken
 
@@ -1552,6 +1553,50 @@ Committed in parts, each with the gate green.
 - **Not verified live.** The running gateway is the old build and has no
   control file, so `aipp stop` says "no running gateway found" until it
   has been restarted once the old way.
+### Task 122: local keys
+
+- **Scope, as you decided: single owner.** A key is an identity and a set
+  of limits for one of your own tools, not a security boundary. The doc
+  says so in its first section. Anything running as you can read or edit
+  `local-keys.json`; I did not pretend otherwise.
+- **Stored as SHA-256, not a slow password hash.** The key is 256 random
+  bits, so there is nothing to brute-force, and the hash runs on every
+  request. This is the usual practice for API keys (slow hashes are for
+  low-entropy passwords).
+- **Its own header, `x-aipp-key`.** `Authorization` and `x-api-key`
+  carry the provider or subscription credential that passes through, so
+  the key cannot live there. The header is removed before anything goes
+  upstream; the proxy and the Codex pass-through already drop every
+  `x-aipp-*` header (I checked both and added assertions).
+- **Default mode `optional`.** With no keys made, nothing changes for any
+  client. An unknown or revoked key is refused even in optional mode: a
+  client that sends a wrong key should hear about it instead of running
+  unlabelled.
+- **The mode needs a restart; keys do not.** A guard test
+  (`test/config/reload.test.ts`) says no `server.*` setting may change
+  under a running gateway, and I kept to it. Keys made or revoked are
+  picked up from the file within a second.
+- **The per-key budget is checked against finished requests.** It does not
+  reserve like the gateway-wide budget, so a key can overshoot by the
+  requests that run when it reaches its limit. I chose this because the
+  ledger has one set of windows and making it per key is a larger change
+  to the most sensitive store; the gateway-wide budget still caps
+  everything. Subscription requests are counted but not spent, and
+  requests without a known cost are counted separately, never as $0.
+  If you want hard per-key limits, that is a task for the ledger.
+- **Model list: checked against what the client asks for** (body model
+  and the `x-aipp-model` override), not against where routing sends it.
+  Not applied to the Codex pass-through, which is not parsed.
+- **Left out, each now a task:** `aipp connect` writing the key (135; the
+  undo record in connect handles one header line today, and a key in a
+  settings file in clear text is your call), a routing preset per key
+  (136; presets are merged into the whole configuration, the planner is
+  not per request), the tool policy using the key as identity (137).
+- **New folder `src/clients/`**, added to the gate's test and coverage
+  lists in `vitest.gates.config.mts`.
+- **Suggested first use:** `aipp key create claude-code`, put it in
+  `proxy.clientKey` as an environment reference, restart once. I did not
+  do this: it creates a credential and changes the configuration.
 
 ## Waiting for the owner
 

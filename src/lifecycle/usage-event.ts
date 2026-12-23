@@ -63,6 +63,11 @@ export interface CanonicalUsageEvent {
   project?: string;
   machine?: string;
   agentId?: string;
+  /**
+   * Label of the local key the request presented (Task 122). Absent for a
+   * request without a key.
+   */
+  clientKey?: string;
 
   /** Null exactly when {@link provenance} is `uncertain`. */
   inputTokens: number | null;
@@ -300,6 +305,7 @@ export function buildUsageEvent(input: UsageEventInput): CanonicalUsageEvent {
     project: ctx.project,
     machine: ctx.machine,
     agentId: ctx.agentId,
+    ...(ctx.clientKey ? { clientKey: ctx.clientKey } : {}),
 
     inputTokens: tokens.inputTokens,
     outputTokens: tokens.outputTokens,

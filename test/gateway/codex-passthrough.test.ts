@@ -63,6 +63,8 @@ describe('codex pass-through helpers', () => {
       'content-encoding': 'zstd',
       'x-aipp-token': 'gw',
       'x-aipp-project': 'p',
+      // Task 122: the local key is for the gateway alone.
+      'x-aipp-key': 'local-key',
     };
     expect(forwardHeaders(h, 12)).toEqual({
       authorization: 'Bearer chatgpt-token',

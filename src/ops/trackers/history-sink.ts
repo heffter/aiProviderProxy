@@ -58,6 +58,8 @@ export interface HistoryEntry {
   latencyMs: number;
   sessionId?: string;
   agentId?: string;
+  /** Label of the local key the request presented (Task 122). */
+  clientKey?: string;
   costEstimateUsd?: number;
   /**
    * Short hashes of the request's tool list and system prompt (Task 118):
@@ -148,6 +150,7 @@ export class HistorySink implements UsageEventSink {
       latencyMs: event.latencyMs,
       sessionId: event.sessionId,
       agentId: event.agentId,
+      ...(event.clientKey ? { clientKey: event.clientKey } : {}),
       costEstimateUsd: event.costEstimateUsd,
       ...promptShapeOf(event),
     };

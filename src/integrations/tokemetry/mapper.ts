@@ -198,6 +198,8 @@ export function mapToIngest(
         // Task 34: hops skipped by eligibility before this attempt.
         eligibility_exclusions: r.eligibilityExclusions,
         cost_estimate_usd: event.costEstimateUsd,
+        // Task 122: which local key (client) the request came from.
+        ...(event.clientKey ? { client_key: event.clientKey } : {}),
         usage_provenance: event.provenance,
         usage_uncertain: event.provenance === 'uncertain',
         // Task 91: an event rebuilt from history.jsonl says so.

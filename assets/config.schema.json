@@ -106,6 +106,22 @@
             "minLength": 1
           }
         },
+        "localKeys": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "mode": {
+              "default": "optional",
+              "type": "string",
+              "enum": [
+                "off",
+                "optional",
+                "required"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
         "allowedOrigins": {
           "default": [],
           "type": "array",
@@ -181,6 +197,82 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 65535
+        },
+        "clientKey": {
+          "default": null,
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "env"
+                        },
+                        "name": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "name"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "file"
+                        },
+                        "path": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "path"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "dotenv"
+                        },
+                        "path": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "path",
+                        "name"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false

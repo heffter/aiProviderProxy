@@ -140,6 +140,8 @@ export const STATE_FILES: readonly string[] = [
   'window-burn.jsonl',
   'subscription-windows.json',
   'connect-state.json',
+  'local-keys.json',
+  'local-key-spend.json',
   'budget.db',
   'alerts.db',
   'sessions.db',

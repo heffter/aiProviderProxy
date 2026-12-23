@@ -144,6 +144,13 @@ import {
 } from '../ops/cache/index.js';
 import type { MeshStore } from '../ops/mesh/index.js';
 import { resolveSecret } from '../config/credentials.js';
+import {
+  LOCAL_KEY_HEADER,
+  LocalKeyGate,
+  stripLocalKey,
+  type KeyRefusal,
+  type LocalKeyRecord,
+} from '../clients/local-keys.js';
 import { checkRequestLimits, type LimitPolicy } from './limits.js';
 import {
   handleCodexPassthrough,
@@ -238,6 +245,13 @@ export interface GatewayRequest {
   body: string;
   /** Aborted when the client disconnects; cancels the upstream request. */
   signal?: AbortSignal;
+  /**
+   * The local key the request presented (Task 122). Set by the gateway
+   * itself: {@link Gateway.handle} fills it in from the `x-aipp-key`
+   * header, and the gateway's own follow-up requests (the council's
+   * stages) carry their caller's. The HTTP listener never sets it.
+   */
+  client?: LocalKeyRecord;
 }
 
 /** A gateway response. */
@@ -356,6 +370,8 @@ export interface GatewayDeps {
    * gateway runs in a runtime that can be stopped.
    */
   control?: { token: string; requestStop(force: boolean): void };
+  /** The local keys (Task 122); without it no key is asked for or read. */
+  localKeys?: LocalKeyGate;
   /** Live overflow decisions per session (Task 73); present in live mode. */
   overflowDecisions?: OverflowDecisionStore;
   /** Overflow spend this month, for the overflow cap (Task 73). */
@@ -515,6 +531,33 @@ function inferenceUnauthorized(path: string): GatewayResponse {
     return chatErrorResponse(401, chatError('authentication_error', message));
   }
   return errorResponse(anthropicError('authentication_error', message));
+}
+
+/** The answer to a request refused for its local key (Task 122). */
+function keyRefusalResponse(
+  path: string,
+  refusal: KeyRefusal,
+): GatewayResponse {
+  const type =
+    refusal.kind === 'authentication'
+      ? 'authentication_error'
+      : refusal.kind === 'permission'
+        ? 'permission_error'
+        : 'rate_limit_error';
+  if (path === '/v1/responses') {
+    return responsesErrorResponse(
+      refusal.status,
+      responsesError(
+        type,
+        refusal.message,
+        refusal.kind === 'budget' ? { code: 'budget_exceeded' } : {},
+      ),
+    );
+  }
+  if (path === '/v1/chat/completions') {
+    return chatErrorResponse(refusal.status, chatError(type, refusal.message));
+  }
+  return json(refusal.status, anthropicError(type, refusal.message));
 }
 
 /** A copy of a response with one more header. */
@@ -1429,16 +1472,45 @@ export class Gateway {
     ) {
       return inferenceUnauthorized(path);
     }
+    // Task 122: whose request this is. A key is read on the routes that
+    // spend provider credentials; a request the gateway makes for a caller
+    // (a council stage) already carries the caller's.
+    let client = incoming.client;
+    const keyMode = this.deps.config.server.localKeys.mode;
+    if (
+      client === undefined &&
+      this.deps.localKeys &&
+      keyMode !== 'off' &&
+      ((incoming.method === 'POST' && path.startsWith('/v1/')) ||
+        (incoming.method === 'GET' && path === '/v1/models') ||
+        (incoming.method === 'POST' && path === '/api/council'))
+    ) {
+      const reading = this.deps.localKeys.identify(
+        header(incoming.headers, LOCAL_KEY_HEADER),
+      );
+      const refused = LocalKeyGate.admission(reading, keyMode);
+      if (refused) {
+        return keyRefusalResponse(path, refused);
+      }
+      if (reading.kind === 'ok') {
+        client = reading.record;
+      }
+    }
     // From here on the gateway token can never reach an upstream provider. Only
     // POST routes dispatch upstream; GET management routes keep the original
     // headers so their own token check still sees x-aipp-token.
-    const request: GatewayRequest =
-      incoming.method === 'POST'
+    // The local key (Task 122) goes no further than this either.
+    const request: GatewayRequest = {
+      ...incoming,
+      ...(incoming.method === 'POST'
         ? {
-            ...incoming,
-            headers: stripGatewayToken(incoming.headers, this.accessToken),
+            headers: stripLocalKey(
+              stripGatewayToken(incoming.headers, this.accessToken),
+            ),
           }
-        : incoming;
+        : {}),
+      client,
+    };
     // Reject oversized or pathologically nested request bodies before any parse
     // (NFR-SEC-008): a hard resource limit on every POST body.
     if (request.method === 'POST' && request.body.length > 0) {
@@ -1488,6 +1560,28 @@ export class Gateway {
       return this.declareAlias(request, await this.handleResponses(request));
     }
     return this.declareAlias(request, await this.handleChat(request));
+  }
+
+  /**
+   * The refusal for a request whose local key (Task 122) does not allow
+   * the model it asks for, or has no budget left. A model override
+   * (`x-aipp-model`) is held to the key's list too.
+   */
+  private localKeyRefusal(
+    request: GatewayRequest,
+    model: string,
+    path: string,
+  ): GatewayResponse | undefined {
+    if (!request.client || !this.deps.localKeys) {
+      return undefined;
+    }
+    // The override in force, from the header or kept for the session.
+    const override = this.routes.overridesFor(request.headers)?.model;
+    const refusal = this.deps.localKeys.refusal(
+      request.client,
+      override ? [model, override] : [model],
+    );
+    return refusal ? keyRefusalResponse(path, refusal) : undefined;
   }
 
   /** Management routes, and the answer for a path nobody serves. */
@@ -2372,10 +2466,19 @@ export class Gateway {
       pinned,
     );
 
+    const keyRefusal = this.localKeyRefusal(
+      request,
+      parsed.request.model,
+      '/v1/messages',
+    );
+    if (keyRefusal) {
+      return keyRefusal;
+    }
     const ctx = new RequestContext(
       {
         clientProtocol: 'anthropic_messages',
         requestedModel: parsed.request.model,
+        ...(request.client ? { clientKey: request.client.label } : {}),
         // The headers the session pin is keyed by (Task 99).
         sessionId: RoutePlanner.sessionIdOf(request.headers),
         streaming: parsed.request.stream,
@@ -3123,10 +3226,19 @@ export class Gateway {
     );
 
     const sessionId = RoutePlanner.sessionIdOf(request.headers);
+    const keyRefusal = this.localKeyRefusal(
+      request,
+      parsed.request.model,
+      '/v1/responses',
+    );
+    if (keyRefusal) {
+      return keyRefusal;
+    }
     const ctx = new RequestContext(
       {
         clientProtocol: 'openai_responses',
         requestedModel: parsed.request.model,
+        ...(request.client ? { clientKey: request.client.label } : {}),
         sessionId,
         streaming: parsed.request.stream,
       },
@@ -3742,10 +3854,19 @@ export class Gateway {
     // only Claude Code's header was read here, so a chat client's
     // x-aipp-session-id pinned the route but was missing from its records.
     const sessionId = RoutePlanner.sessionIdOf(request.headers);
+    const keyRefusal = this.localKeyRefusal(
+      request,
+      parsed.request.model,
+      '/v1/chat/completions',
+    );
+    if (keyRefusal) {
+      return keyRefusal;
+    }
     const ctx = new RequestContext(
       {
         clientProtocol: 'openai_chat',
         requestedModel: parsed.request.model,
+        ...(request.client ? { clientKey: request.client.label } : {}),
         sessionId,
         streaming: parsed.request.stream,
       },

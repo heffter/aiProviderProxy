@@ -291,6 +291,8 @@ export interface DashboardSummary {
   uncertainUsageRequests: number;
   byProvider: Record<string, { requests: number; costUsd: number }>;
   byAgent: Record<string, { requests: number; costUsd: number }>;
+  /** Per local key label (Task 122); requests without a key are not in it. */
+  byClientKey: Record<string, { requests: number; costUsd: number }>;
 }
 
 function emptySummary(): DashboardSummary {
@@ -303,6 +305,7 @@ function emptySummary(): DashboardSummary {
     uncertainUsageRequests: 0,
     byProvider: {},
     byAgent: {},
+    byClientKey: {},
   };
 }
 
@@ -401,6 +404,11 @@ export class HistorySummarizer {
       a.requests += 1;
       a.costUsd += cost;
     }
+    if (e.clientKey) {
+      const k = (s.byClientKey[e.clientKey] ??= { requests: 0, costUsd: 0 });
+      k.requests += 1;
+      k.costUsd += cost;
+    }
   }
 
   /** A copy, so a caller cannot mutate the running totals. */
@@ -414,6 +422,9 @@ export class HistorySummarizer {
       ),
       byAgent: Object.fromEntries(
         Object.entries(s.byAgent).map(([k, v]) => [k, { ...v }]),
+      ),
+      byClientKey: Object.fromEntries(
+        Object.entries(s.byClientKey).map(([k, v]) => [k, { ...v }]),
       ),
     };
   }
