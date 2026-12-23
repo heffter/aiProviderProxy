@@ -13,6 +13,8 @@
  * every request carries its full history, as the chat path does.
  */
 
+import { readResponsesResponse } from '../protocols/canonical/read-response.js';
+import { writeChatCompletion } from '../protocols/canonical/write-response.js';
 import { sseFrames } from './sse.js';
 
 type Json = Record<string, unknown>;
@@ -226,47 +228,15 @@ export function isResponsesObject(body: unknown): body is Json {
 
 /** Map a Responses object to a chat completion. */
 export function responsesToChatCompletion(response: Json): Json {
-  const output = (
-    Array.isArray(response.output) ? response.output : []
-  ) as Json[];
-  let text = '';
-  const toolCalls: Json[] = [];
-  for (const item of output) {
-    if (item.type === 'message') {
-      for (const part of (Array.isArray(item.content)
-        ? item.content
-        : []) as Json[]) {
-        if (part.type === 'output_text' && typeof part.text === 'string') {
-          text += part.text;
-        }
-      }
-    } else if (item.type === 'function_call') {
-      toolCalls.push({
-        id: item.call_id,
-        type: 'function',
-        function: { name: item.name, arguments: item.arguments ?? '' },
-      });
-    }
-  }
-  const usage = chatUsage(response.usage);
-  return {
-    id: response.id,
-    object: 'chat.completion',
-    created: response.created_at,
-    model: response.model,
-    choices: [
-      {
-        index: 0,
-        message: {
-          role: 'assistant',
-          content: text.length > 0 ? text : null,
-          ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
-        },
-        finish_reason: finishReason(response),
-      },
-    ],
-    ...(usage ? { usage } : {}),
-  };
+  return writeChatCompletion(
+    readResponsesResponse(response),
+    {
+      id: response.id,
+      created: response.created_at,
+      model: response.model,
+    },
+    null,
+  );
 }
 
 function chunk(meta: Json, choice: Json | undefined, usage?: Json): string {

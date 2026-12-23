@@ -25,6 +25,15 @@ import {
 } from '../../protocols/canonical/model.js';
 import { flattenToolResults } from '../../protocols/canonical/normalize.js';
 import { readChatBody } from '../../protocols/canonical/read-chat.js';
+import {
+  readChatFinish,
+  readChatUsage,
+} from '../../protocols/canonical/read-response.js';
+import type {
+  CanonAnswerPart,
+  CanonResponse,
+} from '../../protocols/canonical/response.js';
+import { writeChatCompletion } from '../../protocols/canonical/write-response.js';
 
 /** A Gemini `generateContent` request body (subset produced by translation). */
 export interface GeminiRequestBody {
@@ -592,45 +601,68 @@ export function geminiUsage(metadata: unknown):
   return usage;
 }
 
-/** Extract text and tool calls from a Gemini candidate's parts. */
-function partsToChat(
-  parts: unknown,
+/**
+ * Read a complete Gemini answer into the canonical response (Task 131).
+ * Gemini gives a tool call no id, so each gets one from `toolIdPrefix` and
+ * its place; `onSignature` receives its thought signature under that id.
+ */
+export function readGeminiResponse(
+  body: unknown,
   toolIdPrefix: string,
   onSignature?: SignatureSink,
-): { text: string; toolCalls: Array<Record<string, unknown>> } {
-  let text = '';
-  const toolCalls: Array<Record<string, unknown>> = [];
-  if (Array.isArray(parts)) {
-    parts.forEach((part, i) => {
-      const p = part as {
-        text?: string;
-        thought?: unknown;
-        functionCall?: { name?: string; args?: unknown };
-        thoughtSignature?: unknown;
-      };
-      if (p.thought === true) {
-        // A thought summary is not part of the answer.
-        return;
+): CanonResponse {
+  const b = (body ?? {}) as {
+    candidates?: Array<{
+      content?: { parts?: unknown };
+      finishReason?: string;
+    }>;
+    usageMetadata?: unknown;
+  };
+  const candidate = b.candidates?.[0];
+  const raw = candidate?.content?.parts;
+  const parts: CanonAnswerPart[] = [];
+  (Array.isArray(raw) ? (raw as unknown[]) : []).forEach((part, i) => {
+    const p = part as {
+      text?: string;
+      thought?: unknown;
+      functionCall?: { name?: string; args?: unknown };
+      thoughtSignature?: unknown;
+    };
+    if (p.thought === true) {
+      // A thought summary is not part of the answer.
+      return;
+    }
+    if (typeof p.text === 'string') {
+      parts.push({ type: 'text', text: p.text });
+    } else if (p.functionCall) {
+      const id = `${toolIdPrefix}_${i}`;
+      if (typeof p.thoughtSignature === 'string') {
+        onSignature?.(id, p.thoughtSignature);
       }
-      if (typeof p.text === 'string') {
-        text += p.text;
-      } else if (p.functionCall) {
-        const id = `${toolIdPrefix}_${i}`;
-        if (typeof p.thoughtSignature === 'string') {
-          onSignature?.(id, p.thoughtSignature);
-        }
-        toolCalls.push({
-          id,
-          type: 'function',
-          function: {
-            name: String(p.functionCall.name ?? ''),
-            arguments: JSON.stringify(p.functionCall.args ?? {}),
-          },
-        });
-      }
-    });
+      parts.push({
+        type: 'tool_call',
+        id,
+        name: String(p.functionCall.name ?? ''),
+        argumentsText: JSON.stringify(p.functionCall.args ?? {}),
+      });
+    }
+  });
+  const note = geminiFailureNote(body);
+  if (note) {
+    const said = parts.some((p) => p.type === 'text' && p.text.length > 0);
+    parts.push({ type: 'text', text: said ? `\n${note}` : note });
   }
-  return { text, toolCalls };
+  const usage = readChatUsage(geminiUsage(b.usageMetadata));
+  return {
+    parts,
+    stop: parts.some((p) => p.type === 'tool_call')
+      ? 'tool_calls'
+      : readChatFinish(
+          geminiBlockedFinish(body) ??
+            geminiFinishToChat(candidate?.finishReason),
+        ),
+    ...(usage ? { usage } : {}),
+  };
 }
 
 /**
@@ -645,44 +677,9 @@ export function geminiResponseToChat(
   created: number,
   onSignature?: SignatureSink,
 ): Record<string, unknown> {
-  const b = (body ?? {}) as {
-    candidates?: Array<{
-      content?: { parts?: unknown };
-      finishReason?: string;
-    }>;
-    usageMetadata?: unknown;
-  };
-  const candidate = b.candidates?.[0];
-  const { text, toolCalls } = partsToChat(
-    candidate?.content?.parts,
+  return writeChatCompletion(readGeminiResponse(body, id, onSignature), {
     id,
-    onSignature,
-  );
-  const note = geminiFailureNote(body);
-  const content = note ? (text.length > 0 ? `${text}\n${note}` : note) : text;
-  const message: Record<string, unknown> = { role: 'assistant' };
-  if (toolCalls.length > 0) {
-    message.content = content.length > 0 ? content : null;
-    message.tool_calls = toolCalls;
-  } else {
-    message.content = content;
-  }
-  const finishReason =
-    toolCalls.length > 0
-      ? 'tool_calls'
-      : (geminiBlockedFinish(body) ??
-        geminiFinishToChat(candidate?.finishReason));
-
-  const obj: Record<string, unknown> = {
-    id,
-    object: 'chat.completion',
     created,
     model,
-    choices: [{ index: 0, message, finish_reason: finishReason }],
-  };
-  const usage = geminiUsage(b.usageMetadata);
-  if (usage) {
-    obj.usage = usage;
-  }
-  return obj;
+  });
 }

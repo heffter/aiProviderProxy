@@ -19,10 +19,12 @@
  */
 
 import { readResponses } from '../canonical/read-responses.js';
+import { readChatResponse } from '../canonical/read-response.js';
+import { answerCalls, answerText } from '../canonical/response.js';
+import { writeChatFinish } from '../canonical/write-response.js';
 import { writeChat, type ChatWriteOptions } from '../canonical/write-chat.js';
 import type { ParsedResponsesRequest } from './request.js';
 import type {
-  CanonicalOutput,
   CanonicalResponseResult,
   CanonicalResponseUsage,
   ResponseStatus,
@@ -212,39 +214,31 @@ export function chatResponseToCanonical(
   body: unknown,
   model: string,
 ): CanonicalResponseResult {
-  const b = (body ?? {}) as {
-    id?: string;
-    choices?: Array<{
-      finish_reason?: string;
-      message?: { content?: string | null; tool_calls?: ChatToolCall[] };
-    }>;
-    usage?: unknown;
-  };
-  const choice = b.choices?.[0];
-  const message = choice?.message;
-  const outputs: CanonicalOutput[] = [];
-
-  if (typeof message?.content === 'string' && message.content.length > 0) {
-    outputs.push({ kind: 'message', text: message.content });
-  }
-  for (const call of message?.tool_calls ?? []) {
-    outputs.push({
-      kind: 'function_call',
-      callId: call.id,
-      name: call.function.name,
-      arguments: call.function.arguments,
-    });
-  }
-
+  const canon = readChatResponse(body);
+  const text = answerText(canon);
   const { status, incompleteReason } = finishReasonToStatus(
-    choice?.finish_reason,
+    writeChatFinish(canon.stop),
   );
+  const usage = canon.usage;
   return {
-    id: b.id,
+    id: canon.id,
     model,
     status,
     incompleteReason,
-    outputs,
-    usage: chatUsageToCanonical(b.usage),
+    outputs: [
+      ...(text.length > 0 ? [{ kind: 'message' as const, text }] : []),
+      ...answerCalls(canon).map((call) => ({
+        kind: 'function_call' as const,
+        callId: call.id,
+        name: call.name,
+        arguments: call.argumentsText,
+      })),
+    ],
+    usage: usage && {
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      cachedInputTokens: usage.cachedInputTokens,
+      reasoningTokens: usage.reasoningTokens,
+    },
   };
 }

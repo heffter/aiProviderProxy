@@ -21,6 +21,12 @@ import {
 } from '../../protocols/canonical/model.js';
 import { flattenToolResults } from '../../protocols/canonical/normalize.js';
 import { readChatBody } from '../../protocols/canonical/read-chat.js';
+import {
+  readChatFinish,
+  readChatUsage,
+} from '../../protocols/canonical/read-response.js';
+import type { CanonResponse } from '../../protocols/canonical/response.js';
+import { writeChatCompletion } from '../../protocols/canonical/write-response.js';
 
 /** An Ollama /api/chat request body (subset produced by translation). */
 export interface OllamaRequestBody {
@@ -242,24 +248,42 @@ export function ollamaUsage(body: unknown):
   };
 }
 
-/** Translate an Ollama message's tool_calls into chat tool_calls. */
-function ollamaToolCalls(
-  toolCalls: unknown,
-  idPrefix: string,
-): Array<Record<string, unknown>> {
-  if (!Array.isArray(toolCalls)) return [];
-  return toolCalls.map((call, i) => {
-    const c = call as { function?: { name?: string; arguments?: unknown } };
-    const args = c.function?.arguments;
-    return {
-      id: `${idPrefix}_${i}`,
-      type: 'function',
-      function: {
-        name: String(c.function?.name ?? ''),
-        arguments: typeof args === 'string' ? args : JSON.stringify(args ?? {}),
-      },
-    };
-  });
+/** Read a complete Ollama answer into the canonical response (Task 131). */
+export function readOllamaResponse(
+  body: unknown,
+  toolIdPrefix: string,
+): CanonResponse {
+  const b = (body ?? {}) as {
+    message?: { content?: string; tool_calls?: unknown };
+    done_reason?: string;
+  };
+  const content = b.message?.content ?? '';
+  const calls = Array.isArray(b.message?.tool_calls)
+    ? (b.message.tool_calls as Array<{
+        function?: { name?: string; arguments?: unknown };
+      }>)
+    : [];
+  const usage = readChatUsage(ollamaUsage(body));
+  return {
+    parts: [
+      ...(content.length > 0 ? [{ type: 'text' as const, text: content }] : []),
+      ...calls.map((call, i) => {
+        const args = call.function?.arguments;
+        return {
+          type: 'tool_call' as const,
+          id: `${toolIdPrefix}_${i}`,
+          name: String(call.function?.name ?? ''),
+          argumentsText:
+            typeof args === 'string' ? args : JSON.stringify(args ?? {}),
+        };
+      }),
+    ],
+    stop:
+      calls.length > 0
+        ? 'tool_calls'
+        : readChatFinish(ollamaFinishToChat(b.done_reason)),
+    ...(usage ? { usage } : {}),
+  };
 }
 
 /** Translate an Ollama /api/chat response into a chat.completion object. */
@@ -269,32 +293,11 @@ export function ollamaResponseToChat(
   id: string,
   created: number,
 ): Record<string, unknown> {
-  const b = (body ?? {}) as {
-    message?: { content?: string; tool_calls?: unknown };
-    done_reason?: string;
-  };
-  const toolCalls = ollamaToolCalls(b.message?.tool_calls, id);
-  const message: Record<string, unknown> = { role: 'assistant' };
-  const content = b.message?.content ?? '';
-  if (toolCalls.length > 0) {
-    message.content = content.length > 0 ? content : null;
-    message.tool_calls = toolCalls;
-  } else {
-    message.content = content;
-  }
-  const finishReason =
-    toolCalls.length > 0 ? 'tool_calls' : ollamaFinishToChat(b.done_reason);
-
-  const obj: Record<string, unknown> = {
+  return writeChatCompletion(readOllamaResponse(body, id), {
     id,
-    object: 'chat.completion',
     created,
     model,
-    choices: [{ index: 0, message, finish_reason: finishReason }],
-  };
-  const usage = ollamaUsage(body);
-  if (usage) obj.usage = usage;
-  return obj;
+  });
 }
 
 /**

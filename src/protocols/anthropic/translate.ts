@@ -22,6 +22,11 @@ import type {
   ParsedMessagesRequest,
 } from './messages-request.js';
 import { readMessages } from '../canonical/read-messages.js';
+import { readChatResponse } from '../canonical/read-response.js';
+import {
+  writeMessagesContent,
+  writeMessagesStop,
+} from '../canonical/write-response.js';
 import { writeChat, type ChatWriteOptions } from '../canonical/write-chat.js';
 
 export {
@@ -193,51 +198,18 @@ export function openAIResponseToAnthropic(
   response: unknown,
   model: string,
 ): AnthropicMessageResponse {
-  const r = (response ?? {}) as {
-    id?: string;
-    choices?: Array<{
-      finish_reason?: string;
-      message?: { content?: string | null; tool_calls?: OpenAIToolCall[] };
-    }>;
-    usage?: {
-      prompt_tokens?: number;
-      completion_tokens?: number;
-      prompt_tokens_details?: { cached_tokens?: number };
-    };
-  };
-  const choice = r.choices?.[0];
-  const message = choice?.message;
-  const content: ContentBlock[] = [];
-
-  if (typeof message?.content === 'string' && message.content.length > 0) {
-    content.push({ type: 'text', text: message.content });
-  }
-  for (const call of message?.tool_calls ?? []) {
-    let input: unknown = {};
-    try {
-      input = JSON.parse(call.function.arguments || '{}');
-    } catch {
-      input = {};
-    }
-    content.push({
-      type: 'tool_use',
-      id: call.id,
-      name: call.function.name,
-      input,
-    });
-  }
-
+  const canon = readChatResponse(response);
   return {
-    id: r.id ?? '',
+    id: canon.id ?? '',
     type: 'message',
     role: 'assistant',
     model,
-    content,
-    stop_reason: openAIFinishToAnthropicStop(choice?.finish_reason),
+    content: writeMessagesContent(canon),
+    stop_reason: writeMessagesStop(canon.stop),
     usage: anthropicUsageFromChat(
-      r.usage?.prompt_tokens ?? 0,
-      r.usage?.completion_tokens ?? 0,
-      r.usage?.prompt_tokens_details?.cached_tokens,
+      canon.usage?.inputTokens ?? 0,
+      canon.usage?.outputTokens ?? 0,
+      canon.usage?.cachedInputTokens,
     ),
   };
 }

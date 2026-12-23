@@ -165,3 +165,11 @@ request side.
 - A canonical form for Anthropic-defined and OpenAI-hosted tools on other
   vendors' models. They have no schema to send and nobody to run them; the
   gateway keeps such requests off translated routes, as before.
+
+## Update 2026-12-23: responses (Task 131)
+
+Complete answers go through a canonical response as well
+(`src/protocols/canonical/response.ts`): text, tool calls and reasoning
+with its issuer, a stop reason, and usage whose totals include cached and
+reasoning tokens. There is one reader per upstream protocol and one writer
+per client protocol. Streams still pass through chat chunks (Task 132).

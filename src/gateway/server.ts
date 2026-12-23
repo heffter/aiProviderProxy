@@ -121,11 +121,7 @@ import {
   streamEventsForChatResult,
   type ParsedChatRequest,
 } from '../protocols/openai-chat/index.js';
-import {
-  anthropicThinkingToGlm,
-  extractGlmReasoningContent,
-  glmReasoningToAnthropicBlock,
-} from '../providers/zai/index.js';
+import { anthropicThinkingToGlm } from '../providers/zai/index.js';
 import { anthropicThinkingToErgo } from '../providers/bedrock/index.js';
 import { writeGemini } from '../providers/google/translate.js';
 import { writeOllama } from '../providers/ollama/translate.js';
@@ -3001,19 +2997,6 @@ export class Gateway {
                       : parsedResponse.body,
                     hop.model,
                   );
-              // The model's reasoning text becomes a leading (unsigned)
-              // thinking block, from any chat provider that reports it, as
-              // on a streamed answer (subtask 9.3, Task 138).
-              if (!verbatim) {
-                const block = glmReasoningToAnthropicBlock(
-                  extractGlmReasoningContent(parsedResponse.body),
-                );
-                if (block) {
-                  (responseBody as { content: unknown[] }).content.unshift(
-                    block,
-                  );
-                }
-              }
               const outHeaders: Record<string, string> = {
                 ...(firstParty
                   ? relayedHeaders(transportResponse.headers)

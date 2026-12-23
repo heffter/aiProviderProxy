@@ -15,13 +15,12 @@
  * chat request is routed to an Anthropic model.
  */
 
-import type {
-  CanonicalChatResult,
-  CanonicalChatUsage,
-  CanonicalToolCall,
-} from './response.js';
+import type { CanonicalChatResult, CanonicalChatUsage } from './response.js';
 import type { ParsedChatRequest } from './request.js';
 import { readChat } from '../canonical/read-chat.js';
+import { readMessagesResponse } from '../canonical/read-response.js';
+import { answerCalls, answerText } from '../canonical/response.js';
+import { writeChatFinish } from '../canonical/write-response.js';
 import { writeAnthropic } from '../canonical/write-anthropic.js';
 
 /**
@@ -193,34 +192,32 @@ export function anthropicResponseToChat(
   body: unknown,
   model: string,
 ): AnthropicToChatResult {
-  const b = (body ?? {}) as {
-    id?: string;
-    content?: AnthropicBlock[];
-    stop_reason?: string;
-    usage?: unknown;
+  const canon = readMessagesResponse(body);
+  const text = answerText(canon);
+  const calls = answerCalls(canon);
+  const usage = canon.usage;
+  return {
+    result: {
+      id: canon.id,
+      model,
+      finishReason: writeChatFinish(canon.stop),
+      text: text.length > 0 ? text : undefined,
+      toolCalls:
+        calls.length > 0
+          ? calls.map(({ id, name, argumentsText }) => ({
+              id,
+              name,
+              arguments: argumentsText,
+            }))
+          : undefined,
+      usage: usage && {
+        promptTokens: usage.inputTokens,
+        completionTokens: usage.outputTokens,
+        cachedTokens: usage.cachedInputTokens,
+      },
+    },
+    diagnostics: collectThinkingDiagnostics(
+      (body as { content?: unknown } | null | undefined)?.content,
+    ),
   };
-  const content = b.content ?? [];
-  let text = '';
-  const toolCalls: CanonicalToolCall[] = [];
-  for (const block of content) {
-    if (block.type === 'text' && typeof block.text === 'string') {
-      text += block.text;
-    } else if (block.type === 'tool_use') {
-      toolCalls.push({
-        id: String(block.id ?? ''),
-        name: String(block.name ?? ''),
-        arguments: JSON.stringify(block.input ?? {}),
-      });
-    }
-  }
-
-  const result: CanonicalChatResult = {
-    id: b.id,
-    model,
-    finishReason: anthropicStopToChatFinish(b.stop_reason),
-    text: text.length > 0 ? text : undefined,
-    toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
-    usage: anthropicUsageToChat(b.usage),
-  };
-  return { result, diagnostics: collectThinkingDiagnostics(content) };
 }

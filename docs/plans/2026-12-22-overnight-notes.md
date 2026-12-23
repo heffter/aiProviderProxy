@@ -58,7 +58,8 @@ Ground rules kept overnight:
 | 125  | Done. Schemas, PDFs and URL images on translated routes; new matrix row and OpenAI column. Wire formats checked in the providers' documentation, not against live providers. | `a43a031` |
 | 138  | Done. Reasoning text in unstreamed Messages answers from every chat provider, not Z.ai only. | `34428ef` |
 | 137  | Done. `tools.clients.<label>`: a tool policy per local key, which a client header cannot change. | `83e2041` |
-| 135  | Codex part done: `aipp connect codex --key-env NAME`. The Claude Code part waits for the owner. | (this commit) |
+| 135  | Codex part done: `aipp connect codex --key-env NAME`. The Claude Code part waits for the owner. | `6283060` |
+| 131  | Done. Canonical response model: one reader per upstream, one writer per client. No behaviour change; the translation matrix is byte-identical. | (this commit) |
 
 ## Decisions taken
 
@@ -1691,7 +1692,24 @@ Committed in parts, each with the gate green.
 - **Limit:** with local keys optional (the default), a client can leave its
   key out and get its surface's policy. `aipp doctor` warns about it.
 
+### Task 131: canonical response model
+
+- **The translators kept their names and signatures** and became a reader
+  plus a writer, so nothing that calls them changed and their tests stayed
+  as the safety net.
+- **Reasoning is now part of the answer**, so the special case for it in
+  the server is gone.
+- **Still a chat object in one place:** the Gemini and Ollama adapters hand
+  the gateway a `chat.completion`, written from the canonical response,
+  because usage accounting and the client writers read that form. Task 132
+  (streams) touches the same seam and is the place to change it.
+
 ## Waiting for the owner
+
+- Task 133, four more exports used only by their tests since Task 131:
+  `openAIFinishToAnthropicStop`, `anthropicUsageToChat`,
+  `chatUsageToCanonical`, `glmReasoningToAnthropicBlock`. Removing them
+  deletes tests, so I left them.
 
 - Task 135: may `aipp connect claude` write the local key in clear text into
   Claude Code's settings? Not built. aipp already refuses to write the
