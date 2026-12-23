@@ -79,3 +79,119 @@ export function openDb(
   }
   return applySqlitePragmas(new Database(path), options);
 }
+
+/** One step that brings a database from version n to n+1. */
+export interface Migration {
+  /** What the step does, for an error message. */
+  name: string;
+  /** Apply the step. Runs inside the migration's transaction. */
+  up: (db: Database.Database) => void;
+}
+
+/** What {@link migrate} found and did. */
+export interface MigrationResult {
+  /** The version the file had. */
+  from: number;
+  /** The version it has now. */
+  to: number;
+}
+
+/** Times a migration waits again for another process that holds the lock. */
+export const MIGRATION_LOCK_ATTEMPTS = 5;
+
+function isBusy(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && code.startsWith('SQLITE_BUSY');
+}
+
+/**
+ * Bring a database to the newest version of its owner's schema (Task 114).
+ * The version is SQLite's `user_version`: the number of steps of
+ * `migrations` that have been applied. One component owns each database
+ * file, so one number per file is enough.
+ *
+ * Every store used to run `CREATE TABLE IF NOT EXISTS` and then look for
+ * missing columns on every open, each in its own way. Two processes that
+ * started together could both find a column missing and both add it; the
+ * second failed with "duplicate column name". Here the pending steps run
+ * in one `BEGIN IMMEDIATE` transaction, and the version is read again
+ * inside it: the second process waits for the first, then finds nothing to
+ * do. A step that fails rolls the whole upgrade back.
+ *
+ * A file from before this mechanism has version 0 whatever it holds, so
+ * the steps that existed then are written to tolerate their own result
+ * ({@link addColumnIfMissing}, `CREATE TABLE IF NOT EXISTS`). Steps added
+ * later need not be.
+ *
+ * A file with a higher version than this build knows (it was opened by a
+ * newer build) is left as it is.
+ *
+ * @param component The owner's name, for error messages.
+ */
+export function migrate(
+  db: Database.Database,
+  component: string,
+  migrations: readonly Migration[],
+): MigrationResult {
+  const read = (): number =>
+    db.pragma('user_version', { simple: true }) as number;
+  const from = read();
+  // The common case costs one read and takes no lock.
+  if (from >= migrations.length) {
+    return { from, to: from };
+  }
+  const upgrade = db.transaction((): number => {
+    // Another process may have finished the upgrade while this one waited.
+    const current = read();
+    for (let i = current; i < migrations.length; i++) {
+      const step = migrations[i];
+      try {
+        step.up(db);
+      } catch (err) {
+        throw new Error(
+          `${component}: database migration ${i + 1} (${step.name}) failed: ${String(
+            (err as Error)?.message ?? err,
+          )}`,
+          { cause: err },
+        );
+      }
+    }
+    if (current < migrations.length) {
+      db.pragma(`user_version = ${migrations.length}`);
+    }
+    return Math.max(current, migrations.length);
+  });
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return { from, to: upgrade.immediate() };
+    } catch (err) {
+      // busy_timeout has already waited once; another process is still
+      // migrating a large file. Wait again, a bounded number of times.
+      if (!isBusy(err) || attempt >= MIGRATION_LOCK_ATTEMPTS) {
+        throw err;
+      }
+    }
+  }
+}
+
+/**
+ * Add a column unless the table already has it. For the steps that existed
+ * before {@link migrate} did: a version-0 file may or may not have them.
+ *
+ * @returns Whether the column was added.
+ */
+export function addColumnIfMissing(
+  db: Database.Database,
+  table: string,
+  column: string,
+  definition: string,
+): boolean {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+    name: string;
+  }>;
+  if (columns.some((c) => c.name === column)) {
+    return false;
+  }
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  return true;
+}

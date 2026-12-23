@@ -15,7 +15,13 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type Database from 'better-sqlite3';
-import { applySqlitePragmas, openDb } from '../sqlite.js';
+import {
+  addColumnIfMissing,
+  applySqlitePragmas,
+  migrate,
+  openDb,
+  type Migration,
+} from '../sqlite.js';
 import type { UsageEventSink } from '../../lifecycle/event-sinks.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
 import { dataFile, DATA_FILES } from './paths.js';
@@ -59,20 +65,23 @@ ON CONFLICT(session_id) DO UPDATE SET
   output_tokens = output_tokens + @output,
   unknown_usage_count = unknown_usage_count + @unknown;`;
 
-/**
- * Bring a sessions.db created before Task 86 up to date: its table lacks
- * `unknown_usage_count`. Adding a column with a default keeps every row.
- */
-function migrate(db: Database.Database): void {
-  const columns = db.prepare('PRAGMA table_info(sessions)').all() as Array<{
-    name: string;
-  }>;
-  if (!columns.some((c) => c.name === 'unknown_usage_count')) {
-    db.exec(
-      'ALTER TABLE sessions ADD COLUMN unknown_usage_count INTEGER NOT NULL DEFAULT 0',
-    );
-  }
-}
+/** The sessions schema, step by step (Task 114). */
+const MIGRATIONS: readonly Migration[] = [
+  { name: 'sessions table', up: (db) => db.exec(SCHEMA) },
+  {
+    // A sessions.db created before Task 86 lacks the column. Adding it
+    // with a default keeps every row.
+    name: 'sessions.unknown_usage_count',
+    up: (db) => {
+      addColumnIfMissing(
+        db,
+        'sessions',
+        'unknown_usage_count',
+        'INTEGER NOT NULL DEFAULT 0',
+      );
+    },
+  },
+];
 
 export class SessionsSink implements UsageEventSink {
   readonly name = 'sessions';
@@ -86,8 +95,7 @@ export class SessionsSink implements UsageEventSink {
       mkdirSync(dirname(path), { recursive: true });
       this.db = openDb(path);
     }
-    this.db.exec(SCHEMA);
-    migrate(this.db);
+    migrate(this.db, 'sessions', MIGRATIONS);
   }
 
   onLogicalRequestFinal(event: CanonicalUsageEvent): void {

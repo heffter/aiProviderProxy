@@ -9,7 +9,7 @@
  */
 
 import type Database from 'better-sqlite3';
-import { applySqlitePragmas, openDb } from '../sqlite.js';
+import { applySqlitePragmas, migrate, openDb } from '../sqlite.js';
 import { defaultEgressFetch } from '../../net/egress.js';
 import { dataFile } from '../trackers/paths.js';
 import type { AnomalyDetail } from '../anomaly/detector.js';
@@ -109,7 +109,9 @@ export class AlertManager {
     this.db = options.database
       ? applySqlitePragmas(options.database)
       : openDb(dataFile('alerts.db', options.dir));
-    this.db.exec(SCHEMA);
+    migrate(this.db, 'alerts', [
+      { name: 'alerts tables', up: (db) => db.exec(SCHEMA) },
+    ]);
     // Prune alerts past the retention on open.
     const days = config.retentionDays ?? DEFAULT_ALERT_RETENTION_DAYS;
     this.db

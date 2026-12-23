@@ -21,7 +21,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import type Database from 'better-sqlite3';
-import { applySqlitePragmas, openDb } from '../sqlite.js';
+import { applySqlitePragmas, migrate, openDb } from '../sqlite.js';
 import { dataFile } from '../trackers/paths.js';
 
 /**
@@ -166,7 +166,9 @@ export class ResponseCache {
       mkdirSync(dirname(path), { recursive: true });
       this.db = openDb(path);
     }
-    this.db.exec(SCHEMA);
+    migrate(this.db, 'response cache', [
+      { name: 'response cache tables', up: (db) => db.exec(SCHEMA) },
+    ]);
   }
 
   updateConfig(config: CacheConfig): void {

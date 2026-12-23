@@ -33,6 +33,7 @@
  */
 
 import type Database from 'better-sqlite3';
+import { addColumnIfMissing, migrate, type Migration } from '../sqlite.js';
 
 /** Lifecycle of a reservation. */
 export type ReservationState =
@@ -278,22 +279,31 @@ function guarded<T>(op: () => T): T {
   }
 }
 
+/** The ledger schema, step by step (Task 114). */
+const LEDGER_MIGRATIONS: readonly Migration[] = [
+  { name: 'ledger tables', up: (db) => db.exec(SCHEMA) },
+  {
+    // Task 57: reservations carry the boot that admitted them. Added to an
+    // existing ledger in place; old rows keep NULL and count as orphaned.
+    // The gateway and an `aipp` command can open the ledger at the same
+    // moment; `migrate` makes the second wait instead of adding it twice.
+    name: 'reservations.boot_id',
+    up: (db) => {
+      addColumnIfMissing(db, 'reservations', 'boot_id', 'TEXT');
+      db.exec(
+        `CREATE INDEX IF NOT EXISTS idx_res_boot ON reservations(boot_id)`,
+      );
+    },
+  },
+];
+
 /** The ledger over better-sqlite3 (the budget database). */
 export class SqliteLedgerStore implements LedgerStore {
   /** The process boot that owns new reservations (Task 57); see setBoot. */
   private bootId: string | null = null;
 
   constructor(private readonly db: Database.Database) {
-    db.exec(SCHEMA);
-    // Task 57: reservations carry the boot that admitted them. Added to an
-    // existing ledger in place; old rows keep NULL and count as orphaned.
-    const columns = db
-      .prepare(`PRAGMA table_info(reservations)`)
-      .all() as Array<{ name: string }>;
-    if (!columns.some((c) => c.name === 'boot_id')) {
-      db.exec(`ALTER TABLE reservations ADD COLUMN boot_id TEXT`);
-    }
-    db.exec(`CREATE INDEX IF NOT EXISTS idx_res_boot ON reservations(boot_id)`);
+    migrate(db, 'budget ledger', LEDGER_MIGRATIONS);
   }
 
   /**

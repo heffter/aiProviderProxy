@@ -6,6 +6,15 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- One schema migration mechanism for every SQLite store (Task 114).
+  Each store lists its schema as ordered steps and `migrate` in
+  `src/ops/sqlite.ts` applies the pending ones in one locked transaction,
+  recording the count in SQLite's `user_version`. Two processes that open
+  a file together (the gateway and an `aipp` command on the budget
+  ledger) no longer race to add the same column. Existing files are
+  upgraded in place on first open; nothing in them changes but the version
+  number. See `docs/architecture/storage-durability.md`.
+
 - Retention for every local log, and log writes off the request path
   (Task 113). New section `logs`: `retentionDays` (90) and `maxBytes`
   (256 MiB) apply to `routing-log.jsonl`, `window-burn.jsonl` and

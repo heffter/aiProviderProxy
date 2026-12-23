@@ -15,7 +15,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type Database from 'better-sqlite3';
-import { applySqlitePragmas, openDb } from '../sqlite.js';
+import { applySqlitePragmas, migrate, openDb } from '../sqlite.js';
 import { dataFile } from '../trackers/paths.js';
 
 /** A semantic knowledge atom. */
@@ -81,7 +81,9 @@ export class MeshStore {
       mkdirSync(dirname(path), { recursive: true });
       this.db = openDb(path);
     }
-    this.db.exec(SCHEMA);
+    migrate(this.db, 'mesh', [
+      { name: 'mesh tables', up: (db) => db.exec(SCHEMA) },
+    ]);
   }
 
   /** Capture a semantic knowledge atom. */

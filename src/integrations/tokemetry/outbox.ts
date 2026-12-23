@@ -30,7 +30,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type Database from 'better-sqlite3';
-import { applySqlitePragmas, openDb } from '../../ops/sqlite.js';
+import {
+  addColumnIfMissing,
+  applySqlitePragmas,
+  migrate,
+  openDb,
+  type Migration,
+} from '../../ops/sqlite.js';
 import { redactString } from '../../config/redact.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
 
@@ -128,6 +134,20 @@ const ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ['dead_at', 'INTEGER'],
 ];
 
+/** The outbox schema, step by step (Task 114). */
+const MIGRATIONS: readonly Migration[] = [
+  { name: 'outbox tables', up: (db) => db.exec(SCHEMA) },
+  {
+    // An outbox file from before Task 103 does not have these.
+    name: 'claim, retry and retention columns',
+    up: (db) => {
+      for (const [name, definition] of ADDED_COLUMNS) {
+        addColumnIfMissing(db, 'outbox_events', name, definition);
+      }
+    },
+  },
+];
+
 const META_EXPORTED_PURGED = 'exported_purged';
 const META_DEAD_EXPIRED = 'dead_expired';
 
@@ -146,26 +166,7 @@ export class TokemetryOutbox {
       }
       this.db = openDb(path);
     }
-    this.db.exec(SCHEMA);
-    this.migrate();
-  }
-
-  /** Add the columns an outbox file from before Task 103 does not have. */
-  private migrate(): void {
-    const present = new Set(
-      (
-        this.db.prepare(`PRAGMA table_info(outbox_events)`).all() as Array<{
-          name: string;
-        }>
-      ).map((c) => c.name),
-    );
-    for (const [name, definition] of ADDED_COLUMNS) {
-      if (!present.has(name)) {
-        this.db.exec(
-          `ALTER TABLE outbox_events ADD COLUMN ${name} ${definition}`,
-        );
-      }
-    }
+    migrate(this.db, 'tokemetry outbox', MIGRATIONS);
   }
 
   private meta(key: string): number {

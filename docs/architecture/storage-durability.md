@@ -64,3 +64,31 @@ the product called it (the dashboard's reset clears only its own counters),
 and it lowered the month's total by a day of real spend, which would have
 let a monthly ceiling be passed. Rows it wrote in an old ledger are still
 summed like any other row.
+
+## Schema versions
+
+Each database file has one owner (the outbox, the budget ledger, the
+sessions and traces sinks, the alert store, the response cache, the mesh
+store). The owner lists its schema as ordered steps and calls `migrate` in
+`src/ops/sqlite.ts` when it opens the file (Task 114). The file's version is
+SQLite's `user_version`: the number of steps applied.
+
+- An up-to-date file costs one read and takes no lock.
+- Pending steps run in one `BEGIN IMMEDIATE` transaction, and the version is
+  read again inside it. When the gateway and an `aipp` command open the same
+  file at the same moment, the second waits for the first and then finds
+  nothing to do. Before, each store looked for missing columns on its own
+  and two processes could both add the same column; the second failed with
+  "duplicate column name".
+- A step that fails rolls the whole upgrade back and the error names the
+  owner and the step.
+- A file written before this mechanism has version 0 whatever it holds. The
+  steps that existed then tolerate their own result (`CREATE TABLE IF NOT
+  EXISTS`, `addColumnIfMissing`). A step added from now on is plain SQL and
+  runs once.
+- A file with a higher version than the running build knows was opened by a
+  newer build. It is left as it is: so far every step only adds, and an
+  older build does not read the additions.
+
+To change a schema, append a step to the owner's list. Never edit or
+reorder a step that has shipped.
