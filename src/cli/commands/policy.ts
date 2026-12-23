@@ -29,8 +29,14 @@ import {
 } from '../../gateway/providers.js';
 import type { ContinuationSurface } from '../../routing/continuation.js';
 import { explainBudgetState, explainReport } from '../operator.js';
-import { type CliIO, printReport } from '../shared.js';
+import { type CliIO, positiveInt, printReport } from '../shared.js';
 import { flagValue, parseOptions, lastValue, present } from '../args.js';
+import {
+  SESSION_CLASS_FILE,
+  buildSessionClassReport,
+  sessionClassLines,
+  type SessionClassRecord,
+} from '../../routing/session-class.js';
 
 const COMPLEXITIES: readonly Complexity[] = ['simple', 'moderate', 'complex'];
 
@@ -260,6 +266,65 @@ export async function cmdPolicyExplain(
         ...(totals ? { totals } : {}),
       }),
     );
+  } catch (err) {
+    io.err(`error: ${redactError(err)}`);
+    return 1;
+  }
+}
+
+const CLASSES_USAGE = 'usage: aipp policy classes [--days N]';
+
+/** The days `aipp policy classes` looks back when not told. */
+export const DEFAULT_CLASS_REPORT_DAYS = 14;
+
+/**
+ * `aipp policy classes` (Task 119): what the session-class shadow log
+ * recorded, per class: how many sessions, and what a class route would
+ * have done.
+ */
+export function cmdPolicyClasses(args: string[], io: CliIO): number {
+  // args[0] is "classes".
+  const options = parseOptions(args.slice(1), {
+    values: { '--days': (raw) => positiveInt(raw) !== undefined },
+  });
+  if (!options || options.positionals.length > 0) {
+    io.err(CLASSES_USAGE);
+    return 2;
+  }
+  const days =
+    positiveInt(lastValue(options, '--days')) ?? DEFAULT_CLASS_REPORT_DAYS;
+  try {
+    const file = dataFile(SESSION_CLASS_FILE);
+    const records: SessionClassRecord[] = [];
+    if (existsSync(file)) {
+      for (const line of readFileSync(file, 'utf8').split('\n')) {
+        if (!line.trim()) {
+          continue;
+        }
+        try {
+          const r = JSON.parse(line) as Partial<SessionClassRecord>;
+          if (
+            typeof r.ts === 'string' &&
+            typeof r.sessionId === 'string' &&
+            typeof r.class === 'string' &&
+            typeof r.outcome === 'string' &&
+            typeof r.planned === 'string'
+          ) {
+            records.push(r as SessionClassRecord);
+          }
+        } catch {
+          // A torn line: skip it.
+        }
+      }
+    }
+    const since = new Date(Date.now() - days * 86_400_000);
+    for (const line of sessionClassLines(
+      buildSessionClassReport(records, since),
+      days,
+    )) {
+      io.out(line);
+    }
+    return 0;
   } catch (err) {
     io.err(`error: ${redactError(err)}`);
     return 1;

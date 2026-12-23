@@ -66,6 +66,10 @@ import {
   type ProviderLimits,
 } from '../ops/limits/provider-limits.js';
 import { SHADOW_FILE, ShadowRecorder } from '../routing/dynamic-shadow.js';
+import {
+  SESSION_CLASS_FILE,
+  SessionClassRecorder,
+} from '../routing/session-class.js';
 import type { JsonlLog } from '../ops/logfile/jsonl-log.js';
 import { POLICY_FILE, readPolicyFile } from '../routing/policy.js';
 import { ToolAuthorizer } from '../tools/index.js';
@@ -837,6 +841,21 @@ export function createGatewayRuntime(
       name: 'dynamic shadow log',
     });
   }
+  // Task 119: session classes, shadow mode. Records only.
+  const sessionClassRecorder =
+    config.routing.sessionClasses.mode !== 'off'
+      ? new SessionClassRecorder({
+          file: dataFile(SESSION_CLASS_FILE, home),
+          flushIntervalMs: config.logs.flushIntervalMs,
+        })
+      : undefined;
+  if (sessionClassRecorder) {
+    prunedLogs.push({
+      log: sessionClassRecorder.log,
+      field: 'ts',
+      name: 'session class log',
+    });
+  }
   if (subscriptionWindows?.burnLog) {
     prunedLogs.push({
       log: subscriptionWindows.burnLog,
@@ -891,6 +910,7 @@ export function createGatewayRuntime(
     ...(cacheHealth ? { cacheHealth } : {}),
     ...(providerLimits ? { providerLimits } : {}),
     ...(shadowRecorder ? { dynamicShadow: shadowRecorder } : {}),
+    ...(sessionClassRecorder ? { sessionClasses: sessionClassRecorder } : {}),
     ...(overflowSpend
       ? {
           overflowSpend,
@@ -1183,6 +1203,7 @@ export function createGatewayRuntime(
     await sinks.drain();
     await subscriptionWindows?.flush();
     await shadowRecorder?.flush();
+    await sessionClassRecorder?.flush();
     // 4. Final Tokemetry flush so committed events export before exit.
     if (batcher) {
       try {

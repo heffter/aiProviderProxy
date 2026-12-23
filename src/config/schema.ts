@@ -804,6 +804,35 @@ const routingBaseSchema = z
      * `x-aipp-fallback`, `x-aipp-dynamic`. `allow` lists the kinds that
      * are honoured; the others are ignored and named in the response.
      */
+    /**
+     * Session classes (Task 119): recognise background calls, subagents
+     * and long-context turns, and record where a route per class would
+     * have sent them. `shadow` only records; nothing is moved.
+     */
+    sessionClasses: z
+      .object({
+        mode: z.enum(['off', 'shadow']).default('off'),
+        /** No tools and at most this many output tokens: a background call. */
+        backgroundMaxOutputTokens: z.number().int().min(2).default(4096),
+        /** A system prompt that starts with one of these is a subagent's. */
+        subagentMarkers: z
+          .array(z.string().min(1).max(200))
+          .max(20)
+          .default(['You are a Claude agent']),
+        /** At or over this many estimated input tokens: long context. */
+        longContextTokens: z.number().int().min(1).default(200_000),
+        /** The model each class would be routed to. */
+        routes: z
+          .object({
+            background: z.string().min(1).optional(),
+            subagent: z.string().min(1).optional(),
+            longContext: z.string().min(1).optional(),
+          })
+          .strict()
+          .prefault({}),
+      })
+      .strict()
+      .prefault({}),
     requestOverrides: z
       .object({
         enabled: z.boolean().default(true),

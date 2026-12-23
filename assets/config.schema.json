@@ -2972,6 +2972,64 @@
           },
           "additionalProperties": false
         },
+        "sessionClasses": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "mode": {
+              "default": "off",
+              "type": "string",
+              "enum": [
+                "off",
+                "shadow"
+              ]
+            },
+            "backgroundMaxOutputTokens": {
+              "default": 4096,
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 9007199254740991
+            },
+            "subagentMarkers": {
+              "default": [
+                "You are a Claude agent"
+              ],
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            },
+            "longContextTokens": {
+              "default": 200000,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "routes": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "background": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "subagent": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "longContext": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
         "requestOverrides": {
           "default": {},
           "type": "object",

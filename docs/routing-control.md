@@ -183,3 +183,111 @@ routing preset: small
 | ----------------- | ------- | -------------------------------------------------------------------------- |
 | `routing.presets` | `{}`    | Presets by name. A name is letters, digits, `-` and `_`, up to 40 characters. |
 | `routing.preset`  | unset   | The preset in force. It must be one of `routing.presets`.                  |
+
+## Session classes (shadow mode)
+
+A coding agent sends several kinds of request under one model name: the
+main conversation, short background calls (titles, summaries), subagents,
+and turns with a very long context. A route per class could send the
+cheap kinds to a cheap model. Before anything is moved, aipp can record
+what such routes would do.
+
+**This is shadow mode only. No request is moved.** A live mode is Task
+134 and waits for a review of what the shadow log shows.
+
+```json
+{
+  "routing": {
+    "sessionClasses": {
+      "mode": "shadow",
+      "routes": {
+        "background": "claude-haiku-4-5",
+        "longContext": "claude-opus-4-6"
+      }
+    }
+  }
+}
+```
+
+### The classes
+
+Tested in this order; the first that fits is the class. Messages surface
+only (`/v1/messages`).
+
+| Class         | Recognised by                                                                                   |
+| ------------- | ----------------------------------------------------------------------------------------------- |
+| `probe`       | `max_tokens` of 1: a connection or quota check.                                                 |
+| `background`  | No tools, and `max_tokens` at or under `backgroundMaxOutputTokens`.                              |
+| `subagent`    | A system prompt block that starts with one of `subagentMarkers`.                                |
+| `longContext` | The estimated input is at or over `longContextTokens`.                                          |
+| `main`        | Everything else.                                                                                |
+
+A route can be set for `background`, `subagent` and `longContext`.
+
+Limits of the recognition, so the numbers are read correctly:
+
+- The signs are structural. The model name is not used: a background
+  call is known by its shape, not by being sent to a small model.
+- The default subagent marker, `You are a Claude agent`, is the opening
+  line the Claude Agent SDK gives its agents. Claude Code subagents carry
+  it; so does any other program built on that SDK. A subagent whose
+  prompt starts differently is counted as `main`.
+- The input estimate is the gateway's own (characters, not a tokenizer).
+- A session's main conversation is classed once, at its first such
+  request. A session that starts short and grows past the threshold
+  stays `main`.
+
+On the owner's recorded traffic (2,983 requests with a logged body) the
+defaults gave: 194 `background` (all sent to the small model by the
+client, median answer 174 tokens), 73 `probe`, 101 `subagent`, and the
+rest `main` or `longContext`.
+
+### What is recorded
+
+One line per session and class, at the first request of that class, in
+`session-classes.jsonl` in the data directory: the class and why, the
+model asked for, where the request went, whether it was on a
+subscription, and the outcome:
+
+| Outcome                | Meaning                                                                                  |
+| ---------------------- | ---------------------------------------------------------------------------------------- |
+| `no-route`             | No route is configured for the class.                                                    |
+| `same`                 | The class route is where the request went anyway.                                        |
+| `would-move`           | A live mode would have sent it to the class route.                                       |
+| `refused-subscription` | The route leaves the provider of a subscription request. A class route never does that. |
+| `unknown-model`        | The route names a model the gateway does not know.                                       |
+
+Requests without a session id are not recorded. No request content is
+written. The log follows `logs.retentionDays` like the other logs.
+
+### Reading it
+
+```bash
+aipp policy classes            # the last 14 days
+aipp policy classes --days 30
+```
+
+```
+Session classes, last 14 days (shadow: nothing was moved):
+  background     41 sessions  38 would move; 3 already on the class route
+         38  anthropic/claude-haiku-5-5 -> anthropic/claude-haiku-4-5
+  main           44 sessions  44 no route configured
+```
+
+`aipp policy explain` names the class of the request it explains:
+
+```
+session class: background (no tools and at most 2000 output tokens); shadow: would move (anthropic/claude-haiku-4-5)
+```
+
+### Settings
+
+| Field                                              | Default                      | Meaning                                                        |
+| -------------------------------------------------- | ---------------------------- | -------------------------------------------------------------- |
+| `routing.sessionClasses.mode`                      | `off`                        | `off` or `shadow`. There is no live mode yet.                  |
+| `routing.sessionClasses.backgroundMaxOutputTokens` | `4096`                       | The largest `max_tokens` of a background call.                 |
+| `routing.sessionClasses.subagentMarkers`           | `["You are a Claude agent"]` | Openings of a subagent's system prompt.                        |
+| `routing.sessionClasses.longContextTokens`         | `200000`                     | Estimated input tokens from which a turn is long-context.      |
+| `routing.sessionClasses.routes`                    | `{}`                         | A model for `background`, `subagent` and `longContext`.        |
+
+A change to these settings needs a gateway restart.

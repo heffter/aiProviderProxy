@@ -26,7 +26,11 @@ import { cmdVersion, cmdStart } from './commands/start.js';
 import { cmdConfigShow, cmdContentLog, cmdMigrate } from './commands/config.js';
 import { cmdPreset } from './commands/preset.js';
 import { cmdTokemetry } from './commands/tokemetry.js';
-import { cmdPolicyExplain, cmdPolicy } from './commands/policy.js';
+import {
+  cmdPolicyClasses,
+  cmdPolicyExplain,
+  cmdPolicy,
+} from './commands/policy.js';
 import { cmdQuota, cmdBalance, cmdBudget } from './commands/budget.js';
 import { cmdProxy, cmdService, cmdConnect } from './commands/connect.js';
 import { cmdSavings, cmdOverflow, cmdWindowBurn } from './commands/reports.js';
@@ -96,6 +100,7 @@ function helpText(): string {
     '  tokemetry backfill [--since ISO] [--until ISO] [--apply]',
     '                            Queue history requests Tokemetry never received (dry run without --apply)',
     '  policy replay|explain     Simulate a policy over the routing log, or explain one route',
+    '  policy classes [--days N] What the session-class shadow log recorded',
     '  preset list|show|use|clear',
     '                            List the routing presets, switch to one, or go back',
     '  alerts recent|counts      Show recent alerts or counts by type',
@@ -181,7 +186,9 @@ export async function runCli(
     case 'policy':
       return args[0] === 'explain'
         ? cmdPolicyExplain(args, io, file)
-        : cmdPolicy(args, io);
+        : args[0] === 'classes'
+          ? cmdPolicyClasses(args, io)
+          : cmdPolicy(args, io);
     case 'quota':
       return cmdQuota(args, io, file);
     case 'balance':

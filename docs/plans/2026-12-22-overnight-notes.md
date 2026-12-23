@@ -48,6 +48,7 @@ Ground rules kept overnight:
 | 116  | Done, in three commits. Each subscription window gets a forecast (holds until its reset, or runs out and when) in `aipp quota status`, the dashboard and `/api/subscription-windows`, from the damped projection the routing already uses; the method was chosen by comparing four on the recorded log, and `aipp window-burn --forecast-check` repeats the comparison. `aipp statusline` prints one line for Claude Code's status line and starts in 0.3 s instead of 1.8 s. An optional desktop notification shows a crossed threshold locally. The 7-day forecast is rough (33 points mean error on two finished windows) and the docs say so. | `acd92d3`, `2e6a794`, `fb5c5f1` |
 | 117  | Done. `aipp mcp` serves `quota_status`, `budget_status` and `route_explain` beside the council. Each runs the command of the same name in-process and returns its text; read-only, free, no network, no gateway needed. | `0e2423c` |
 | 118  | Done. Cache-health monitor per session: share of the prompt read from cache over the last 6 cached requests; alert below 40% (log, alert webhook, optional desktop notification) with the likely cause. Shown in `aipp quota status`, the dashboard and `/api/cache-health`. Defaults set from recorded history. | `764506f` |
+| 119  | Done in three commits. Request override headers (`x-aipp-model`, `x-aipp-cache`, `x-aipp-fallback`, `x-aipp-dynamic`, per request or kept for the session); named routing presets with `aipp preset`, switchable while the gateway runs; session classes in shadow mode with `aipp policy classes`. A stale-pin bug in hot reload found and fixed on the way. Live session-class routing is Task 134. | aeb3a36, a386d6e, (this commit) |
 
 ## Decisions taken
 
@@ -1398,8 +1399,48 @@ Committed in parts, each with the gate green.
   could reject existing config files, so I did not do it unasked.
 - Not verified live (no restart).
 
+### Task 119, part 3: session classes (shadow)
+
+- **Shadow only, as the task asked.** The schema has no `live` value,
+  so it cannot be switched on by a typo. Live mode is Task 134, with the
+  rules it must keep written into the task.
+- **Classes are recognised by the request's shape, not the model name.**
+  claude-code-router decides "background" by the word haiku in the model
+  name; that breaks when the small model is renamed and it cannot tell a
+  background call from a subagent on the same model. I looked at the
+  2,983 recorded requests that have a body and used what separates them
+  cleanly: `max_tokens` 1 (probe), no tools plus a small `max_tokens`
+  (background), the opening of the system prompt (subagent), estimated
+  input size (long context).
+- **Defaults come from that data**: background at or under 4,096 output
+  tokens (observed background calls ask for 2,108 or 3,072; main turns
+  for 32,000 or more); long context from 200,000 tokens (my choice of a round
+  boundary, not a measured one: more than half of the recorded main
+  turns are above it, so you may want it higher). Result on the recorded traffic:
+  194 background, 73 probe, 101 subagent, 2,615 main or long context.
+- **Doubt I could not settle**: the subagent marker is the Agent SDK's
+  identity line. I see it on 101 requests, but I cannot prove from the
+  log that each was a Claude Code subagent and not another SDK program.
+  The doc says so. It is one of the open questions in Task 134.
+- **A subscription request is never shown as moving to another
+  provider**: the outcome is `refused-subscription`. Same rule as for
+  the override header.
+- **Once per session and class.** The main conversation is classed at
+  its first request only; the token estimate (the costly part) runs once
+  per session, not per request.
+- **New command** `aipp policy classes` instead of adding to
+  `aipp savings`: there is no price to report yet, only counts.
+- The setting is not hot: the recorder is created at start.
+- Not verified live (no restart). To try it: set
+  `routing.sessionClasses.mode` to `shadow`, restart, work for a day,
+  run `aipp policy classes`.
+
 ## Waiting for the owner
 
+- **Task 119 / 134, session classes.** Shadow mode is built and off.
+  To get data: set `routing.sessionClasses.mode` to `shadow`, add the
+  routes you are considering, restart. After two weeks,
+  `aipp policy classes` shows what would move; then decide on Task 134.
 - **Task 114, test-only exports.** These are exported, have tests, and no
   product code uses them. Proposed: remove each with its tests, or say
   which one has a planned use. Thin wrappers around a function that is

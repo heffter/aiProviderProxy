@@ -96,6 +96,15 @@ import { finiteOrNull, type ShadowRecord } from '../routing/dynamic-shadow.js';
 import { requestSignals } from '../routing/request-signals.js';
 import { header } from './request-util.js';
 import {
+  ROUTABLE_CLASSES,
+  classOutcome,
+  classifySession,
+  quickClass,
+  type ClassOutcome,
+  type RoutableClass,
+  type SessionClass,
+} from '../routing/session-class.js';
+import {
   OVERRIDE_HEADERS,
   OVERRIDE_SCOPE_HEADER,
   SessionOverrideStore,
@@ -282,6 +291,106 @@ export class RoutePlanner {
       // Codex CLI (observed with 0.114.0); Task 55.
       header(headers, 'session_id')
     );
+  }
+
+  /**
+   * The session class of a Messages request and what its class route
+   * would do (Task 119). Undefined when session classes are off.
+   */
+  sessionClassOf(
+    raw: unknown,
+    planned: { provider: string; model: string },
+    subscription: boolean,
+  ):
+    | {
+        class: SessionClass;
+        why: string;
+        outcome: ClassOutcome;
+        route?: string;
+      }
+    | undefined {
+    const settings = this.deps.config.routing.sessionClasses;
+    if (settings.mode === 'off') {
+      return undefined;
+    }
+    const body = (raw ?? {}) as Record<string, unknown>;
+    const classed = classifySession(
+      body,
+      () => estimateInputTokens(body),
+      settings,
+    );
+    return {
+      ...classed,
+      ...this.classRoute(classed.class, planned, subscription),
+    };
+  }
+
+  /** What the route configured for a class would do to a request. */
+  private classRoute(
+    sessionClass: SessionClass,
+    planned: { provider: string; model: string },
+    subscription: boolean,
+  ): { outcome: ClassOutcome; route?: string } {
+    const routes = this.deps.config.routing.sessionClasses.routes;
+    const { outcome, target } = classOutcome(
+      (ROUTABLE_CLASSES as readonly string[]).includes(sessionClass)
+        ? routes[sessionClass as RoutableClass]
+        : undefined,
+      (name) => this.resolve(name),
+      planned,
+      subscription,
+    );
+    return {
+      outcome,
+      ...(target ? { route: `${target.provider}/${target.model}` } : {}),
+    };
+  }
+
+  /**
+   * Record, once per session and class, what a class route would have
+   * done (Task 119, shadow mode). Nothing is moved. A session's main
+   * conversation is classed at its first request and not again.
+   */
+  recordSessionClass(
+    raw: unknown,
+    headers: Record<string, string>,
+    requestedModel: string,
+    planned: { provider: string; model: string },
+    subscription: boolean,
+  ): void {
+    const recorder = this.deps.sessionClasses;
+    const settings = this.deps.config.routing.sessionClasses;
+    const sessionId = RoutePlanner.sessionIdOf(headers);
+    if (!recorder || settings.mode === 'off' || !sessionId) {
+      return;
+    }
+    try {
+      const body = (raw ?? {}) as Record<string, unknown>;
+      const quick = quickClass(body, settings);
+      if (
+        quick
+          ? recorder.has(sessionId, quick.class)
+          : recorder.hasConversation(sessionId)
+      ) {
+        return;
+      }
+      // The token estimate is made only here, once per session.
+      const classed =
+        quick ??
+        classifySession(body, () => estimateInputTokens(body), settings);
+      recorder.record({
+        ts: new Date(this.deps.now?.() ?? Date.now()).toISOString(),
+        sessionId,
+        class: classed.class,
+        why: classed.why,
+        requested: requestedModel,
+        planned: `${planned.provider}/${planned.model}`,
+        subscription,
+        ...this.classRoute(classed.class, planned, subscription),
+      });
+    } catch {
+      // Shadow mode is an observation; it must never fail a request.
+    }
   }
 
   /**

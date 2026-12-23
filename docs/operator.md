@@ -120,6 +120,17 @@ It reads `history.jsonl` and `pricing-snapshot.json` only, and exits 1 when
 there is no price snapshot. See [savings.md](savings.md) for what the number
 does and does not mean.
 
+## `aipp policy classes`
+
+```bash
+aipp policy classes [--days N]
+```
+
+Summarises the session-class shadow log (Task 119): per class, in how
+many sessions it was seen and what a route per class would have done.
+Nothing is moved by session classes. See
+[routing-control.md](routing-control.md#session-classes-shadow-mode).
+
 ## `aipp preset`
 
 ```bash

@@ -6,6 +6,7 @@
  */
 
 import type { Config } from '../config/index.js';
+import { outcomeText } from '../routing/session-class.js';
 import { resolveCredential } from '../config/credentials.js';
 // The same loopback test the server uses to decide whether a token is needed.
 import { isLoopbackHost } from '../config/loader.js';
@@ -599,6 +600,13 @@ export function explainReport(
   );
   if (explanation.preset) {
     lines.push(`routing preset: ${explanation.preset}`);
+  }
+  if (explanation.sessionClass) {
+    const c = explanation.sessionClass;
+    lines.push(
+      `session class: ${c.class} (${c.why}); shadow: ${outcomeText(c.outcome)}` +
+        (c.route && c.outcome !== 'same' ? ` (${c.route})` : ''),
+    );
   }
   if (explanation.overrides) {
     lines.push(`request overrides: ${explanation.overrides}`);

@@ -6,6 +6,13 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Session classes, shadow mode (Task 119): with
+  `routing.sessionClasses.mode: shadow` the gateway recognises probes,
+  background calls, subagents and long-context turns on the Messages
+  surface and records, once per session and class, where a route per
+  class would have sent them. Nothing is moved. `aipp policy classes`
+  summarises the log and `aipp policy explain` names the class. Off by
+  default. See docs/routing-control.md.
 - Routing presets (Task 119): `routing.presets` holds named sets of
   routing settings and `routing.preset` names the one in force.
   `aipp preset list|show|use|clear` switches; a running gateway follows

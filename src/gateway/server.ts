@@ -167,6 +167,11 @@ import {
 } from '../routing/eligibility.js';
 import type { SubscriptionWindowTracker } from '../ops/subscription/windows.js';
 import { promptShape } from '../ops/cache-health/cache-health.js';
+import type {
+  ClassOutcome,
+  SessionClass,
+  SessionClassRecorder,
+} from '../routing/session-class.js';
 import {
   OVERRIDES_RESPONSE_HEADER,
   overridesNotice,
@@ -337,6 +342,8 @@ export interface GatewayDeps {
   cacheHealth?: CacheHealthMonitor;
   /** Dynamic-routing shadow log (Task 68.2); present in shadow and live mode. */
   dynamicShadow?: ShadowRecorder;
+  /** Session-class shadow log (Task 119); present in shadow mode. */
+  sessionClasses?: SessionClassRecorder;
   /** Live overflow decisions per session (Task 73); present in live mode. */
   overflowDecisions?: OverflowDecisionStore;
   /** Overflow spend this month, for the overflow cap (Task 73). */
@@ -700,6 +707,16 @@ export interface RouteExplanation {
   overrides?: string;
   /** The routing preset in force (Task 119). */
   preset?: string;
+  /**
+   * The request's session class and what its class route would do (Task
+   * 119). Messages surface, when session classes are not off.
+   */
+  sessionClass?: {
+    class: SessionClass;
+    why: string;
+    outcome: ClassOutcome;
+    route?: string;
+  };
   /** A subscription token pinned the route (Task 33, Task 58). */
   pinned: boolean;
   /** The budget downgrade applied to the primary (Task 58). */
@@ -1118,6 +1135,9 @@ export class Gateway {
       return null;
     }
     const route = planned.route;
+    const sessionClass = messages
+      ? this.routes.sessionClassOf(input.body, route.primary, planned.pinned)
+      : undefined;
     // The budget downgrade applies on every surface, as on the live path
     // (Task 108).
     const downgrade = this.routes.budgetDowngrade(
@@ -1237,6 +1257,7 @@ export class Gateway {
         ? { preset: this.deps.config.routing.preset }
         : {}),
       ...(overrides ? { overrides } : {}),
+      ...(sessionClass ? { sessionClass } : {}),
       ...(downgrade?.downgraded
         ? {
             downgrade: {
@@ -2228,6 +2249,14 @@ export class Gateway {
       parsed.request.raw,
       request.headers,
       `${resolved.provider}/${resolved.model}`,
+      pinned,
+    );
+    // Task 119: likewise for session classes; a record, never a move.
+    this.routes.recordSessionClass(
+      parsed.request.raw,
+      request.headers,
+      parsed.request.model,
+      resolved,
       pinned,
     );
 
