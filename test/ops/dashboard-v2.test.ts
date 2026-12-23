@@ -702,7 +702,10 @@ function page(answers: Record<string, unknown>, live = false) {
   if (script === undefined) {
     throw new Error('no script in the page');
   }
-  const elements: Record<string, { innerHTML: string; checked?: boolean }> = {};
+  const elements: Record<
+    string,
+    { innerHTML: string; checked?: boolean; scrollIntoView?: () => void }
+  > = {};
   const element = (id: string) => (elements[id] ??= { innerHTML: '' });
   element('live').checked = live;
   const base: Record<string, unknown> = {
@@ -788,6 +791,7 @@ function page(answers: Record<string, unknown>, live = false) {
     clickOn,
     base,
     click: () => click,
+    detail: () => element('detail'),
   };
 }
 
@@ -1256,6 +1260,19 @@ describe('the page: requests, their route and a session timeline', () => {
     expect(p.elements.detail.innerHTML).toContain(
       'no request of this session is among the newest requests',
     );
+  });
+
+  it('brings an opened request or session into view', async () => {
+    const p = page({});
+    await p.settle();
+    let scrolled = 0;
+    p.detail().scrollIntoView = () => (scrolled += 1);
+    await p.clickOn('data-run', 'r1');
+    expect(scrolled).toBe(1);
+    await p.clickOn('data-session', 's1');
+    expect(scrolled).toBe(2);
+    await p.clickOn('data-action', 'close');
+    expect(scrolled).toBe(2);
   });
 
   it('a click on nothing in particular does nothing', async () => {

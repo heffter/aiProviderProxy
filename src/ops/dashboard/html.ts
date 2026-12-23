@@ -184,11 +184,17 @@ async function redrive(){
   el('deadnote').innerHTML = note;
   await refreshDead();
 }
+function openDetail(html){
+  const d = el('detail');
+  d.innerHTML = html;
+  // It stands below the lists: without this a click seems to do nothing.
+  if (d.scrollIntoView) d.scrollIntoView();
+}
 async function showSession(id){
   const d = await quiet('/api/sessions/'+encodeURIComponent(id));
   const runs = (d && d.runs) || [];
   let before = 0;
-  el('detail').innerHTML = '<h2>Session '+esc(id)+' <button data-action="close">close</button></h2>'+
+  openDetail('<h2>Session '+esc(id)+' <button data-action="close">close</button></h2>'+
     (runs.length === 0 ? '<p class="l">no request of this session is among the newest requests</p>' :
     '<table><thead><tr><th>time</th><th>after</th><th>model</th><th>outcome</th><th>tokens in/out</th><th>read from cache</th><th>took</th><th>cost</th></tr></thead><tbody>'+
     runs.map(function(r){
@@ -198,7 +204,7 @@ async function showSession(id){
       return '<tr class="pick" data-run="'+esc(r.id)+'"><td>'+esc(r.timestamp)+'</td><td>'+esc(gap)+'</td><td>'+esc(r.routedModel)+'</td>'+
         '<td class="'+(r.success?'ok':'bad')+'">'+esc(r.outcome)+'</td><td>'+count(r.inputTokens)+'/'+count(r.outputTokens)+'</td>'+
         '<td>'+count(r.cacheReadTokens)+'</td><td>'+esc(dur(r.latencyMs))+'</td><td>'+esc((Number(r.costEstimateUsd)||0).toFixed(4))+'</td></tr>';
-    }).join('')+'</tbody></table>');
+    }).join('')+'</tbody></table>'));
 }
 async function showRun(id){
   const run = await quiet('/api/runs/'+encodeURIComponent(id));
@@ -224,7 +230,7 @@ async function showRun(id){
   // Content is there only while content logging is on.
   if (run && run.content !== undefined) h += '<h2>Content</h2><pre>'+esc(JSON.stringify(run.content, null, 2))+'</pre>';
   else if (run) h += '<p class="l">Request and response content is not shown: none was recorded for this request (content logging is off, or was when it ran).</p>';
-  el('detail').innerHTML = h;
+  openDetail(h);
 }
 if (document.addEventListener) document.addEventListener('click', function(ev){
   const target = ev.target;
