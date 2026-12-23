@@ -22,61 +22,30 @@ import type {
   TransportResponse,
 } from '../types.js';
 import { DEFAULT_TIMEOUTS } from '../types.js';
-import { buildAnthropicHeaders, type AnthropicAuthContext } from './auth.js';
+import {
+  buildAnthropicHeaders,
+  DEFAULT_ANTHROPIC_VERSION,
+  type AnthropicAuthContext,
+} from './auth.js';
 import type { SubInferenceUsage } from '../../lifecycle/usage-event.js';
+import { headerValue, jsonOrText, probeHealth, sseFrames } from '../shared.js';
 
 const DEFAULT_BASE_URL = 'https://api.anthropic.com/v1';
 
-function headerValue(
-  headers: Record<string, string> | undefined,
-  name: string,
-): string | undefined {
-  if (!headers) {
-    return undefined;
-  }
-  const lower = name.toLowerCase();
-  for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() === lower) {
-      return v;
-    }
-  }
-  return undefined;
-}
-
 /** Parse an Anthropic SSE body into ordered events (`event:` + `data:` blocks). */
 export function parseAnthropicSse(raw: string): StreamEvent[] {
-  const events: StreamEvent[] = [];
-  for (const block of raw.split(/\r?\n\r?\n/)) {
-    let event = '';
-    const dataLines: string[] = [];
-    for (const line of block.split(/\r?\n/)) {
-      if (line.startsWith('event:')) {
-        event = line.slice('event:'.length).trim();
-      } else if (line.startsWith('data:')) {
-        dataLines.push(line.slice('data:'.length).trim());
-      }
-    }
-    const dataStr = dataLines.join('\n');
-    if (dataStr.length === 0 && event.length === 0) {
-      continue;
-    }
-    let data: unknown = dataStr;
-    if (dataStr.length > 0) {
-      try {
-        data = JSON.parse(dataStr);
-      } catch {
-        data = dataStr;
-      }
-    }
+  return sseFrames(raw).map((frame) => {
+    const data = jsonOrText(frame.data);
+    let event = frame.event;
+    // A frame without an event line is named by its payload's type.
     if (event.length === 0 && data && typeof data === 'object') {
       const t = (data as { type?: unknown }).type;
       if (typeof t === 'string') {
         event = t;
       }
     }
-    events.push({ event: event || 'message', data });
-  }
-  return events;
+    return { event: event || 'message', data };
+  });
 }
 
 interface AnthropicUsageShape {
@@ -223,14 +192,7 @@ export function createAnthropicAdapter(
     },
 
     parseResponse: (response: TransportResponse) => {
-      let body: unknown = response.body;
-      if (response.body.length > 0) {
-        try {
-          body = JSON.parse(response.body);
-        } catch {
-          body = response.body;
-        }
-      }
+      const body = jsonOrText(response.body);
       return {
         status: response.status,
         providerRequestId:
@@ -250,21 +212,18 @@ export function createAnthropicAdapter(
 
     extractUsage: (body: unknown) => extractAnthropicUsage(body),
 
-    healthCheck: async (
-      transport: Transport,
-      config?: ProviderAdapterConfig,
-    ) => {
-      const baseUrl = config?.baseUrl ?? DEFAULT_BASE_URL;
-      try {
-        const res = await transport({
-          url: `${baseUrl}/models`,
-          method: 'GET',
-          headers: {},
-        });
-        return res.status < 500;
-      } catch {
-        return false;
-      }
-    },
+    healthCheck: (transport: Transport, config?: ProviderAdapterConfig) =>
+      probeHealth(
+        transport,
+        `${config?.baseUrl ?? DEFAULT_BASE_URL}/models`,
+        // The gateway's own key; a subscription token is the client's and
+        // is never used for a probe.
+        env.ANTHROPIC_API_KEY
+          ? {
+              'x-api-key': env.ANTHROPIC_API_KEY,
+              'anthropic-version': DEFAULT_ANTHROPIC_VERSION,
+            }
+          : {},
+      ),
   };
 }

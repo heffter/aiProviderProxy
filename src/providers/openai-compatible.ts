@@ -24,6 +24,13 @@ import type {
   TransportResponse,
 } from './types.js';
 import { DEFAULT_TIMEOUTS } from './types.js';
+import {
+  headerValue,
+  jsonOrText,
+  probeHealth,
+  SSE_DONE,
+  sseFrames,
+} from './shared.js';
 
 /** Per-provider parameters for an OpenAI-compatible adapter. */
 export interface OpenAICompatibleParams {
@@ -110,48 +117,20 @@ const DEFAULT_CAPABILITIES: ProviderCapabilities = {
   reasoning: false,
 };
 
-function headerValue(
-  headers: Record<string, string> | undefined,
-  name: string,
-): string | undefined {
-  if (!headers) {
-    return undefined;
-  }
-  const lower = name.toLowerCase();
-  for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() === lower) {
-      return v;
-    }
-  }
-  return undefined;
-}
-
 /** Parse an OpenAI-style SSE body into ordered events (`data:` lines, `[DONE]`). */
 export function parseOpenAISse(raw: string): StreamEvent[] {
   const events: StreamEvent[] = [];
-  for (const block of raw.split(/\r?\n\r?\n/)) {
-    const dataLines: string[] = [];
-    for (const line of block.split(/\r?\n/)) {
-      if (line.startsWith('data:')) {
-        dataLines.push(line.slice('data:'.length).trim());
-      }
-    }
-    const dataStr = dataLines.join('\n');
-    if (dataStr.length === 0) {
+  for (const frame of sseFrames(raw)) {
+    // Only data carries meaning here: a frame with just an event line
+    // is skipped.
+    if (frame.data.length === 0) {
       continue;
     }
-    if (dataStr === '[DONE]') {
-      events.push({ event: 'done', data: '[DONE]' });
-      continue;
-    }
-    try {
-      events.push({
-        event: 'chat.completion.chunk',
-        data: JSON.parse(dataStr),
-      });
-    } catch {
-      events.push({ event: 'chat.completion.chunk', data: dataStr });
-    }
+    events.push(
+      frame.data === SSE_DONE
+        ? { event: 'done', data: SSE_DONE }
+        : { event: 'chat.completion.chunk', data: jsonOrText(frame.data) },
+    );
   }
   return events;
 }
@@ -257,14 +236,7 @@ export function createOpenAICompatibleAdapter(
     },
 
     parseResponse: (response: TransportResponse) => {
-      let body: unknown = response.body;
-      if (response.body.length > 0) {
-        try {
-          body = JSON.parse(response.body);
-        } catch {
-          body = response.body;
-        }
-      }
+      const body = jsonOrText(response.body);
       const choices = (body as { choices?: Array<{ finish_reason?: string }> })
         .choices;
       return {
@@ -283,22 +255,13 @@ export function createOpenAICompatibleAdapter(
 
     extractUsage: (body: unknown) => extractUsageFrom(body),
 
-    healthCheck: async (
-      transport: Transport,
-      config?: ProviderAdapterConfig,
-    ) => {
-      const baseUrl = config?.baseUrl ?? params.baseUrl;
-      try {
-        const res = await transport({
-          url: `${baseUrl}/models`,
-          method: 'GET',
-          headers: {},
-        });
-        return res.status < 500;
-      } catch {
-        return false;
-      }
-    },
+    healthCheck: (transport: Transport, config?: ProviderAdapterConfig) =>
+      probeHealth(transport, `${config?.baseUrl ?? params.baseUrl}/models`, {
+        ...(params.extraHeaders ?? {}),
+        ...(env[params.apiKeyEnv]
+          ? { authorization: `Bearer ${env[params.apiKeyEnv]}` }
+          : {}),
+      }),
   };
 }
 

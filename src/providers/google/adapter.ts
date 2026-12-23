@@ -35,6 +35,13 @@ import {
   geminiUsage,
   SignatureStore,
 } from './translate.js';
+import {
+  headerValue,
+  jsonOrText,
+  probeHealth,
+  SSE_DONE,
+  sseFrames,
+} from '../shared.js';
 
 const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 
@@ -45,18 +52,6 @@ const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
  * forgotten one falls back to the accepted unsigned-call value.
  */
 export const DEFAULT_SIGNATURE_CAPACITY = 4096;
-
-function headerValue(
-  headers: Record<string, string> | undefined,
-  name: string,
-): string | undefined {
-  if (!headers) return undefined;
-  const lower = name.toLowerCase();
-  for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() === lower) return v;
-  }
-  return undefined;
-}
 
 /** Classify a Gemini error status/cause into a canonical category. */
 export function classifyGeminiError(
@@ -164,14 +159,7 @@ export function createGoogleAdapter(
     },
 
     parseResponse: (response: TransportResponse) => {
-      let body: unknown = response.body;
-      if (response.body.length > 0) {
-        try {
-          body = JSON.parse(response.body);
-        } catch {
-          body = response.body;
-        }
-      }
+      const body = jsonOrText(response.body);
       const id = headerValue(response.headers, 'x-request-id') ?? chatId();
       const created = Math.floor(now() / 1000);
       const model = String(
@@ -199,15 +187,10 @@ export function createGoogleAdapter(
 
     parseStreamEvent: (raw: string): StreamEvent[] => {
       const events: StreamEvent[] = [];
-      for (const block of raw.split(/\r?\n\r?\n/)) {
-        const dataLines = block
-          .split(/\r?\n/)
-          .filter((l) => l.startsWith('data:'))
-          .map((l) => l.slice('data:'.length).trim());
-        const dataStr = dataLines.join('\n');
+      for (const { data: dataStr } of sseFrames(raw)) {
         if (dataStr.length === 0) continue;
-        if (dataStr === '[DONE]') {
-          events.push({ event: 'done', data: '[DONE]' });
+        if (dataStr === SSE_DONE) {
+          events.push({ event: 'done', data: SSE_DONE });
           continue;
         }
         let parsed: unknown;
@@ -299,23 +282,11 @@ export function createGoogleAdapter(
 
     extractUsage: (body: unknown) => extractGeminiUsage(body),
 
-    healthCheck: async (
-      transport: Transport,
-      config?: ProviderAdapterConfig,
-    ) => {
-      const baseUrl = config?.baseUrl ?? DEFAULT_BASE_URL;
-      try {
-        const res = await transport({
-          url: `${baseUrl}/models`,
-          method: 'GET',
-          headers: env.GOOGLE_API_KEY
-            ? { 'x-goog-api-key': env.GOOGLE_API_KEY }
-            : {},
-        });
-        return res.status < 500;
-      } catch {
-        return false;
-      }
-    },
+    healthCheck: (transport: Transport, config?: ProviderAdapterConfig) =>
+      probeHealth(
+        transport,
+        `${config?.baseUrl ?? DEFAULT_BASE_URL}/models`,
+        env.GOOGLE_API_KEY ? { 'x-goog-api-key': env.GOOGLE_API_KEY } : {},
+      ),
   };
 }

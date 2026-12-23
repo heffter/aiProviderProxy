@@ -6,6 +6,11 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Provider adapters share one header lookup, one SSE frame splitter, one
+  JSON body parse and one health probe (`src/providers/shared.ts`,
+  Task 114) instead of a copy in each of seven adapters. The three SSE
+  readers keep their own naming rules on top of the shared splitter.
+
 - One schema migration mechanism for every SQLite store (Task 114).
   Each store lists its schema as ordered steps and `migrate` in
   `src/ops/sqlite.ts` applies the pending ones in one locked transaction,
@@ -477,6 +482,15 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
   the retired `claude-3-5-haiku-20241022` and now uses `claude-haiku-4-5`.
 
 ### Fixed
+
+- A provider health check called a rejected key healthy (Task 114). The
+  probes sent no credential and counted every status below 500 as
+  healthy, so a 401 passed. A probe now sends the gateway's own key for
+  that provider and only a 2xx answer is healthy; a provider with no
+  configured key is reported unhealthy. Bedrock, which has no free call
+  on its runtime host, reports whether credentials are configured, as
+  Vertex does. Nothing in the gateway calls the probes on the request
+  path; this changes what `healthCheck` returns to code that asks.
 
 - The anomaly detector raised a false agent-loop alert on ordinary Claude
   Code sessions (Task 113). It compared requests by input plus output

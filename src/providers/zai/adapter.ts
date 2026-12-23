@@ -28,20 +28,9 @@ import {
   extractGlmResponseExtras,
   extractGlmUsageExtras,
 } from './extensions.js';
+import { headerValue, jsonOrText, probeHealth } from '../shared.js';
 
 const DEFAULT_BASE_URL = 'https://api.z.ai/api/paas/v4';
-
-function headerValue(
-  headers: Record<string, string> | undefined,
-  name: string,
-): string | undefined {
-  if (!headers) return undefined;
-  const lower = name.toLowerCase();
-  for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() === lower) return v;
-  }
-  return undefined;
-}
 
 /** Extract usage including cached prompt tokens and namespaced GLM counters. */
 export function extractZaiUsage(body: unknown): ProviderUsage | undefined {
@@ -119,14 +108,7 @@ export function createZaiAdapter(deps: ZaiAdapterDeps = {}): ProviderAdapter {
     },
 
     parseResponse: (response: TransportResponse) => {
-      let body: unknown = response.body;
-      if (response.body.length > 0) {
-        try {
-          body = JSON.parse(response.body);
-        } catch {
-          body = response.body;
-        }
-      }
+      const body = jsonOrText(response.body);
       const requestId = headerValue(response.headers, 'x-request-id');
       const extras = extractGlmResponseExtras(body, requestId);
       const choices = (body as { choices?: Array<{ finish_reason?: string }> })
@@ -147,21 +129,11 @@ export function createZaiAdapter(deps: ZaiAdapterDeps = {}): ProviderAdapter {
 
     extractUsage: (body: unknown) => extractZaiUsage(body),
 
-    healthCheck: async (
-      transport: Transport,
-      config?: ProviderAdapterConfig,
-    ) => {
-      const baseUrl = config?.baseUrl ?? DEFAULT_BASE_URL;
-      try {
-        const res = await transport({
-          url: `${baseUrl}/models`,
-          method: 'GET',
-          headers: {},
-        });
-        return res.status < 500;
-      } catch {
-        return false;
-      }
-    },
+    healthCheck: (transport: Transport, config?: ProviderAdapterConfig) =>
+      probeHealth(
+        transport,
+        `${config?.baseUrl ?? DEFAULT_BASE_URL}/models`,
+        env.ZAI_API_KEY ? { authorization: `Bearer ${env.ZAI_API_KEY}` } : {},
+      ),
   };
 }

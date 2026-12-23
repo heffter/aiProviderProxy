@@ -16,6 +16,9 @@ export const OAT_UNSUPPORTED_BETA_FLAGS: ReadonlySet<string> = new Set([
 ]);
 
 /** True if `token` is an Anthropic OAuth access token. */
+/** The API version sent when the client names none. */
+export const DEFAULT_ANTHROPIC_VERSION = '2023-06-01';
+
 export function isOatToken(token: string): boolean {
   return token.startsWith('sk-ant-oat');
 }
@@ -81,7 +84,7 @@ export function buildAnthropicHeaders(
 ): Record<string, string> {
   const headers: Record<string, string> = {
     'content-type': 'application/json',
-    'anthropic-version': ctx.versionHeader || '2023-06-01',
+    'anthropic-version': ctx.versionHeader || DEFAULT_ANTHROPIC_VERSION,
   };
 
   // Auth priority: incoming auth > x-api-key header > fallback (config/pool/env).

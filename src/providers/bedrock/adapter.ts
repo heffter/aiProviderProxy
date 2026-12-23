@@ -53,6 +53,7 @@ import type {
   TransportRequest,
   TransportResponse,
 } from '../types.js';
+import { headerValue } from '../shared.js';
 
 export { BEDROCK_KEY_ENV };
 
@@ -89,19 +90,6 @@ function regionOfHost(url: string): string | undefined {
   return /^bedrock-runtime(?:-fips)?\.([a-z0-9-]+)\./.exec(
     new URL(url).host,
   )?.[1];
-}
-
-function headerValue(
-  headers: Record<string, string>,
-  name: string,
-): string | undefined {
-  const lower = name.toLowerCase();
-  for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() === lower) {
-      return v;
-    }
-  }
-  return undefined;
 }
 
 /**
@@ -230,10 +218,10 @@ export function createBedrockAdapter(
       openai.classifyError(
         input.status === 424 ? { ...input, status: 500 } : input,
       ),
-    // Reachability only: an unauthenticated GET, so a probe never spends.
-    healthCheck: (transport, config) =>
-      openai.healthCheck(transport, {
-        baseUrl: config?.baseUrl ?? defaultBaseUrl,
-      }),
+    // The runtime host has no call that is free without a signed request,
+    // so, as for Vertex, "credentials are configured" is the honest answer
+    // a probe can give (Task 114: an unsigned GET answered 403 and counted
+    // as healthy).
+    healthCheck: () => Promise.resolve(credentials.available()),
   };
 }

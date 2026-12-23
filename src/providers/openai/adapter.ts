@@ -24,54 +24,25 @@ import type {
   TransportResponse,
 } from '../types.js';
 import { DEFAULT_TIMEOUTS } from '../types.js';
+import {
+  headerValue,
+  jsonOrText,
+  probeHealth,
+  SSE_DONE,
+  sseFrames,
+} from '../shared.js';
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 
-function headerValue(
-  headers: Record<string, string> | undefined,
-  name: string,
-): string | undefined {
-  if (!headers) {
-    return undefined;
-  }
-  const lower = name.toLowerCase();
-  for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() === lower) {
-      return v;
-    }
-  }
-  return undefined;
-}
-
 /** Parse an OpenAI SSE body for either protocol (event optional, `[DONE]`). */
 export function parseOpenAIStream(raw: string): StreamEvent[] {
-  const events: StreamEvent[] = [];
-  for (const block of raw.split(/\r?\n\r?\n/)) {
-    let event = '';
-    const dataLines: string[] = [];
-    for (const line of block.split(/\r?\n/)) {
-      if (line.startsWith('event:')) {
-        event = line.slice('event:'.length).trim();
-      } else if (line.startsWith('data:')) {
-        dataLines.push(line.slice('data:'.length).trim());
-      }
+  return sseFrames(raw).map((frame) => {
+    if (frame.data === SSE_DONE) {
+      return { event: 'done', data: SSE_DONE };
     }
-    const dataStr = dataLines.join('\n');
-    if (dataStr.length === 0 && event.length === 0) {
-      continue;
-    }
-    if (dataStr === '[DONE]') {
-      events.push({ event: 'done', data: '[DONE]' });
-      continue;
-    }
-    let data: unknown = dataStr;
-    if (dataStr.length > 0) {
-      try {
-        data = JSON.parse(dataStr);
-      } catch {
-        data = dataStr;
-      }
-    }
+    const data = jsonOrText(frame.data);
+    let event = frame.event;
+    // Chat Completions sends no event line; Responses names its events.
     if (event.length === 0) {
       const type =
         data && typeof data === 'object'
@@ -79,9 +50,8 @@ export function parseOpenAIStream(raw: string): StreamEvent[] {
           : undefined;
       event = typeof type === 'string' ? type : 'chat.completion.chunk';
     }
-    events.push({ event, data });
-  }
-  return events;
+    return { event, data };
+  });
 }
 
 interface OpenAIUsageShape {
@@ -187,14 +157,7 @@ export function createOpenAIAdapter(
     },
 
     parseResponse: (response: TransportResponse) => {
-      let body: unknown = response.body;
-      if (response.body.length > 0) {
-        try {
-          body = JSON.parse(response.body);
-        } catch {
-          body = response.body;
-        }
-      }
+      const body = jsonOrText(response.body);
       const b = body as {
         id?: string;
         status?: string;
@@ -219,22 +182,14 @@ export function createOpenAIAdapter(
 
     extractUsage: (body: unknown) => extractOpenAIUsage(body),
 
-    healthCheck: async (
-      transport: Transport,
-      config?: ProviderAdapterConfig,
-    ) => {
-      const baseUrl = config?.baseUrl ?? DEFAULT_BASE_URL;
-      try {
-        const res = await transport({
-          url: `${baseUrl}/models`,
-          method: 'GET',
-          headers: {},
-        });
-        return res.status < 500;
-      } catch {
-        return false;
-      }
-    },
+    healthCheck: (transport: Transport, config?: ProviderAdapterConfig) =>
+      probeHealth(
+        transport,
+        `${config?.baseUrl ?? DEFAULT_BASE_URL}/models`,
+        env.OPENAI_API_KEY
+          ? { authorization: `Bearer ${env.OPENAI_API_KEY}` }
+          : {},
+      ),
   };
 }
 

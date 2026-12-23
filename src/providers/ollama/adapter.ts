@@ -32,20 +32,9 @@ import {
   ollamaResponseToChat,
   ollamaUsage,
 } from './translate.js';
+import { headerValue, jsonOrText, probeHealth } from '../shared.js';
 
 const DEFAULT_BASE_URL = 'http://127.0.0.1:11434';
-
-function headerValue(
-  headers: Record<string, string> | undefined,
-  name: string,
-): string | undefined {
-  if (!headers) return undefined;
-  const lower = name.toLowerCase();
-  for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() === lower) return v;
-  }
-  return undefined;
-}
 
 /** Classify an Ollama error status/cause into a canonical category. */
 export function classifyOllamaError(
@@ -124,14 +113,7 @@ export function createOllamaAdapter(
     },
 
     parseResponse: (response: TransportResponse) => {
-      let body: unknown = response.body;
-      if (response.body.length > 0) {
-        try {
-          body = JSON.parse(response.body);
-        } catch {
-          body = response.body;
-        }
-      }
+      const body = jsonOrText(response.body);
       const id = chatId();
       const created = Math.floor(now() / 1000);
       const model = String((body as { model?: unknown })?.model ?? '');
@@ -168,21 +150,12 @@ export function createOllamaAdapter(
 
     extractUsage: (body: unknown) => extractOllamaUsage(body),
 
-    healthCheck: async (
-      transport: Transport,
-      config?: ProviderAdapterConfig,
-    ) => {
-      const baseUrl = config?.baseUrl ?? DEFAULT_BASE_URL;
-      try {
-        const res = await transport({
-          url: `${baseUrl}/api/tags`,
-          method: 'GET',
-          headers: {},
-        });
-        return res.status < 500;
-      } catch {
-        return false;
-      }
-    },
+    healthCheck: (transport: Transport, config?: ProviderAdapterConfig) =>
+      probeHealth(
+        transport,
+        `${config?.baseUrl ?? DEFAULT_BASE_URL}/api/tags`,
+        // A local server: no credential to send.
+        {},
+      ),
   };
 }
