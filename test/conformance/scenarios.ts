@@ -20,6 +20,7 @@ export const FEATURES = [
   'parallel tool calls and results',
   'image in a tool result',
   'image in a user turn',
+  'image at a web address',
   'reasoning requested',
   'signed thinking or encrypted reasoning replayed',
   'cache_control',
@@ -48,6 +49,8 @@ export interface Scenario {
 // A 1x1 PNG, so image parts carry real base64.
 export const PNG =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+/** An image the provider would have to fetch. */
+export const REMOTE_PNG = 'https://example.com/a.png';
 const PNG_URL = `data:image/png;base64,${PNG}`;
 // The header and trailer of a PDF; the gateway never reads the content.
 export const PDF = Buffer.from('%PDF-1.4\n%%EOF\n').toString('base64');
@@ -220,6 +223,17 @@ const MESSAGES: Scenario[] = [
       },
     ],
   }),
+  m('image at a web address', {
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'image', source: { type: 'url', url: REMOTE_PNG } },
+          { type: 'text', text: 'what is this?' },
+        ],
+      },
+    ],
+  }),
   m(
     'reasoning requested',
     {
@@ -377,6 +391,17 @@ const CHAT: Scenario[] = [
       },
     ],
   }),
+  c('image at a web address', {
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'image_url', image_url: { url: REMOTE_PNG } },
+          { type: 'text', text: 'what is this?' },
+        ],
+      },
+    ],
+  }),
   c(
     'reasoning requested',
     {
@@ -513,6 +538,18 @@ const RESPONSES: Scenario[] = [
         role: 'user',
         content: [
           { type: 'input_image', image_url: PNG_URL },
+          { type: 'input_text', text: 'what is this?' },
+        ],
+      },
+    ],
+  }),
+  r('image at a web address', {
+    input: [
+      {
+        type: 'message',
+        role: 'user',
+        content: [
+          { type: 'input_image', image_url: REMOTE_PNG },
           { type: 'input_text', text: 'what is this?' },
         ],
       },

@@ -54,7 +54,8 @@ Ground rules kept overnight:
 | 128  | Done. `aipp stop [--force] [--timeout N]`: an orderly stop from another process, on every platform (the first one on Windows). The gateway writes an owner-only control file with a per-run token; `POST /api/shutdown` needs that token. 30 tests, 21 mutations all caught. Not tried against the running gateway (it runs the old build and is not restarted). | `a991ef6` |
 | 122  | Done, with three parts left as tasks 135-137. Local keys: `aipp key create|list|revoke`, the `x-aipp-key` header, label on usage (history, dashboard data, Tokemetry), model allowlist (403), daily and monthly budget per key (429), `server.localKeys.mode` optional by default, `proxy.clientKey`. 38 tests plus proxy, council and pass-through checks. 28 mutations: 25 caught at once; of the 3 survivors one was a branch with no effect (removed) and two were closed with tests. Not tried against the running gateway. | `436198b` |
 | 123  | Done. Dashboard v2: budget and overflow, local keys, sessions with a timeline, live tail, the route a request took, content while content logging is on, dead letters with a redrive button. Six new data routes. 36 tests, 26 mutations (25 caught at once, one closed by fixing a test). Checked by running the page's script against a fake page, not in a browser. | `c1a19ca` |
-| 124  | Done, never run live. Conformance probe, off by default with no targets: five checks per model, priced first and held to an approved amount. 59 tests, 12 mutations (11 caught, one was a duplicate close, removed). The first paid run is the owner's decision. | (this commit) |
+| 124  | Done, never run live. Conformance probe, off by default with no targets: five checks per model, priced first and held to an approved amount. 59 tests, 12 mutations (11 caught, one was a duplicate close, removed). The first paid run is the owner's decision. | `631d222` |
+| 125  | Done. Schemas, PDFs and URL images on translated routes; new matrix row and OpenAI column. Wire formats checked in the providers' documentation, not against live providers. | (this commit) |
 
 ## Decisions taken
 
@@ -1653,6 +1654,29 @@ Committed in parts, each with the gate green.
   about the provider. It now sends a temperature of -1, which is passed on.
 - **Limit:** it probes the Chat Completions surface only, through the
   gateway, so a failure can also be the gateway's own translation.
+
+### Task 125: structured output, documents, URL images
+
+- **The catalogue alone was not enough.** It lists structured output for GLM
+  and DeepSeek, but their endpoints take only `json_object`. Sending a
+  schema there could have failed requests that work today. So a small table
+  (`src/providers/chat-features.ts`) lists the endpoints whose own
+  documentation confirms a feature; everything else is dropped and declared,
+  as before.
+- **Anthropic refuses many ordinary schema keywords.** Objects are closed
+  (required there, and only stricter), value constraints are left out and
+  declared as `(relaxed)`, and a shape it cannot express drops the format.
+- **A tool-based fallback for schemas was not built.** The task allows it,
+  but it changes the answer from text to a tool call, and forcing a tool
+  clashes with the client's own tools.
+- **Gemini now fetches web images.** Google's documentation allows it for
+  public HTTPS addresses. An address Google cannot reach may now fail the
+  request, where before the model saw only the address as text.
+- **Not carried:** documents at a web address to OpenAI (its chat endpoint
+  takes none), and text or file-id documents. All are declared.
+- **Found on the way:** unstreamed answers pass on reasoning text from Z.ai
+  only, streamed ones from every chat provider. The matrix text claimed
+  both; corrected, and a follow-up task opened.
 
 ## Waiting for the owner
 

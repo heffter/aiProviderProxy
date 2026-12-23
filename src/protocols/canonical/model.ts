@@ -46,6 +46,8 @@ export interface CanonDocumentPart {
   /** The client's name for the part: `document`, `file`, `input_file`. */
   name: string;
   source?: CanonBinary;
+  /** The file's name, when the client gave one. */
+  filename?: string;
   raw: unknown;
   cache?: boolean;
 }
@@ -161,6 +163,10 @@ export interface CanonOutput extends CanonNamed {
   kind: 'json_schema' | 'json_object' | 'other';
   /** The JSON Schema, for `json_schema`. */
   schema?: unknown;
+  /** The client's name for the schema (Chat, Responses). */
+  name?: string;
+  description?: string;
+  strict?: boolean;
   raw: unknown;
 }
 
@@ -241,6 +247,41 @@ export function binaryFromUrl(url: string): CanonBinary {
     ? { kind: 'base64', mediaType: data[1], data: data[2] }
     : { kind: 'url', url };
 }
+
+/**
+ * The bytes a file field refers to: a data URL or a web address. Anything
+ * else (bare base64, a provider's own reference) names no media type and is
+ * no address, so it is not a source another provider can be given.
+ */
+export function fileSource(value: unknown): CanonBinary | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const source = binaryFromUrl(value);
+  return source.kind === 'base64' || /^https?:\/\//i.test(source.url)
+    ? source
+    : undefined;
+}
+
+/** Whether a source is a PDF sent inline. */
+export function isInlinePdf(
+  source: CanonBinary | undefined,
+): source is Extract<CanonBinary, { kind: 'base64' }> {
+  return source?.kind === 'base64' && source.mediaType === 'application/pdf';
+}
+
+/** Whether a source is an address a provider can be asked to fetch. */
+export function isHttpsUrl(
+  source: CanonBinary | undefined,
+): source is Extract<CanonBinary, { kind: 'url' }> {
+  return source?.kind === 'url' && /^https:\/\//i.test(source.url);
+}
+
+/**
+ * Declared when an image at a web address was written into the text as its
+ * address, because the target cannot fetch it.
+ */
+export const REMOTE_IMAGE_TRANSFORM = 'remote_image(as_text)';
 
 /**
  * A binary source as one URL, inline bytes as a data URL.

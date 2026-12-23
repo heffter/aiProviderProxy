@@ -256,8 +256,13 @@ format and is covered by unit tests only.
   one turn, in the order of the calls. Before, the tool call id was sent as
   the name and each result was its own turn.
 - **Images.** An image sent as a data URL goes to Gemini as `inlineData`. A
-  remote image URL is kept as text (`[image: <url>]`), because Gemini does
-  not take an arbitrary web address as an image.
+  public HTTPS address goes as `fileData`, and Google fetches it (15 MB per
+  file; a PDF works the same way). Gemini 2.0 does not fetch, so there the
+  address is kept as text (`[image: <url>]`) and declared as
+  `remote_image(as_text)`.
+- **Structured output.** A JSON schema goes as `responseJsonSchema`. Beside
+  function tools it is sent from Gemini 3 on; for older models it is dropped
+  and declared.
 - **Thinking tokens.** `thoughtsTokenCount` is billed as output. It is added
   to the output tokens and reported as reasoning tokens, so budgets and
   Tokemetry see it. Before, thinking output was missing from both.

@@ -35,6 +35,10 @@ export const DEFAULT_CHAT_MAX_TOKENS = 4096;
 export interface ChatTranslateOptions {
   /** The cap to send when the client names none. */
   defaultMaxTokens?: number;
+  /** The model answers to a JSON schema (Task 125). Default false. */
+  structuredOutput?: boolean;
+  /** The model reads documents (Task 125). Default false. */
+  documents?: boolean;
 }
 
 /** A translated chat request and what the translation changed. */
@@ -102,6 +106,7 @@ export function translateChatRequest(
   options: ChatTranslateOptions = {},
 ): TranslatedChatRequest {
   return writeAnthropic(readChat(request), model, {
+    ...options,
     defaultMaxTokens: options.defaultMaxTokens ?? DEFAULT_CHAT_MAX_TOKENS,
   });
 }

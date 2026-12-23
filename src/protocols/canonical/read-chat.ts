@@ -11,6 +11,7 @@
 import type { ChatMessage, ParsedChatRequest } from '../openai-chat/request.js';
 import {
   binaryFromUrl,
+  fileSource,
   type CanonExtra,
   type CanonOutput,
   type CanonPart,
@@ -57,7 +58,7 @@ function readContent(content: unknown): CanonPart[] {
       type?: unknown;
       text?: unknown;
       image_url?: { url?: unknown } | string;
-      file?: { file_data?: unknown };
+      file?: { file_data?: unknown; filename?: unknown };
     };
     if (part.type === 'text') {
       if (typeof part.text === 'string') {
@@ -72,14 +73,14 @@ function readContent(content: unknown): CanonPart[] {
         parts.push({ type: 'image', source: binaryFromUrl(url) });
       }
     } else if (part.type === 'file') {
-      const data = part.file?.file_data;
+      // Inline bytes come as a data URL; a file known by id has none.
+      const source = fileSource(part.file?.file_data);
+      const filename = part.file?.filename;
       parts.push({
         type: 'document',
         name: 'file',
-        // Inline bytes come as a data URL; a file known by id has none.
-        ...(typeof data === 'string' && data.length > 0
-          ? { source: binaryFromUrl(data) }
-          : {}),
+        ...(source ? { source } : {}),
+        ...(typeof filename === 'string' ? { filename } : {}),
         raw,
       });
     } else {
@@ -182,11 +183,28 @@ function readToolChoice(choice: unknown): CanonToolChoice | undefined {
   return undefined;
 }
 
+/** The schema and what the client says about it, by OpenAI's field names. */
+export function schemaFields(
+  from: Record<string, unknown> | undefined,
+): Pick<CanonOutput, 'schema' | 'name' | 'description' | 'strict'> {
+  return {
+    ...(from?.schema !== undefined ? { schema: from.schema } : {}),
+    ...(typeof from?.name === 'string' ? { name: from.name } : {}),
+    ...(typeof from?.description === 'string'
+      ? { description: from.description }
+      : {}),
+    ...(typeof from?.strict === 'boolean' ? { strict: from.strict } : {}),
+  };
+}
+
 function readOutput(format: unknown): CanonOutput | undefined {
   if (format === undefined || format === null) {
     return undefined;
   }
-  const f = format as { type?: unknown; json_schema?: { schema?: unknown } };
+  const f = format as {
+    type?: unknown;
+    json_schema?: Record<string, unknown>;
+  };
   if (f.type === 'text') {
     // Plain text is what every target gives anyway.
     return undefined;
@@ -196,9 +214,7 @@ function readOutput(format: unknown): CanonOutput | undefined {
   return {
     label: 'response_format',
     kind,
-    ...(kind === 'json_schema' && f.json_schema?.schema !== undefined
-      ? { schema: f.json_schema.schema }
-      : {}),
+    ...(kind === 'json_schema' ? schemaFields(f.json_schema) : {}),
     raw: format,
   };
 }

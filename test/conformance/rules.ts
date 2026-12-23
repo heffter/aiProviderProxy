@@ -163,6 +163,15 @@ export function chatRequestViolations(body: unknown): string[] {
           if (!nonEmptyString(url)) {
             out.push(`${at}.content[${j}] image_url has no url`);
           }
+        } else if (p.type === 'file') {
+          // OpenAI and OpenRouter: a PDF as a data URL (Task 125).
+          const data = isObject(p.file) ? p.file.file_data : undefined;
+          if (
+            !nonEmptyString(data) ||
+            !data.startsWith('data:application/pdf;base64,')
+          ) {
+            out.push(`${at}.content[${j}] file has no PDF data URL`);
+          }
         } else {
           out.push(`${at}.content[${j}] has unknown type "${String(p.type)}"`);
         }
@@ -422,6 +431,14 @@ export function geminiRequestViolations(body: unknown): string[] {
           !nonEmptyString(p.inlineData.data)
         ) {
           out.push(`${where} inlineData has no mimeType or data`);
+        }
+      } else if (isObject(p.fileData)) {
+        // Gemini fetches HTTPS addresses only (Task 125).
+        if (
+          !nonEmptyString(p.fileData.fileUri) ||
+          !p.fileData.fileUri.startsWith('https://')
+        ) {
+          out.push(`${where} fileData has no https fileUri`);
         }
       } else if (typeof p.text !== 'string') {
         out.push(`${where} is of no known kind`);

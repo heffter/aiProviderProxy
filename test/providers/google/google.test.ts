@@ -220,7 +220,7 @@ describe('Gemini function responses (Task 98)', () => {
 });
 
 describe('Gemini user images (Task 98)', () => {
-  it('sends a data URL image as inlineData and keeps a remote one as text', () => {
+  it('sends a data URL image as inlineData and a remote one as fileData', () => {
     const body = chatToGeminiRequest({
       messages: [
         {
@@ -241,7 +241,12 @@ describe('Gemini user images (Task 98)', () => {
     });
     expect(body.contents[0].parts).toEqual([
       { inlineData: { mimeType: 'image/png', data: 'QUJD' } },
-      { text: '[image: https://example.com/a.png]' },
+      {
+        fileData: {
+          fileUri: 'https://example.com/a.png',
+          mimeType: 'image/png',
+        },
+      },
       { text: 'what is this?' },
     ]);
   });
@@ -694,6 +699,29 @@ describe('gemini response translation', () => {
 });
 
 describe('adapter serialize/parse/classify', () => {
+  it('writes the body for the model it is sent to (Task 125)', () => {
+    const bodyFor = (model: string) =>
+      adapter().serializeRequest({
+        model,
+        stream: false,
+        body: {
+          messages: [
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'image_url',
+                  image_url: { url: 'https://x.test/a.png' },
+                },
+              ],
+            },
+          ],
+        },
+      }).body;
+    expect(bodyFor('gemini-3-flash')).toContain('"fileUri"');
+    expect(bodyFor('gemini-2.0-flash')).toContain('[image: https://');
+  });
+
   it('serializes to the generateContent endpoint with the api key header', () => {
     const req = adapter().serializeRequest({
       model: 'gemini-1.5-pro',

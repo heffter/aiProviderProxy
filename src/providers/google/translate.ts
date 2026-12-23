@@ -13,6 +13,8 @@
 
 import {
   PARALLEL_CALLS_TRANSFORM,
+  REMOTE_IMAGE_TRANSFORM,
+  isHttpsUrl,
   partLabel,
   textOfParts,
   vendorToolTransforms,
@@ -21,10 +23,7 @@ import {
   type CanonTool,
   type CanonToolChoice,
 } from '../../protocols/canonical/model.js';
-import {
-  TOOL_RESULT_IMAGES_TRANSFORM,
-  flattenToolResults,
-} from '../../protocols/canonical/normalize.js';
+import { flattenToolResults } from '../../protocols/canonical/normalize.js';
 import { readChatBody } from '../../protocols/canonical/read-chat.js';
 
 /** A Gemini `generateContent` request body (subset produced by translation). */
@@ -66,6 +65,7 @@ interface GeminiContent {
 type GeminiPart =
   | { text: string }
   | { inlineData: { mimeType: string; data: string } }
+  | { fileData: { fileUri: string; mimeType?: string } }
   | {
       functionCall: { name: string; args: unknown };
       thoughtSignature?: string;
@@ -211,20 +211,58 @@ export function translateChatToGemini(
   body: unknown,
   signatureOf: SignatureLookup = () => undefined,
 ): GeminiTranslation {
-  return writeGemini(readChatBody(body), signatureOf);
+  const model = (body as { model?: unknown } | null)?.model;
+  return writeGemini(
+    readChatBody(body),
+    signatureOf,
+    typeof model === 'string' ? model : '',
+  );
+}
+
+/**
+ * Whether a model fetches a public HTTPS address given as `fileData`: all
+ * but the Gemini 2.0 family (aistudio.google.com, "File input methods",
+ * read 2026-12-23).
+ */
+const fetchesUrls = (model: string): boolean => !/^gemini-2\.0\b/.test(model);
+
+/**
+ * Whether a model takes a JSON answer format together with tools. Google
+ * documents the combination from Gemini 3 on.
+ */
+const jsonWithTools = (model: string): boolean => !/^gemini-[12]\b/.test(model);
+
+const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  heic: 'image/heic',
+  heif: 'image/heif',
+};
+
+/** A file at an address. The type is optional; it is stated when known. */
+function fileDataPart(url: string): GeminiPart {
+  const path = url.split(/[?#]/)[0];
+  const extension = /\.([a-z]+)$/i.exec(path)?.[1].toLowerCase();
+  const mimeType = extension ? MIME_BY_EXTENSION[extension] : undefined;
+  return { fileData: { fileUri: url, ...(mimeType ? { mimeType } : {}) } };
 }
 
 /**
  * The parts a user says in Gemini's form (Task 98). An image sent inline
- * becomes `inlineData`. Gemini cannot be handed an arbitrary web address
- * as an image, so a remote one stays in the text as its URL instead of
- * vanishing. A file sent inline (a PDF) becomes `inlineData` as well; a
+ * becomes `inlineData`; one at a public HTTPS address becomes `fileData`,
+ * which Gemini fetches (Task 125). Where it does not, the address stays in
+ * the text instead of vanishing, and that is declared. A file sent inline (a PDF) becomes `inlineData` as well; a
  * part with no Gemini form is named in `dropped` (Task 101).
  */
 function userParts(
   parts: readonly CanonPart[],
-  dropped: Set<string>,
+  lost: { dropped: Set<string>; imageAsText: boolean },
+  model: string,
 ): GeminiPart[] {
+  const { dropped } = lost;
   const out: GeminiPart[] = [];
   for (const part of parts) {
     switch (part.type) {
@@ -232,16 +270,19 @@ function userParts(
         out.push({ text: part.text });
         break;
       case 'image':
-        out.push(
-          part.source.kind === 'base64'
-            ? {
-                inlineData: {
-                  mimeType: part.source.mediaType ?? 'image/png',
-                  data: part.source.data,
-                },
-              }
-            : { text: `[image: ${part.source.url}]` },
-        );
+        if (part.source.kind === 'base64') {
+          out.push({
+            inlineData: {
+              mimeType: part.source.mediaType ?? 'image/png',
+              data: part.source.data,
+            },
+          });
+        } else if (fetchesUrls(model) && isHttpsUrl(part.source)) {
+          out.push(fileDataPart(part.source.url));
+        } else {
+          lost.imageAsText = true;
+          out.push({ text: `[image: ${part.source.url}]` });
+        }
         break;
       case 'document':
         if (part.source?.kind === 'base64' && part.source.mediaType) {
@@ -251,6 +292,8 @@ function userParts(
               data: part.source.data,
             },
           });
+        } else if (fetchesUrls(model) && isHttpsUrl(part.source)) {
+          out.push(fileDataPart(part.source.url));
         } else {
           // A file id belongs to another provider's file store.
           dropped.add(part.name);
@@ -283,10 +326,17 @@ function userParts(
 export function writeGemini(
   source: CanonRequest,
   signatureOf: SignatureLookup = () => undefined,
+  model = '',
 ): GeminiTranslation {
-  const flat = flattenToolResults(source);
+  const flat = flattenToolResults(
+    source,
+    ({ source: file }) =>
+      (file?.kind === 'base64' && file.mediaType !== undefined) ||
+      (fetchesUrls(model) && isHttpsUrl(file)),
+  );
   const canon = flat.request;
-  const dropped = new Set<string>();
+  const lost = { dropped: new Set<string>(), imageAsText: false };
+  const { dropped } = lost;
   const systemParts: string[] = canon.system.map((part) => part.text);
   const contents: GeminiContent[] = [];
   const callNames = new Map<string, string>();
@@ -357,7 +407,7 @@ export function writeGemini(
     }
     if (own.length > 0 || turn.bare) {
       toolTurn = undefined;
-      const parts = userParts(own, dropped);
+      const parts = userParts(own, lost, model);
       contents.push({
         role: 'user',
         parts: parts.length > 0 ? parts : [{ text: '' }],
@@ -392,7 +442,8 @@ export function writeGemini(
   }
   const output = canon.output;
   const jsonOutput =
-    output?.kind === 'json_object' || output?.kind === 'json_schema';
+    (output?.kind === 'json_object' || output?.kind === 'json_schema') &&
+    (!tools || jsonWithTools(model));
   if (jsonOutput) {
     generationConfig.responseMimeType = 'application/json';
     if (output.schema) {
@@ -408,7 +459,8 @@ export function writeGemini(
     request.toolConfig = toolConfig;
   }
   transforms.push(
-    ...(flat.movedImages ? [TOOL_RESULT_IMAGES_TRANSFORM] : []),
+    ...flat.moved,
+    ...(lost.imageAsText ? [REMOTE_IMAGE_TRANSFORM] : []),
     ...vendorToolTransforms(canon.tools),
     ...(canon.topK !== undefined ? ['top_k(dropped)'] : []),
     ...(output && !jsonOutput ? [`${output.label}(dropped)`] : []),

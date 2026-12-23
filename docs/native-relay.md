@@ -38,6 +38,9 @@ changed top-level fields, with the cause where aipp knows it:
 
 | `tool_result_images(moved)` | A translated Messages route moved the images of a tool result into the user message that follows it (see below). |
 | `<name>(dropped)` | A translated route left out a request control or content kind the upstream protocol has no place for: for example `response_format(dropped)`, `n(dropped)`, `top_k(dropped)`, `text.format(dropped)`, `document(dropped)`, `input_file(dropped)`. |
+| `<name>(relaxed)` | A JSON schema was carried to Anthropic without its value constraints (ranges, lengths, patterns, formats), which Anthropic refuses. The answer has the asked-for shape; the client should still validate the values. |
+| `remote_image(as_text)` | An image at a web address was written into the text as its address, because the target cannot fetch it (Ollama; Gemini 2.0; any Gemini for a plain `http` address). |
+| `tool_result_documents(moved)` | A document inside a tool result was moved to the user message that follows, because the target's tool results are text only. |
 | `stream_options(usage)` | A streamed chat request relayed to a chat provider did not ask for usage; the gateway added `stream_options.include_usage` to learn the cost, and removed the usage chunk from the stream again (Task 102, `protocols.chatStreamUsage`). The provider then also puts `"usage": null` on every other chunk, as it would for a client that asked; those chunks are relayed as they are. |
 | `max_tokens(default)` | A chat request named no output cap, and `protocols.chatDefaultMaxTokens` was sent to Anthropic. |
 | `stop_sequences(truncated)` | A Messages request had more than the four stop strings Chat Completions allows; the first four were sent. |

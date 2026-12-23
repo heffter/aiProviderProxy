@@ -22,7 +22,7 @@ import type {
   ParsedMessagesRequest,
 } from './messages-request.js';
 import { readMessages } from '../canonical/read-messages.js';
-import { writeChat } from '../canonical/write-chat.js';
+import { writeChat, type ChatWriteOptions } from '../canonical/write-chat.js';
 
 export {
   ANTHROPIC_TOOLS_TRANSFORM,
@@ -103,12 +103,14 @@ export function anthropicDefinedTools(tools: unknown): string[] {
 /**
  * Translate an Anthropic Messages request to an OpenAI Chat Completions
  * body: the Messages reader, then the chat writer (Task 110, D-024).
+ * @param target What the endpoint takes for this model (Task 125).
  */
 export function anthropicToOpenAIRequest(
   request: ParsedMessagesRequest,
   model: string,
+  target: Pick<ChatWriteOptions, 'answerFormat' | 'documents'> = {},
 ): TranslatedRequest {
-  const written = writeChat(readMessages(request), model);
+  const written = writeChat(readMessages(request), model, target);
   return {
     // A Messages request always names its cap, so `max_tokens` is set.
     body: written.body as OpenAIChatBody,

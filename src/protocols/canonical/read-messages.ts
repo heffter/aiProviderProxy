@@ -7,27 +7,25 @@ import type {
   MessageInput,
   ParsedMessagesRequest,
 } from '../anthropic/messages-request.js';
-import type {
-  CanonBinary,
-  CanonExtra,
-  CanonPart,
-  CanonRequest,
-  CanonTextPart,
-  CanonTool,
-  CanonToolChoice,
-  CanonTurn,
+import {
+  fileSource,
+  type CanonBinary,
+  type CanonDocumentPart,
+  type CanonExtra,
+  type CanonOutput,
+  type CanonPart,
+  type CanonRequest,
+  type CanonTextPart,
+  type CanonTool,
+  type CanonToolChoice,
+  type CanonTurn,
 } from './model.js';
 
 /**
- * Messages controls with no canonical field yet, in the order they are
- * reported. `output_config` (structured output and effort; `output_format`
- * is its earlier name) is among them until Task 125 reads it into
- * `output`: which target can honour a schema is decided by the model
- * catalogue, not here.
+ * Messages controls with no canonical field, in the order they are
+ * reported after what is left of `output_config`.
  */
 const EXTRA_CONTROLS = [
-  'output_config',
-  'output_format',
   'context_management',
   'mcp_servers',
   'container',
@@ -57,6 +55,69 @@ function imageSource(block: ContentBlock): CanonBinary | undefined {
   return undefined;
 }
 
+/** A document block, such as a PDF. */
+function readDocument(block: ContentBlock): CanonDocumentPart {
+  const source = block.source as
+    | { type?: unknown; data?: unknown; media_type?: unknown; url?: unknown }
+    | null
+    | undefined;
+  // Plain text, nested content and a file id have no bytes to pass on.
+  const binary: CanonBinary | undefined =
+    source?.type === 'base64' &&
+    typeof source.data === 'string' &&
+    typeof source.media_type === 'string'
+      ? { kind: 'base64', data: source.data, mediaType: source.media_type }
+      : source?.type === 'url'
+        ? fileSource(source.url)
+        : undefined;
+  return {
+    type: 'document',
+    name: 'document',
+    ...(binary ? { source: binary } : {}),
+    ...(typeof block.title === 'string' ? { filename: block.title } : {}),
+    raw: block,
+  };
+}
+
+/**
+ * The output format: `output_config.format`, or `output_format`, its
+ * earlier name. The rest of `output_config` (the effort) is an extra,
+ * named so that it is told apart from a format that was carried.
+ */
+function readOutput(raw: Record<string, unknown>): {
+  output?: CanonOutput;
+  extras: CanonExtra[];
+} {
+  const config = raw.output_config as
+    Record<string, unknown> | null | undefined;
+  const nested = config?.format ?? undefined;
+  const format = nested ?? raw.output_format ?? undefined;
+  const extras: CanonExtra[] = [];
+  if (config && nested === undefined) {
+    extras.push({ label: 'output_config', value: config });
+  } else if (config) {
+    for (const [key, value] of Object.entries(config)) {
+      if (key !== 'format' && value !== undefined && value !== null) {
+        extras.push({ label: `output_config.${key}`, value });
+      }
+    }
+  }
+  if (format === undefined) {
+    return { extras };
+  }
+  const f = format as { type?: unknown; schema?: unknown };
+  const schema = f.type === 'json_schema' && f.schema !== undefined;
+  return {
+    output: {
+      label: nested === undefined ? 'output_format' : 'output_config',
+      kind: schema ? 'json_schema' : 'other',
+      ...(schema ? { schema: f.schema } : {}),
+      raw: format,
+    },
+    extras,
+  };
+}
+
 /** The content of a tool result as parts. */
 function resultParts(content: unknown): CanonPart[] {
   if (typeof content === 'string') {
@@ -79,6 +140,8 @@ function resultParts(content: unknown): CanonPart[] {
       if (source) {
         parts.push({ type: 'image', source });
       }
+    } else if (item.type === 'document') {
+      parts.push(readDocument(item));
     } else {
       parts.push({ type: 'other', name: String(item.type), raw: item });
     }
@@ -122,9 +185,10 @@ function readBlock(block: ContentBlock): CanonPart | undefined {
         raw: block,
         ...cache,
       };
+    case 'document':
+      return { ...readDocument(block), ...cache };
     default:
-      // A document, a search result, a server tool's record. Documents get
-      // their own part type with Task 125.
+      // A search result, a server tool's record.
       return { type: 'other', name: block.type, raw: block, ...cache };
   }
 }
@@ -220,10 +284,13 @@ export function readMessages(request: ParsedMessagesRequest): CanonRequest {
   const raw = request.raw;
   const set = (field: string): boolean =>
     raw[field] !== undefined && raw[field] !== null;
-  const extras: CanonExtra[] = EXTRA_CONTROLS.filter(set).map((label) => ({
-    label,
-    value: raw[label],
-  }));
+  const { output, extras } = readOutput(raw);
+  extras.push(
+    ...EXTRA_CONTROLS.filter(set).map((label) => ({
+      label,
+      value: raw[label],
+    })),
+  );
   const toolChoice = readToolChoice(raw.tool_choice);
   const thinkingType = (raw.thinking as { type?: unknown } | null | undefined)
     ?.type;
@@ -254,6 +321,7 @@ export function readMessages(request: ParsedMessagesRequest): CanonRequest {
     ...(thinkingType === 'enabled' || thinkingType === 'adaptive'
       ? { reasoning: { label: 'thinking_control', raw: raw.thinking } }
       : {}),
+    ...(output ? { output } : {}),
     stream: request.stream,
     extras,
   };

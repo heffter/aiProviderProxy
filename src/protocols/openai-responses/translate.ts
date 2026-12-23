@@ -19,7 +19,7 @@
  */
 
 import { readResponses } from '../canonical/read-responses.js';
-import { writeChat } from '../canonical/write-chat.js';
+import { writeChat, type ChatWriteOptions } from '../canonical/write-chat.js';
 import type { ParsedResponsesRequest } from './request.js';
 import type {
   CanonicalOutput,
@@ -76,7 +76,12 @@ export interface ResponsesTranslateOptions {
   reasoningCapable: boolean;
   /** Whether the routed model supports (parallel) tool calls. */
   toolsCapable: boolean;
+  /** What the endpoint takes for this model (Task 125). */
+  target?: ChatTarget;
 }
+
+/** The parts of a chat request only some endpoints take. */
+export type ChatTarget = Pick<ChatWriteOptions, 'answerFormat' | 'documents'>;
 
 /**
  * Map reasoning controls onto a chat request, capability-gated. Returns the
@@ -99,16 +104,18 @@ export function mapReasoningControls(
 
 /**
  * What {@link responsesToChatBody} leaves out, as entries for
- * `x-aipp-transform` (Task 99): a structured output format (`text.format`
- * other than plain text), which chat upstreams support unevenly, content
- * parts with no chat form such as `input_file`, and images moved out of a
- * tool result.
+ * `x-aipp-transform` (Task 99): a structured output format or a document
+ * the target does not take, content parts with no chat form, and images
+ * moved out of a tool result.
  */
 export function responsesToChatDrops(
   request: ParsedResponsesRequest,
+  target: ChatTarget = {},
 ): string[] {
-  return writeChat(readResponses(request), '', RESPONSES_CHAT_OPTIONS)
-    .transforms;
+  return writeChat(readResponses(request), '', {
+    ...RESPONSES_CHAT_OPTIONS,
+    ...target,
+  }).transforms;
 }
 
 /**
@@ -128,8 +135,10 @@ export function responsesToChatBody(
   options: ResponsesTranslateOptions,
 ): ChatCompletionsBody {
   const canonical = readResponses(request);
-  const body = writeChat(canonical, model, RESPONSES_CHAT_OPTIONS)
-    .body as ChatCompletionsBody;
+  const body = writeChat(canonical, model, {
+    ...RESPONSES_CHAT_OPTIONS,
+    ...options.target,
+  }).body as ChatCompletionsBody;
   // The Responses route states the client's tool choice and parallel-calls
   // setting whether or not it offered tools, as it did before.
   const toolChoice = responsesToolChoiceToChat(request.toolChoice);

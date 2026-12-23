@@ -151,6 +151,7 @@ import {
   type KeyRefusal,
   type LocalKeyRecord,
 } from '../clients/local-keys.js';
+import { chatFeatures, type ChatFeatures } from '../providers/chat-features.js';
 import type { ConformanceService } from '../ops/conformance/index.js';
 import { checkRequestLimits, type LimitPolicy } from './limits.js';
 import {
@@ -844,12 +845,13 @@ function writesFromCanonical(adapter: {
 function adapterDropsOf(
   adapter: { upstreamProtocols: readonly string[] },
   canonical: CanonRequest | undefined,
+  model: string,
 ): string[] {
   if (!canonical) {
     return [];
   }
   if (adapter.upstreamProtocols.includes('gemini')) {
-    return writeGemini(canonical).transforms;
+    return writeGemini(canonical, undefined, model).transforms;
   }
   if (adapter.upstreamProtocols.includes('ollama')) {
     return writeOllama(canonical, '').transforms;
@@ -1048,6 +1050,13 @@ export class Gateway {
       'known to keep content out of training (routing.contentUse), or is ' +
       "outside the project's data regions (routing.dataRegion). " +
       `Excluded: ${reasons.join(', ')}.`
+    );
+  }
+
+  /** What the chat endpoint of a provider takes for a model (Task 125). */
+  private chatTarget(provider: string, model: string): ChatFeatures {
+    return chatFeatures(provider, (capability, otherwise) =>
+      this.routes.modelCapable(provider, model, capability, otherwise),
     );
   }
 
@@ -2812,7 +2821,11 @@ export class Gateway {
 
           const translated = verbatim
             ? undefined
-            : anthropicToOpenAIRequest(parsed.request, hop.model);
+            : anthropicToOpenAIRequest(
+                parsed.request,
+                hop.model,
+                this.chatTarget(hop.provider, hop.model),
+              );
           // Task 110: an adapter that writes its own protocol takes the
           // client's request itself, not the chat body made from it.
           const canonical =
@@ -2895,7 +2908,7 @@ export class Gateway {
                   // The adapter's writer declares everything it leaves out
                   // of the canonical request, the thinking setting included.
                   ...(canonical
-                    ? adapterDropsOf(adapter, canonical)
+                    ? adapterDropsOf(adapter, canonical, hop.model)
                     : [
                         ...(translated?.transforms ?? []),
                         ...(thinkingDropped
@@ -3601,6 +3614,10 @@ export class Gateway {
                   withChatMaxTokensField(
                     responsesToChatBody(parsed.request, resolved.model, {
                       provider: resolved.provider,
+                      target: this.chatTarget(
+                        resolved.provider,
+                        resolved.model,
+                      ),
                       // Task 109: by the model's own record; the
                       // provider-level flag only when it says nothing.
                       reasoningCapable: this.routes.modelCapable(
@@ -3639,9 +3656,12 @@ export class Gateway {
                 transforms: [
                   protocolTransform('openai_responses', 'openai_chat'),
                   ...(canonical
-                    ? adapterDropsOf(adapter, canonical)
+                    ? adapterDropsOf(adapter, canonical, resolved.model)
                     : [
-                        ...responsesToChatDrops(parsed.request),
+                        ...responsesToChatDrops(
+                          parsed.request,
+                          this.chatTarget(resolved.provider, resolved.model),
+                        ),
                         // A reasoning effort the routed model has no
                         // control for.
                         ...(parsed.request.reasoningEffort !== undefined &&
@@ -4067,6 +4087,18 @@ export class Gateway {
               ? translateChatRequest(parsed.request, resolved.model, {
                   defaultMaxTokens:
                     this.deps.config.protocols.chatDefaultMaxTokens,
+                  structuredOutput: this.routes.modelCapable(
+                    resolved.provider,
+                    resolved.model,
+                    'structuredOutput',
+                    false,
+                  ),
+                  documents: this.routes.modelCapable(
+                    resolved.provider,
+                    resolved.model,
+                    'documents',
+                    false,
+                  ),
                 })
               : { body: undefined, transforms: [] as string[] };
           // Task 101: what the Gemini and Ollama translators cannot carry. The
@@ -4078,7 +4110,11 @@ export class Gateway {
             writesFromCanonical(adapter)
               ? readChat(parsed.request)
               : undefined;
-          const adapterDrops = adapterDropsOf(adapter, canonical);
+          const adapterDrops = adapterDropsOf(
+            adapter,
+            canonical,
+            resolved.model,
+          );
           const providerRequest: CanonicalProviderRequest =
             chatMode === 'verbatim'
               ? {

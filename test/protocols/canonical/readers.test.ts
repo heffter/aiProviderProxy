@@ -183,13 +183,13 @@ describe('readMessages', () => {
       messages: [
         {
           role: 'user',
-          content: [{ type: 'document', source: { type: 'text', data: 'x' } }],
+          content: [{ type: 'search_result', source: 'x' }],
         },
       ],
     });
     expect(canon.turns[0].parts[0]).toMatchObject({
       type: 'other',
-      name: 'document',
+      name: 'search_result',
     });
   });
 
@@ -435,8 +435,9 @@ describe('readResponses', () => {
       parallelToolCalls: false,
       toolChoice: { mode: 'tool', name: 'f' },
       reasoning: { label: 'reasoning.effort', effort: 'high' },
+      output: { label: 'text.format', kind: 'json_object' },
     });
-    expect(canon.extras.map((e) => e.label)).toEqual(['text.format']);
+    expect(canon.extras).toEqual([]);
     expect(canon.tools).toEqual([
       { kind: 'function', name: 'f', schema: { type: 'object' } },
     ]);
@@ -449,14 +450,14 @@ describe('readResponses', () => {
           role: 'user',
           content: [
             { type: 'input_text', text: 'read' },
-            { type: 'input_file', file_id: 'file_1' },
+            { type: 'refusal', refusal: 'no' },
           ],
         },
       ],
     });
     expect(canon.turns[0].parts[1]).toMatchObject({
       type: 'other',
-      name: 'input_file',
+      name: 'refusal',
     });
   });
 });

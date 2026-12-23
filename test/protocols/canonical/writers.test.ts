@@ -75,8 +75,8 @@ const toolRound = canon({
 
 describe('flattenToolResults', () => {
   it('makes a result text, moves its images and puts results first', () => {
-    const { request, movedImages } = flattenToolResults(toolRound);
-    expect(movedImages).toBe(true);
+    const { request, moved } = flattenToolResults(toolRound);
+    expect(moved).toEqual(['tool_result_images(moved)']);
     expect(request.turns[2].parts).toEqual([
       {
         type: 'tool_result',
@@ -151,7 +151,7 @@ describe('flattenToolResults', () => {
   });
 
   it('reports no move when no result holds an image', () => {
-    const { movedImages, request } = flattenToolResults(
+    const { moved, request } = flattenToolResults(
       canon({
         turns: [
           {
@@ -170,7 +170,7 @@ describe('flattenToolResults', () => {
         ],
       }),
     );
-    expect(movedImages).toBe(false);
+    expect(moved).toEqual([]);
     // A part of another kind stays readable, as JSON.
     expect(request.turns[0].parts[0]).toMatchObject({
       parts: [{ type: 'text', text: 'A\n{"k":1}' }],

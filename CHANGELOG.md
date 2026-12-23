@@ -6,6 +6,14 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Structured output, documents and images at a web address on translated
+  routes (Task 125). A JSON schema and an inline PDF now reach Gemini,
+  Claude (from Chat clients), OpenAI and OpenRouter, a schema also Ollama,
+  Together, Mistral and Fireworks; Gemini fetches images and PDFs at public
+  HTTPS addresses. A schema is adapted to Anthropic's rules, and what
+  cannot be carried is declared in `x-aipp-transform` as before
+  (`(relaxed)` and `remote_image(as_text)` are new). See
+  `docs/translation-matrix.md`.
 - Live conformance probe (Task 124), off by default: minimal requests to
   the models you list check completion, usage, streaming, tool calls and
   the error shape, on a schedule or with `aipp conformance run`. Every

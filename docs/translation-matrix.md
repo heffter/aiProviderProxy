@@ -20,28 +20,34 @@ OpenAI-compatible Chat Completions provider (the suite uses GLM). A
 Messages or Responses request routed to Gemini or Ollama is translated
 twice, to Chat Completions and then by that provider's adapter.
 
-| Feature | Messages to chat | Messages to Gemini | Messages to Ollama | Chat to Anthropic | Chat to Gemini | Chat to Ollama | Responses to chat | Responses to Gemini | Responses to Anthropic |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| plain text | ok | ok | ok | lossy: `max_tokens(default)` | ok | ok | ok | ok | refused (400) |
-| tool calls in the answer | ok | ok | ok | lossy: `max_tokens(default)` | ok | ok | ok | ok | refused (400) |
-| tool result plus text | ok | ok | ok | lossy: `max_tokens(default)` | ok | ok | ok | ok | refused (400) |
-| parallel tool calls and results | ok | ok | ok | lossy: `max_tokens(default)` | ok | ok | ok | ok | refused (400) |
-| image in a tool result | lossy: `tool_result_images(moved)` | lossy: `tool_result_images(moved)` | lossy: `tool_result_images(moved)` | n/a | n/a | n/a | lossy: `tool_result_images(moved)` | lossy: `tool_result_images(moved)` | refused (400) |
-| image in a user turn | ok | ok | ok | lossy: `max_tokens(default)` | ok | ok | ok | ok | refused (400) |
-| reasoning requested | ok | lossy: `thinking_control(dropped)` | lossy: `thinking_control(dropped)` | lossy: `max_tokens(default)`, `reasoning_effort(dropped)` | lossy: `reasoning_effort(dropped)` | lossy: `reasoning_effort(dropped)` | ok | lossy: `reasoning.effort(dropped)` | refused (400) |
-| signed thinking or encrypted reasoning replayed | refused (400) | refused (400) | refused (400) | n/a | n/a | n/a | refused (400) | refused (400) | refused (400) |
-| cache_control | lossy: `cache_control(dropped)` | lossy: `cache_control(dropped)` | lossy: `cache_control(dropped)` | n/a | n/a | n/a | n/a | n/a | n/a |
-| structured output | lossy: `output_config(dropped)` | lossy: `output_config(dropped)` | lossy: `output_config(dropped)` | lossy: `max_tokens(default)`, `response_format(dropped)` | ok | ok | lossy: `text.format(dropped)` | lossy: `text.format(dropped)` | refused (400) |
-| document input | lossy: `document(dropped)` | lossy: `document(dropped)` | lossy: `document(dropped)` | lossy: `max_tokens(default)`, `file(dropped)` | ok | lossy: `file(dropped)` | lossy: `input_file(dropped)` | lossy: `input_file(dropped)` | refused (400) |
-| streaming: text and usage | ok | ok | ok | lossy: `max_tokens(default)` | ok | ok | ok | ok | refused (400) |
-| streaming: tool-call argument deltas and usage | ok | ok | ok | lossy: `max_tokens(default)` | ok | ok | ok | ok | refused (400) |
+| Feature | Messages to chat | Messages to OpenAI chat | Messages to Gemini | Messages to Ollama | Chat to Anthropic | Chat to Gemini | Chat to Ollama | Responses to chat | Responses to Gemini | Responses to Anthropic |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| plain text | ok | ok | ok | ok | lossy: `max_tokens(default)` | ok | ok | ok | ok | refused (400) |
+| tool calls in the answer | ok | ok | ok | ok | lossy: `max_tokens(default)` | ok | ok | ok | ok | refused (400) |
+| tool result plus text | ok | ok | ok | ok | lossy: `max_tokens(default)` | ok | ok | ok | ok | refused (400) |
+| parallel tool calls and results | ok | ok | ok | ok | lossy: `max_tokens(default)` | ok | ok | ok | ok | refused (400) |
+| image in a tool result | lossy: `tool_result_images(moved)` | lossy: `tool_result_images(moved)` | lossy: `tool_result_images(moved)` | lossy: `tool_result_images(moved)` | n/a | n/a | n/a | lossy: `tool_result_images(moved)` | lossy: `tool_result_images(moved)` | refused (400) |
+| image in a user turn | ok | ok | ok | ok | lossy: `max_tokens(default)` | ok | ok | ok | ok | refused (400) |
+| image at a web address | ok | ok | ok | lossy: `remote_image(as_text)` | lossy: `max_tokens(default)` | ok | lossy: `remote_image(as_text)` | ok | ok | refused (400) |
+| reasoning requested | ok | lossy: `thinking_control(dropped)` | lossy: `thinking_control(dropped)` | lossy: `thinking_control(dropped)` | lossy: `max_tokens(default)`, `reasoning_effort(dropped)` | lossy: `reasoning_effort(dropped)` | lossy: `reasoning_effort(dropped)` | ok | lossy: `reasoning.effort(dropped)` | refused (400) |
+| signed thinking or encrypted reasoning replayed | refused (400) | refused (400) | refused (400) | refused (400) | n/a | n/a | n/a | refused (400) | refused (400) | refused (400) |
+| cache_control | lossy: `cache_control(dropped)` | lossy: `cache_control(dropped)` | lossy: `cache_control(dropped)` | lossy: `cache_control(dropped)` | n/a | n/a | n/a | n/a | n/a | n/a |
+| structured output | lossy: `output_config(dropped)` | ok | ok | ok | lossy: `max_tokens(default)` | ok | ok | lossy: `text.format(dropped)` | ok | refused (400) |
+| document input | lossy: `document(dropped)` | ok | ok | lossy: `document(dropped)` | lossy: `max_tokens(default)` | ok | lossy: `file(dropped)` | lossy: `input_file(dropped)` | ok | refused (400) |
+| streaming: text and usage | ok | ok | ok | ok | lossy: `max_tokens(default)` | ok | ok | ok | ok | refused (400) |
+| streaming: tool-call argument deltas and usage | ok | ok | ok | ok | lossy: `max_tokens(default)` | ok | ok | ok | ok | refused (400) |
 
 The reasoning row is about the request control. The reasoning text in an
 answer is passed on in one case only: a Messages client gets it as a
 thinking block without a signature when an OpenAI-compatible provider
-reports it as `reasoning_content`. Reasoning text from Gemini or Ollama, and
-any reasoning text on the Chat Completions and Responses surfaces, is not
-passed on.
+reports it as `reasoning_content`; in an answer that is not streamed, from
+Z.ai (GLM) only. Reasoning text from Gemini or Ollama, and any reasoning
+text on the Chat Completions and Responses surfaces, is not passed on.
+
+Structured output and documents reach a chat provider only where its own
+documentation says the endpoint takes them and the model catalogue says the
+model can (`src/providers/chat-features.ts`). GLM takes no JSON schema and
+no files, so its column stays lossy.
 
 The suite uses fake providers that answer in each provider's documented
 format. It proves the gateway keeps the rules written in

@@ -58,6 +58,9 @@ function userContent(content: unknown): unknown {
     if (p?.type === 'image_url' && typeof url === 'string') {
       return [{ type: 'input_image', image_url: url }];
     }
+    if (p?.type === 'file' && p.file && typeof p.file === 'object') {
+      return [{ type: 'input_file', ...(p.file as Json) }];
+    }
     return [];
   });
   return parts;
@@ -139,8 +142,19 @@ export function chatToResponsesRequest(chat: Json): Json {
     ...(chat.parallel_tool_calls !== undefined
       ? { parallel_tool_calls: chat.parallel_tool_calls }
       : {}),
+    ...(chat.response_format !== undefined
+      ? { text: { format: responsesFormat(chat.response_format) } }
+      : {}),
     ...(chat.stream === true ? { stream: true } : {}),
   };
+}
+
+/** `response_format` as `text.format`: the schema's fields move up a level. */
+function responsesFormat(format: unknown): unknown {
+  const f = format as { type?: unknown; json_schema?: Json };
+  return f.type === 'json_schema'
+    ? { type: 'json_schema', ...f.json_schema }
+    : format;
 }
 
 function responsesToolChoice(choice: unknown): unknown {

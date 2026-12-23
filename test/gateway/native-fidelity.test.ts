@@ -361,6 +361,58 @@ describe('Responses requests newer than this gateway (Task 99)', () => {
     expect(sent).toHaveLength(0);
   });
 
+  it('a schema and a PDF reach an OpenAI model behind the Responses API (Task 125)', async () => {
+    const { gateway, sent } = harness();
+    const schema = { type: 'object', properties: { a: { type: 'string' } } };
+    const res = await gateway.handle(
+      post(
+        '/v1/messages',
+        JSON.stringify({
+          model: 'gpt-6.2-sol',
+          max_tokens: 50,
+          output_config: { format: { type: 'json_schema', schema } },
+          messages: [
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'document',
+                  title: 'a.pdf',
+                  source: {
+                    type: 'base64',
+                    media_type: 'application/pdf',
+                    data: 'JVBERg==',
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+    expect(res.status).toBe(200);
+    expect(sent[0].url).toContain('/responses');
+    const body = JSON.parse(sent[0].body ?? '{}') as Record<string, unknown>;
+    expect(body.text).toEqual({
+      format: { type: 'json_schema', name: 'response', schema },
+    });
+    expect(body.input).toEqual([
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'input_file',
+            filename: 'a.pdf',
+            file_data: 'data:application/pdf;base64,JVBERg==',
+          },
+        ],
+      },
+    ]);
+    expect(res.headers[TRANSFORM_HEADER]).toBe(
+      'protocol(anthropic->openai_responses)',
+    );
+  });
+
   it('a translated Responses route declares what it left out', async () => {
     const { gateway } = harness();
     const res = await gateway.handle(
@@ -369,7 +421,8 @@ describe('Responses requests newer than this gateway (Task 99)', () => {
         JSON.stringify({
           model: 'glm-5.2',
           input: 'hi',
-          text: { format: { type: 'json_object' } },
+          // Z.ai's endpoint takes no schema, only plain JSON mode.
+          text: { format: { type: 'json_schema', name: 'a', schema: {} } },
         }),
       ),
     );

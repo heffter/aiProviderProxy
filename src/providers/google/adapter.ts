@@ -151,8 +151,10 @@ export function createGoogleAdapter(
         method: 'POST',
         headers,
         body: JSON.stringify(
-          writeGemini(request.canonical ?? readChatBody(request.body), (id) =>
-            signatures.get(id),
+          writeGemini(
+            request.canonical ?? readChatBody(request.body),
+            (id) => signatures.get(id),
+            request.model,
           ).body,
         ),
       };

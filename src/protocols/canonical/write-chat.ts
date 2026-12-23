@@ -28,11 +28,10 @@ import {
   type CanonRequest,
   type CanonTurn,
   type Written,
+  type CanonOutput,
+  isInlinePdf,
 } from './model.js';
-import {
-  TOOL_RESULT_IMAGES_TRANSFORM,
-  flattenToolResults,
-} from './normalize.js';
+import { flattenToolResults } from './normalize.js';
 
 export { ANTHROPIC_TOOLS_TRANSFORM } from './model.js';
 export {
@@ -44,9 +43,10 @@ export {
 /** The most stop strings a Chat Completions request may carry. */
 export const CHAT_MAX_STOP = 4;
 export interface ChatPart {
-  type: 'text' | 'image_url';
+  type: 'text' | 'image_url' | 'file';
   text?: string;
   image_url?: { url: string };
+  file?: { filename: string; file_data: string };
 }
 
 export interface ChatToolCall {
@@ -84,6 +84,7 @@ export interface ChatBodyOut {
   tools?: ChatToolOut[];
   tool_choice?: unknown;
   parallel_tool_calls?: boolean;
+  response_format?: unknown;
 }
 
 /** What the writer left out that the gateway declares elsewhere. */
@@ -103,6 +104,48 @@ export interface ChatWriteOptions {
    * each route keeps the form it had.
    */
   nullContentWithCalls?: boolean;
+  /**
+   * The richest `response_format` the endpoint takes for this model (see
+   * providers/chat-features.ts). Absent, any format is dropped and
+   * declared.
+   */
+  answerFormat?: 'json_schema' | 'json_object';
+  /** The endpoint takes inline PDFs as `file` parts. Default false. */
+  documents?: boolean;
+}
+
+/** The name a schema is sent under when the client gave none. */
+export const DEFAULT_SCHEMA_NAME = 'response';
+/** The name a document is sent under when the client gave none. */
+export const DEFAULT_DOCUMENT_NAME = 'document.pdf';
+
+/** `response_format` for the client's output format, if the target has it. */
+function writeOutput(
+  output: CanonOutput | undefined,
+  accepts: ChatWriteOptions['answerFormat'],
+): unknown {
+  if (accepts && output?.kind === 'json_object') {
+    return { type: 'json_object' };
+  }
+  if (
+    accepts !== 'json_schema' ||
+    output?.kind !== 'json_schema' ||
+    output.schema === undefined
+  ) {
+    return undefined;
+  }
+  const name = (output.name ?? '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
+  return {
+    type: 'json_schema',
+    json_schema: {
+      name: name === '' ? DEFAULT_SCHEMA_NAME : name,
+      ...(output.description !== undefined
+        ? { description: output.description }
+        : {}),
+      schema: output.schema,
+      ...(output.strict !== undefined ? { strict: output.strict } : {}),
+    },
+  };
 }
 
 interface State {
@@ -156,6 +199,18 @@ function writeTurn(turn: CanonTurn, state: State): void {
         state.notes.droppedThinking = true;
         break;
       case 'document':
+        if (state.options.documents && isInlinePdf(part.source)) {
+          parts.push({
+            type: 'file',
+            file: {
+              filename: part.filename ?? DEFAULT_DOCUMENT_NAME,
+              file_data: binaryToUrl(part.source, 'application/pdf'),
+            },
+          });
+        } else {
+          state.dropped.add(part.name);
+        }
+        break;
       case 'other':
         // No chat form: left out, and named so it is not silent (Task 99).
         state.dropped.add(part.name);
@@ -199,7 +254,11 @@ export function writeChat(
   model: string,
   options: ChatWriteOptions = {},
 ): Written<ChatBodyOut> & { notes: ChatWriteNotes } {
-  const flat = flattenToolResults(request);
+  const flat = flattenToolResults(
+    request,
+    (part) => options.documents === true && isInlinePdf(part.source),
+  );
+  const format = writeOutput(request.output, options.answerFormat);
   const state: State = {
     messages: [],
     notes: {
@@ -262,12 +321,15 @@ export function writeChat(
     ...(hasTools && request.parallelToolCalls !== undefined
       ? { parallel_tool_calls: request.parallelToolCalls }
       : {}),
+    ...(format !== undefined ? { response_format: format } : {}),
   };
   const transforms = [
-    ...(flat.movedImages ? [TOOL_RESULT_IMAGES_TRANSFORM] : []),
+    ...flat.moved,
     ...vendorToolTransforms(request.tools),
     ...(request.topK !== undefined ? ['top_k(dropped)'] : []),
-    ...(request.output ? [`${request.output.label}(dropped)`] : []),
+    ...(request.output && format === undefined
+      ? [`${request.output.label}(dropped)`]
+      : []),
     ...request.extras.map((extra) => `${extra.label}(dropped)`),
     ...(request.stop.length > CHAT_MAX_STOP
       ? [`${request.stopLabel}(truncated)`]

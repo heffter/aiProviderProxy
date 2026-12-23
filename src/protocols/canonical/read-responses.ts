@@ -15,12 +15,15 @@ import type {
 } from '../openai-responses/request.js';
 import {
   binaryFromUrl,
+  fileSource,
+  type CanonOutput,
   type CanonPart,
   type CanonRequest,
   type CanonTool,
   type CanonToolChoice,
   type CanonTurn,
 } from './model.js';
+import { schemaFields } from './read-chat.js';
 
 const TEXT_PARTS: ReadonlySet<string> = new Set([
   'input_text',
@@ -43,9 +46,25 @@ function readContent(parts: ResponsesContentPart[]): CanonPart[] {
       if (url) {
         out.push({ type: 'image', source: binaryFromUrl(url) });
       }
+    } else if (part.type === 'input_file') {
+      const file = part as {
+        file_data?: unknown;
+        file_url?: unknown;
+        filename?: unknown;
+      };
+      // A file known only by its id has no source.
+      const source = fileSource(file.file_data) ?? fileSource(file.file_url);
+      out.push({
+        type: 'document',
+        name: 'input_file',
+        ...(source ? { source } : {}),
+        ...(typeof file.filename === 'string'
+          ? { filename: file.filename }
+          : {}),
+        raw: part,
+      });
     } else {
-      // `input_file`, `refusal`, ...: no canonical type yet (documents come
-      // with Task 125); kept under the client's name.
+      // `refusal`, ...: no canonical type; kept under the client's name.
       out.push({ type: 'other', name: part.type, raw: part });
     }
   }
@@ -63,6 +82,25 @@ function readToolChoice(choice: unknown): CanonToolChoice | undefined {
     }
   }
   return undefined;
+}
+
+/** `text.format`: the fields of a schema stand beside its type. */
+function readOutput(format: unknown): CanonOutput | undefined {
+  if (format === null || typeof format !== 'object') {
+    return undefined;
+  }
+  const f = format as Record<string, unknown>;
+  if (f.type === 'text') {
+    return undefined;
+  }
+  const kind =
+    f.type === 'json_schema' || f.type === 'json_object' ? f.type : 'other';
+  return {
+    label: 'text.format',
+    kind,
+    ...(kind === 'json_schema' ? schemaFields(f) : {}),
+    raw: format,
+  };
 }
 
 /** Read a parsed Responses request into the canonical model. */
@@ -172,9 +210,9 @@ export function readResponses(request: ParsedResponsesRequest): CanonRequest {
       raw: tool.raw,
     })),
   ];
-  const format = (
-    (request.raw.text as { format?: { type?: unknown } } | undefined) ?? {}
-  ).format;
+  const output = readOutput(
+    (request.raw.text as { format?: unknown } | null | undefined)?.format,
+  );
   const toolChoice = readToolChoice(request.toolChoice);
   return {
     source: 'openai_responses',
@@ -206,10 +244,7 @@ export function readResponses(request: ParsedResponsesRequest): CanonRequest {
         }
       : {}),
     stream: request.stream,
-    // A structured output format; read into `output` with Task 125.
-    extras:
-      format !== undefined && format !== null && format.type !== 'text'
-        ? [{ label: 'text.format', value: format }]
-        : [],
+    ...(output ? { output } : {}),
+    extras: [],
   };
 }

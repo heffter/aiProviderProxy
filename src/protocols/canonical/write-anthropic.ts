@@ -14,8 +14,12 @@
  *   client named none.
  * - A tool choice without tools is rejected.
  *
- * Not written yet, and declared: the output format and the reasoning
- * setting (Task 125 maps them), documents, and parts of another vendor.
+ * - A JSON schema for the answer goes in `output_config.format`, in the
+ *   form Anthropic takes (anthropic-schema.ts).
+ *
+ * Not written, and declared: a JSON answer without a schema, which the
+ * Messages API has no setting for, the reasoning setting, and parts of
+ * another vendor.
  */
 
 import {
@@ -26,7 +30,10 @@ import {
   type CanonRequest,
   type CanonTurn,
   type Written,
+  isHttpsUrl,
+  isInlinePdf,
 } from './model.js';
+import { anthropicSchema } from './anthropic-schema.js';
 
 /** An Anthropic content block (only `type` is structurally required). */
 export interface AnthropicBlockOut {
@@ -51,11 +58,16 @@ export interface AnthropicBodyOut {
     name?: string;
     disable_parallel_tool_use?: boolean;
   };
+  output_config?: { format: { type: 'json_schema'; schema: unknown } };
 }
 
 export interface AnthropicWriteOptions {
   /** The cap to send when the client names none. */
   defaultMaxTokens: number;
+  /** The model answers to a JSON schema. False, the default, drops it. */
+  structuredOutput?: boolean;
+  /** The model reads documents. False, the default, drops them. */
+  documents?: boolean;
 }
 
 /** The client's own name for its output cap, for the declared default. */
@@ -104,6 +116,7 @@ function resultContent(
 function writeBlocks(
   turn: CanonTurn,
   dropped: Set<string>,
+  documents: boolean,
 ): AnthropicBlockOut[] {
   const blocks: AnthropicBlockOut[] = [];
   for (const part of turn.parts) {
@@ -148,6 +161,15 @@ function writeBlocks(
         }
         break;
       case 'document':
+        if (
+          documents &&
+          (isInlinePdf(part.source) || isHttpsUrl(part.source))
+        ) {
+          blocks.push({ type: 'document', source: imageSource(part.source) });
+        } else {
+          dropped.add(part.name);
+        }
+        break;
       case 'other':
         dropped.add(part.name);
         break;
@@ -174,7 +196,7 @@ export function writeAnthropic(
       system.push(textOfParts(turn.parts));
       continue;
     }
-    const content = writeBlocks(turn, dropped);
+    const content = writeBlocks(turn, dropped, options.documents === true);
     if (content.length === 0) {
       continue;
     }
@@ -249,7 +271,23 @@ export function writeAnthropic(
     }
   }
   if (request.output) {
-    transforms.push(`${request.output.label}(dropped)`);
+    // An answer the client began itself (a last assistant turn) cannot be
+    // combined with a schema; the client's words win.
+    const begun = messages[messages.length - 1]?.role === 'assistant';
+    const written =
+      options.structuredOutput && !begun
+        ? anthropicSchema(request.output.schema)
+        : undefined;
+    if (written) {
+      body.output_config = {
+        format: { type: 'json_schema', schema: written.schema },
+      };
+    }
+    if (!written || written.relaxed) {
+      transforms.push(
+        `${request.output.label}(${written ? 'relaxed' : 'dropped'})`,
+      );
+    }
   }
   for (const extra of request.extras) {
     transforms.push(`${extra.label}(dropped)`);

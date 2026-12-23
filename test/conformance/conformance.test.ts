@@ -34,7 +34,7 @@ import {
   type Feature,
   type Scenario,
 } from './scenarios.js';
-import { PDF, PNG } from './scenarios.js';
+import { PDF, REMOTE_PNG, PNG } from './scenarios.js';
 import { fakeUpstream, type SentRequest } from './upstreams.js';
 import {
   anthropicMessageViolations,
@@ -72,6 +72,12 @@ const ROUTES: Route[] = [
     title: 'Messages to chat',
     surface: 'messages',
     model: 'glm-5.2',
+    upstream: 'chat',
+  },
+  {
+    title: 'Messages to OpenAI chat',
+    surface: 'messages',
+    model: 'gpt-5.5',
     upstream: 'chat',
   },
   {
@@ -232,6 +238,7 @@ const EVIDENCE: Partial<Record<Feature, Array<string | RegExp>>> = {
   'parallel tool calls and results': ['Paris', 'Rome', 'sunny', 'rain'],
   'image in a tool result': [PNG],
   'image in a user turn': [PNG],
+  'image at a web address': [REMOTE_PNG],
   // A request field that asks for reasoning, whatever the provider calls it.
   'reasoning requested': [/"[A-Za-z_]*(reason|think)[A-Za-z_]*":/i],
   cache_control: ['cache_control'],
@@ -382,9 +389,10 @@ describe("the provider's reasoning text", () => {
     },
   );
 
-  it('reaches a Messages client from a chat provider, and nobody else', () => {
+  it('reaches a Messages client from GLM, and nobody else', () => {
     expect(reaches).toEqual({
       'Messages to chat': true,
+      'Messages to OpenAI chat': false,
       'Messages to Gemini': false,
       'Messages to Ollama': false,
       'Chat to Anthropic': false,
@@ -581,9 +589,14 @@ function matrixMarkdown(): string {
     'The reasoning row is about the request control. The reasoning text in an',
     'answer is passed on in one case only: a Messages client gets it as a',
     'thinking block without a signature when an OpenAI-compatible provider',
-    'reports it as `reasoning_content`. Reasoning text from Gemini or Ollama, and',
-    'any reasoning text on the Chat Completions and Responses surfaces, is not',
-    'passed on.',
+    'reports it as `reasoning_content`; in an answer that is not streamed, from',
+    'Z.ai (GLM) only. Reasoning text from Gemini or Ollama, and any reasoning',
+    'text on the Chat Completions and Responses surfaces, is not passed on.',
+    '',
+    'Structured output and documents reach a chat provider only where its own',
+    'documentation says the endpoint takes them and the model catalogue says the',
+    'model can (`src/providers/chat-features.ts`). GLM takes no JSON schema and',
+    'no files, so its column stays lossy.',
     '',
     "The suite uses fake providers that answer in each provider's documented",
     'format. It proves the gateway keeps the rules written in',

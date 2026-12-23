@@ -13,15 +13,13 @@
 import { randomUUID } from 'node:crypto';
 import {
   PARALLEL_CALLS_TRANSFORM,
+  REMOTE_IMAGE_TRANSFORM,
   textOfParts,
   vendorToolTransforms,
   type CanonPart,
   type CanonRequest,
 } from '../../protocols/canonical/model.js';
-import {
-  TOOL_RESULT_IMAGES_TRANSFORM,
-  flattenToolResults,
-} from '../../protocols/canonical/normalize.js';
+import { flattenToolResults } from '../../protocols/canonical/normalize.js';
 import { readChatBody } from '../../protocols/canonical/read-chat.js';
 
 /** An Ollama /api/chat request body (subset produced by translation). */
@@ -82,7 +80,7 @@ export function translateChatToOllama(body: unknown): OllamaTranslation {
 function said(
   parts: readonly CanonPart[],
   dropped: Set<string>,
-): { content: string; images: string[] } {
+): { content: string; images: string[]; imageAsText: boolean } {
   const images: string[] = [];
   const notes: string[] = [];
   for (const part of parts) {
@@ -103,6 +101,7 @@ function said(
       .filter((s) => s.length > 0)
       .join('\n'),
     images,
+    imageAsText: notes.length > 0,
   };
 }
 
@@ -123,6 +122,7 @@ export function writeOllama(
   const flat = flattenToolResults(source);
   const canon = flat.request;
   const dropped = new Set<string>();
+  let remoteImage = false;
   const messages: OllamaMessage[] = [];
   if (canon.system.length > 0) {
     messages.push({
@@ -146,7 +146,8 @@ export function writeOllama(
     if (own.length === 0 && !turn.bare) {
       continue;
     }
-    const { content, images } = said(own, dropped);
+    const { content, images, imageAsText } = said(own, dropped);
+    remoteImage ||= imageAsText;
     const message: OllamaMessage = { role: turn.role, content };
     if (images.length > 0) {
       message.images = images;
@@ -199,7 +200,8 @@ export function writeOllama(
   return {
     body: request,
     transforms: [
-      ...(flat.movedImages ? [TOOL_RESULT_IMAGES_TRANSFORM] : []),
+      ...flat.moved,
+      ...(remoteImage ? [REMOTE_IMAGE_TRANSFORM] : []),
       ...vendorToolTransforms(canon.tools),
       ...(canon.topK !== undefined ? ['top_k(dropped)'] : []),
       ...(output?.kind === 'other' ? [`${output.label}(dropped)`] : []),
