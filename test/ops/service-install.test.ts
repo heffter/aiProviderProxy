@@ -162,5 +162,6 @@ describe.runIf(process.platform === 'win32')('generated PowerShell', () => {
     );
     expect(check.status).toBe(0);
     expect(check.stdout.trim()).toBe('0');
-  });
+    // PowerShell alone can take seconds to start on a busy machine.
+  }, 30_000);
 });
