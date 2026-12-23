@@ -17,6 +17,10 @@ import { modelAllowed } from '../ops/limits/provider-limits.js';
 import type { Complexity } from './complexity.js';
 import type { TokenRates } from '../ops/pricing/snapshot.js';
 import type { WindowSnapshot } from '../ops/subscription/windows.js';
+import {
+  dampedProjection,
+  windowLengthMs,
+} from '../ops/subscription/forecast.js';
 
 /** How capable a model is, coarsely. */
 export type QualityTier = 'fast' | 'strong' | 'frontier';
@@ -149,14 +153,9 @@ export function meetsFloor(tier: QualityTier, floor: QualityTier): boolean {
   return QUALITY_TIERS.indexOf(tier) >= QUALITY_TIERS.indexOf(floor);
 }
 
-/** Window lengths by header name, ms. */
-export function windowLengthMs(window: string): number | undefined {
-  const m = /^(\d+)(h|d)$/.exec(window);
-  if (!m) {
-    return undefined;
-  }
-  return Number(m[1]) * (m[2] === 'h' ? 3_600_000 : 86_400_000);
-}
+// The length of a window from its label lives with the forecast (Task 116);
+// re-exported here for the callers that had it from this module.
+export { windowLengthMs };
 
 /** How strongly the subscription's windows argue for moving work off it. */
 export interface WindowPressure {
@@ -208,7 +207,7 @@ export function windowPressure(
     if (length !== undefined && w.resetsAt !== undefined) {
       const elapsed = length - Math.max(0, w.resetsAt - now);
       const share = Math.min(1, Math.max(0, elapsed / length));
-      projected = w.utilization * (2 - share);
+      projected = dampedProjection(w.utilization, share);
     }
     const span = limits.hardLimit - limits.softLimit;
     const factor =

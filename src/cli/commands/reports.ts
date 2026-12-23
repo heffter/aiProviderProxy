@@ -39,17 +39,38 @@ import {
   readOverflowAttempts,
 } from '../../ops/overflow/report.js';
 import { BURN_FILE } from '../../ops/subscription/windows.js';
+import {
+  checkForecast,
+  forecastCheckLines,
+} from '../../ops/subscription/forecast.js';
 import { readHistory } from '../../ops/dashboard/data.js';
 import { resolveModel } from '../../models/index.js';
 import { type CliIO, positiveInt, printReport } from '../shared.js';
 import { parseOptions, lastValue } from '../args.js';
 
-export async function cmdWindowBurn(io: CliIO): Promise<number> {
+export async function cmdWindowBurn(
+  io: CliIO,
+  args: string[] = [],
+): Promise<number> {
+  const options = parseOptions(args, { flags: ['--forecast-check'] });
+  if (!options) {
+    io.err('usage: aipp window-burn [--forecast-check]');
+    return 2;
+  }
   const burnFile = dataFile(BURN_FILE);
   if (!existsSync(burnFile)) {
     io.out(
       'No window-burn log yet: it starts with the next subscription response.',
     );
+    return 0;
+  }
+  if (options.flags.has('--forecast-check')) {
+    // Task 116: how far the forecast was from what happened, per method.
+    for (const line of forecastCheckLines(
+      checkForecast(parseBurnLog(readFileSync(burnFile, 'utf8'))),
+    )) {
+      io.out(line);
+    }
     return 0;
   }
   const intervals = burnIntervals(parseBurnLog(readFileSync(burnFile, 'utf8')));

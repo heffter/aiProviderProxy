@@ -29,6 +29,7 @@ import { gatewayAuthorized } from './gateway-auth.js';
 import { EstimateRateLimiter, estimateChat } from './openai-endpoints.js';
 import { chatErrorResponse, header, json, queryParam } from './request-util.js';
 import type { GatewayDeps, GatewayRequest, GatewayResponse } from './server.js';
+import { forecastSnapshot } from '../ops/subscription/forecast.js';
 
 /**
  * Content-Security-Policy for the dashboard page (Task 93). The page carries
@@ -190,7 +191,16 @@ export class ManagementApi {
       return json(200, {
         enabled: this.deps.config.subscriptionWindows.enabled,
         thresholds: this.deps.config.subscriptionWindows.thresholds,
-        snapshots: this.deps.subscriptionWindows?.snapshots() ?? [],
+        // Task 116: each snapshot with where its windows are heading.
+        snapshots: (this.deps.subscriptionWindows?.snapshots() ?? []).map(
+          (snapshot) => ({
+            ...snapshot,
+            forecast: forecastSnapshot(
+              snapshot,
+              this.deps.now?.() ?? Date.now(),
+            ),
+          }),
+        ),
       });
     }
     if (path === '/api/budget') {

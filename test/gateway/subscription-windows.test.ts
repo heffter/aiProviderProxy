@@ -163,4 +163,30 @@ describe('subscription windows through the gateway', () => {
     expect(body.thresholds).toEqual([80, 95]);
     expect(body.snapshots[0].windows[0].utilization).toBe(0.3);
   });
+
+  it('serves a forecast with each snapshot (Task 116)', async () => {
+    const { gateway, send } = setup({ status: 200, body: okBody, u5: '0.3' });
+    await send({ authorization: `Bearer ${OAT}` });
+    const res = await gateway.handle({
+      method: 'GET',
+      url: '/api/subscription-windows',
+      headers: {},
+      body: '',
+    });
+    const body = JSON.parse(String(res.body)) as {
+      snapshots: Array<{
+        windows: Array<{ window: string }>;
+        forecast: Array<{ window: string; state: string; utilization: number }>;
+      }>;
+    };
+    const [snapshot] = body.snapshots;
+    // One forecast per window, in the same order.
+    expect(snapshot.forecast.map((f) => f.window)).toEqual(
+      snapshot.windows.map((w) => w.window),
+    );
+    expect(snapshot.forecast[0].utilization).toBe(0.3);
+    expect(['holds', 'runs-out', 'reset', 'unknown']).toContain(
+      snapshot.forecast[0].state,
+    );
+  });
 });

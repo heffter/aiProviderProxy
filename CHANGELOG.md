@@ -6,6 +6,18 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Subscription window forecast (Task 116). `aipp quota status`, the
+  dashboard and `GET /api/subscription-windows` say where each window is
+  heading: `about 66% at reset`, or `runs out in about 1d 12h at this pace`.
+  The estimate is the damped projection the overflow routing already uses.
+  `aipp window-burn --forecast-check` compares it with what the recorded
+  windows did; on the first eleven days of data it was 8 points off on
+  average for the 5-hour window and 33 for the 7-day one, from two
+  finished windows each. A window the provider did not report is named
+  instead of left out, and a reading whose window has since reset is shown
+  as such. The overflow routing's window pressure now also projects a
+  window whose label carries a suffix (`7d_oi`); before, it took that
+  window's reading as it was.
 - `aipp doctor` checks more (Task 115): the Node.js version against the
   one the package needs, the configuration file's status, the days left on
   the proxy's authority certificate, the age of the price snapshot, models

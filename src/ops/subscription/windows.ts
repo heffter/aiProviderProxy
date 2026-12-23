@@ -18,6 +18,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { JsonlLog, LatestFile } from '../logfile/jsonl-log.js';
+import { forecastText, forecastWindow } from './forecast.js';
 
 /** Header-name prefix of the unified subscription rate-limit headers. */
 export const UNIFIED_PREFIX = 'anthropic-ratelimit-unified-';
@@ -502,6 +503,9 @@ export class SubscriptionWindowTracker {
   }
 }
 
+/** The windows a subscription plan is known to have. */
+export const EXPECTED_WINDOWS: readonly string[] = ['5h', '7d'];
+
 /** Percent with no decimals, for display. */
 function pct(fraction: number): string {
   return `${Math.round(fraction * 100)}%`;
@@ -550,13 +554,33 @@ export function windowReportLines(
     );
     for (const w of s.windows) {
       const mark = w.utilization * 100 >= warnAt ? '  <-- high' : '';
+      // Task 116: where the window is heading, after the reading itself.
+      const forecast = forecastWindow(w, s.observedAt, now);
+      const heading = forecastText(forecast, now);
       lines.push(
-        `    ${w.window.padEnd(4)} ${pct(w.utilization).padStart(4)}  ${untilReset(w.resetsAt, now)}` +
+        `    ${w.window.padEnd(4)} ${pct(w.utilization).padStart(4)}  ` +
+          (forecast.state === 'reset'
+            ? heading
+            : untilReset(w.resetsAt, now) + (heading ? `  ${heading}` : '')) +
           (w.pace ? `  pace ${w.pace}` : '') +
           (w.status && w.status !== 'allowed' ? `  ${w.status}` : '') +
           mark,
       );
     }
+    // A plan does not always report every window (Anthropic has sent only
+    // the 7-day one since 2026-12-12). Say so, or the absence reads as 0%.
+    for (const expected of EXPECTED_WINDOWS) {
+      if (!s.windows.some((w) => w.window === expected)) {
+        lines.push(
+          `    ${expected.padEnd(4)}    -  not in the provider's last response`,
+        );
+      }
+    }
+  }
+  if (
+    lines.some((line) => line.includes('at reset') || line.includes('runs out'))
+  ) {
+    lines.push('  Forecasts are estimates from the use so far in each window.');
   }
   return lines;
 }

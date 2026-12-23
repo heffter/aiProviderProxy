@@ -87,7 +87,7 @@ aipp budget release <id> --reason "provider console shows \$0.02" --actual 0.02
 
 Below the budget it shows the subscription plan's own windows (5-hour and
 7-day utilization and when each resets), as last read from a subscription
-response. They are informational and do not change the exit code. See
+response, with a forecast of where each window is heading (Task 116). They are informational and do not change the exit code. See
 [subscription-windows.md](subscription-windows.md).
 
 ## `aipp savings`

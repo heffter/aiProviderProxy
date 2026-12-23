@@ -44,7 +44,7 @@ Ground rules kept overnight:
 | 112  | Done. Tool authorization (still off by default, now marked experimental): the policy is chosen by the config (`tools.activePacks`, `tools.agent`, `tools.surfaces`), not by request headers; a pack's `defaultPolicy: allow` works; the built-in packs know Claude Code and Codex tool names; names match without regard to case and with a trailing `*`. The routing policy file is validated and a file that is not applied says why at startup, in `aipp doctor` and in `aipp policy replay`. | `48fcb62` |
 | 113  | Done. One retention (`logs.retentionDays` 90, `logs.maxBytes` 256 MiB) for the routing, window-burn and shadow logs, pruned by the running gateway with the history log's streamed rewrite. History, routing, burn and shadow logs and the window readings file are written by a buffered asynchronous writer and flushed on stop. Anomaly repetition check counts cached tokens; buffer size, alert retention and the window write interval are config. | `215966b` |
 | 114  | Done, in five commits. One SQLite migration mechanism on `user_version` for all seven stores. Provider adapters share one header lookup, SSE splitter and health probe, and a health check needs a 2xx answer to a request that carries the key. A provider can be defined in config (`providers.<id>.kind: "openai-compatible"`); the routing policy still applies to it. `cli.ts` is split into ten command modules with one option reader; behaviour pinned by 61 argument lists written against the old code first. Dead code decided case by case: one getter removed, `updateConfig` and `healthCheck` kept for Task 115, sixteen test-only exports listed for the owner. Found and fixed a build failure I introduced in Task 109 (`npm run build` exited 2); the gate now checks the production compiler settings. | `ed47478`, `dc4fabf`, `704b0d0`, `73dd178`, `b424ca1` |
-| 115  | Done, in four commits. `GET /readyz` reports whether the gateway can do its work (stores, price snapshot, proxy certificate, outbox). `GET /metrics` gives local metrics in the Prometheus text format, with a cap on the number of series. The running gateway takes valid changes from its configuration file for an allow-list of settings and names the rest as waiting for a restart; an invalid file changes nothing. `aipp doctor` checks the Node.js version, the configuration file, the proxy certificate, the price snapshot's age, unpriced models seen and the outbox, and `--check-providers` asks each provider whether the gateway's own key works. Not tried against the live gateway or real providers: see the Task 115 section. | `3614475`, `ff35aed`, `ca79115`, (this commit) |
+| 115  | Done, in four commits. `GET /readyz` reports whether the gateway can do its work (stores, price snapshot, proxy certificate, outbox). `GET /metrics` gives local metrics in the Prometheus text format, with a cap on the number of series. The running gateway takes valid changes from its configuration file for an allow-list of settings and names the rest as waiting for a restart; an invalid file changes nothing. `aipp doctor` checks the Node.js version, the configuration file, the proxy certificate, the price snapshot's age, unpriced models seen and the outbox, and `--check-providers` asks each provider whether the gateway's own key works. Not tried against the live gateway or real providers: see the Task 115 section. | `3614475`, `ff35aed`, `ca79115`, `140671c` |
 
 ## Decisions taken
 
@@ -1169,6 +1169,41 @@ Committed in parts, each with the gate green.
   inside the timed loop. I rewrote it to compare the time for 1000 and
   4000 chunks (about 4x when correct, 16x with the old defect, limit 10x,
   best of three). It still fails when I put a rescan back.
+
+### Task 116: window forecast, pacing and status line (in parts)
+
+- **The forecast method was chosen by measurement, as the task asks.** I
+  compared methods on your recorded window-burn log (367 readings,
+  2026-12-12 to 2026-12-23; only counts and errors were looked at):
+
+  | Window | Finished windows | hold | linear | damped | rate of the last hours |
+  | ------ | ---------------- | ---- | ------ | ------ | ---------------------- |
+  | 5h     | 2                | 11.1 | 21.4   | 8.2    | 43 to 49               |
+  | 7d     | 2                | 23.1 | 213.0  | 33.4   | 208 to 211             |
+
+  (mean error in points of the window). "At the current burn rate" read
+  literally is the linear or recent-rate projection, and both are far off
+  because use comes in bursts. So the forecast is the damped projection
+  agreed in the overflow plan, which the routing already uses.
+- **What I am not claiming.** Two finished windows of each kind is no
+  basis for an accuracy figure. For the 7-day window the damped
+  projection was worse than assuming no further use (33 against 23
+  points). It errs toward warning early, which I judged the right side
+  for a warning, but the 7-day forecast is rough and the docs say so.
+  `aipp window-burn --forecast-check` repeats the comparison on your
+  data at any time; worth a look in a few weeks.
+- **The time to "runs out"** follows from the same projection (rate =
+  used / window length), so the two statements cannot disagree.
+- **Old readings.** Your readings file holds snapshots whose reset time
+  has passed. Those now read "has reset since this reading" instead of a
+  percentage that looks current.
+- **Missing window.** A plan that reports only the 7-day window gets a
+  line saying the 5-hour one was not in the provider's last response.
+- **One behaviour change in routing (shadow mode only today).** The
+  window length is now read from labels with a suffix too (`7d_oi`, which
+  your account reports). The overflow pressure therefore projects that
+  window instead of taking its reading as it was; the pressure can only
+  rise from this. It is in the changelog.
 
 ## Waiting for the owner
 

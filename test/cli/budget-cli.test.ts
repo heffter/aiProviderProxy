@@ -151,7 +151,10 @@ describe('aipp budget', () => {
     expect(await runCli(['quota', 'status'], { io })).toBe(0);
     const text = out.join('\n');
     expect(text).toContain('account abcdef01  status allowed');
-    expect(text).toMatch(/7d {4}91% {2}resets in (2d 23h|3d 0h)\s+<-- high/);
+    // Task 116: 91% used with 3 of 7 days left is projected past 100%.
+    expect(text).toMatch(
+      /7d {4}91% {2}resets in (2d 23h|3d 0h) {2}runs out in about 16h \d+m at this pace {2}<-- high/,
+    );
   });
 
   it('refuses a release without a reason or with a bad amount', async () => {

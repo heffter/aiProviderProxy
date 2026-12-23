@@ -54,10 +54,18 @@ async function refresh(){
     const warnAt = Math.min.apply(null, w.thresholds || [80]);
     document.getElementById('windows').innerHTML = !w.enabled ? card('subscription windows', 'off') :
       w.snapshots.length === 0 ? card('no reading yet', '&ndash;') :
-      w.snapshots.map(function(s){ return s.windows.map(function(x){
+      w.snapshots.map(function(s){ return s.windows.map(function(x, i){
         const p = Math.round(x.utilization*100);
         const left = x.resetsAt ? Math.max(0, Math.round((x.resetsAt-Date.now())/3600000)) + 'h to reset' : 'reset unknown';
-        return '<div class="card"><div class="n '+(p>=warnAt?'bad':'ok')+'">'+p+'%</div><div class="l">'+esc(x.window)+' window, '+left+'</div></div>';
+        // Task 116: where the window is heading, from the gateway's forecast.
+        const f = (s.forecast || [])[i] || {};
+        const span = function(ms){ const m = Math.max(0, Math.round(ms/60000)); return m >= 1440 ? Math.floor(m/1440)+'d '+Math.floor(m%1440/60)+'h' : m >= 60 ? Math.floor(m/60)+'h '+(m%60)+'m' : m+'m'; };
+        const heading = f.state === 'runs-out' ? 'runs out in about '+span(f.exhaustsAt-Date.now()) :
+          f.state === 'holds' ? 'about '+Math.round(f.projectedAtReset*100)+'% at reset' :
+          f.state === 'exhausted' ? 'used up' :
+          f.state === 'reset' ? 'has reset since this reading' : '';
+        const bad = p >= warnAt || f.state === 'runs-out' || f.state === 'exhausted';
+        return '<div class="card"><div class="n '+(bad?'bad':'ok')+'">'+p+'%</div><div class="l">'+esc(x.window)+' window, '+(f.state === 'reset' ? heading : left+(heading ? ', '+heading : ''))+'</div></div>';
       }).join(''); }).join('');
     const e = await j('/api/exporter');
     document.getElementById('exporter').innerHTML =

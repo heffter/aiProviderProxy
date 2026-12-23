@@ -66,13 +66,99 @@ aipp quota status
 ```text
 Subscription windows:
   account 3f9a1c2e  status allowed  binding five_hour  (read 2 min ago)
-    5h    40%  resets in 3h 12m
-    7d    82%  resets in 4d 6h  pace fast  <-- high
+    5h    40%  resets in 3h 12m  about 66% at reset
+    7d    82%  resets in 4d 6h  runs out in about 1d 12h at this pace  pace fast  <-- high
+  Forecasts are estimates from the use so far in each window.
 ```
 
 The local dashboard shows the same windows, and `GET /api/subscription-windows`
 returns them as JSON (behind the same authorization as the rest of the
 dashboard API).
+
+A plan does not always report every window. Anthropic has sent only the
+7-day window since 2026-12-12; the report then says
+`5h      -  not in the provider's last response` instead of leaving the
+line out, so a missing window is not read as an empty one.
+
+## Forecast (Task 116)
+
+After each reading the report says where the window is heading:
+
+| Text                                   | Meaning                                                                                   |
+| -------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `about 66% at reset`                   | The window is projected to reset before it is used up.                                    |
+| `runs out in about 1d 12h at this pace` | The window is projected to be used up before it resets, in about that long.               |
+| `used up`                              | The window is at 100%, or the provider refuses requests on it.                            |
+| `has reset since this reading`         | The reset time has passed and no response has arrived since; the percentage is history.   |
+| nothing                                | The length of the window or its reset time is not known, so nothing is projected.         |
+
+The dashboard cards show the same, and each snapshot in
+`GET /api/subscription-windows` has a `forecast` list with one entry per
+window, in the order of `windows`:
+
+```jsonc
+{
+  "window": "7d",
+  "state": "runs-out", // exhausted | runs-out | holds | reset | unknown
+  "utilization": 0.82,
+  "resetsAt": 1798045200000,
+  "elapsedShare": 0.39, // share of the window that had passed at the reading
+  "projectedAtReset": 1.32, // 1 is 100%
+  "exhaustsAt": 1797810000000, // only for runs-out
+  "pace": 2.1, // use against an even pace; 1 is even
+}
+```
+
+### How it is calculated
+
+Only the reading is used: the share of the window that is used, and the
+share of its time that has passed. The rate so far is trusted in proportion
+to the time that has passed:
+
+```text
+projected at reset = used * (2 - elapsed share)
+```
+
+So early in a window a burst at most doubles the reading, and late in a
+window the projection comes close to the reading. A window "runs out" when
+this reaches 100%; the time given is how long the rest of the allowance
+lasts at the rate the projection assumes (`used / window length`). This is
+the same projection the overflow routing uses
+([dynamic-routing.md](dynamic-routing.md)).
+
+### How good the forecast is
+
+It is an estimate from one number, and use comes in bursts. To see how far
+it has been from what happened on your own account:
+
+```bash
+aipp window-burn --forecast-check
+```
+
+For every reading in the first three quarters of a window, this projects
+the use at the reset with three methods and compares each with the last
+reading before the reset: `hold` (the reading stays as it is), `linear`
+(the rate so far continues) and `damped` (the one aipp uses). Only windows
+with a reading in their last fifth count.
+
+On the log this was built with (2026-12-12 to 2026-12-23, 367 readings):
+
+| Window | Finished windows | `hold` mean error | `linear` mean error | `damped` mean error |
+| ------ | ---------------- | ----------------- | ------------------- | ------------------- |
+| 5h     | 2                | 11.1 points       | 21.4 points         | 8.2 points          |
+| 7d     | 2                | 23.1 points       | 213.0 points        | 33.4 points         |
+
+A point is one percent of the window: a forecast of 60% where 70% happened
+is 10 points off. What this shows, and what it does not:
+
+- A straight-line projection is far off (it read a busy first day as
+  several windows' worth), which is why it is not used.
+- For the 5-hour window the damped projection was the closest of the three.
+- For the 7-day window it was 33 points off on average, and worse than
+  assuming no further use. Treat the 7-day forecast as a rough warning,
+  not a prediction.
+- Two finished windows of each kind are too few to call any of this an
+  accuracy. Run the check again after a few weeks.
 
 ## Warnings
 

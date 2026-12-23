@@ -97,7 +97,8 @@ function helpText(): string {
     '  budget status|release     Show spend and open reservations, or release one',
     '  quota status              Budget headroom, liability, subscription windows',
     '  balance                   Money left on each provider account (live or estimated)',
-    '  window-burn               Subscription window use per 1%, by model (Task 72)',
+    '  window-burn               Subscription window use per 1%, by model (Task 72);',
+    '                            --forecast-check compares the window forecast with what happened',
     '  mcp                       Serve the council tool over MCP stdio (Task 74)',
     '  replay-eval               Replay real turns against candidates (dry run unless --approve-usd)',
     '  classifier-eval           Compare the two difficulty classifier modes on the content log (free, local)',
@@ -183,7 +184,7 @@ export async function runCli(
     case 'overflow':
       return cmdOverflow(args, io, file);
     case 'window-burn':
-      return cmdWindowBurn(io);
+      return cmdWindowBurn(io, args);
     case 'mcp':
       return cmdMcp(io, file, deps);
     case 'replay-eval':

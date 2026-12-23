@@ -9,9 +9,14 @@ import { join } from 'node:path';
 import { runCli, type CliIO } from '../../src/cli/cli.js';
 import { inOut, snapshotOf } from '../ops/pricing-fixture.js';
 
-function capture(): { io: CliIO; out: string[] } {
+function capture(): { io: CliIO; out: string[]; err: string[] } {
   const out: string[] = [];
-  return { io: { out: (l) => out.push(l), err: () => undefined }, out };
+  const err: string[] = [];
+  return {
+    io: { out: (l) => out.push(l), err: (l) => err.push(l) },
+    out,
+    err,
+  };
 }
 
 describe('aipp window-burn', () => {
@@ -32,6 +37,34 @@ describe('aipp window-burn', () => {
     const { io, out } = capture();
     expect(await runCli(['window-burn'], { io })).toBe(0);
     expect(out.join('\n')).toContain('No window-burn log yet');
+  });
+
+  it('compares the forecast with what happened (Task 116)', async () => {
+    const t0 = Date.parse('2026-12-12T10:00:00Z');
+    const reading = (hoursIn: number, u: number) =>
+      JSON.stringify({
+        ts: t0 + hoursIn * 3_600_000,
+        account: 'a',
+        window: '5h',
+        utilization: u,
+        resetsAt: t0 + 5 * 3_600_000,
+      });
+    writeFileSync(
+      join(dir, 'window-burn.jsonl'),
+      `${reading(1, 0.2)}\n${reading(2.5, 0.3)}\n${reading(4.5, 0.4)}\n`,
+    );
+    const { io, out } = capture();
+    expect(await runCli(['window-burn', '--forecast-check'], { io })).toBe(0);
+    const text = out.join('\n');
+    expect(text).toContain('5h: 1 finished window(s)');
+    expect(text).toMatch(/damped {2}mean {3}4\.5 points/);
+    expect(text).toMatch(/linear {2}mean {2}40\.0 points/);
+  });
+
+  it('refuses an option it does not know', async () => {
+    const { io, err } = capture();
+    expect(await runCli(['window-burn', '--nope'], { io })).toBe(2);
+    expect(err.join('\n')).toContain('usage: aipp window-burn');
   });
 
   it('attributes a rise to the model that used it', async () => {
