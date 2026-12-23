@@ -13,13 +13,7 @@
  */
 
 import { redactString } from '../config/redact.js';
-import {
-  createServer,
-  type IncomingMessage,
-  type Server,
-  type ServerResponse,
-} from 'node:http';
-import type { AddressInfo } from 'node:net';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Config } from '../config/index.js';
 import { DEFAULT_RESPONSES_MODELS } from '../config/schema.js';
 import {
@@ -38,7 +32,7 @@ import {
   type TerminalState,
 } from '../lifecycle/index.js';
 import { requestNeverSent, timedOutAfterSend } from '../providers/errors.js';
-import { relayWithFailure, UpstreamStreamError } from './stream-failure.js';
+import { relayWithFailure } from './stream-failure.js';
 import {
   retryAfterHeader,
   retryAfterMs,
@@ -147,7 +141,6 @@ import {
   encodeChatStream,
   parseChatRequest,
   streamEventsForChatResult,
-  type ChatErrorEnvelope,
   type ChatErrorType,
   type ParsedChatRequest,
 } from '../protocols/openai-chat/index.js';
@@ -170,45 +163,17 @@ import {
 } from '../ops/cache/index.js';
 import type { MeshStore } from '../ops/mesh/index.js';
 import {
-  dashboardHtml,
-  listRuns,
-  getRun,
-  HistorySummarizer,
-} from '../ops/dashboard/index.js';
-import { dataFile, DATA_FILES } from '../ops/trackers/paths.js';
-import { tapExchange } from '../fixtures/gateway-tap.js';
-import {
   DEFAULT_LIABILITY_SETTINGS,
   estimateInputTokens,
 } from '../ops/budget/liability.js';
-import { exporterHealth } from '../integrations/tokemetry/index.js';
-import { isLoopbackHost } from '../config/loader.js';
 import { resolveSecret } from '../config/credentials.js';
-import { timingSafeEqualStr } from '../config/security.js';
-import {
-  checkRequestLimits,
-  MAX_REQUEST_BYTES,
-  type LimitPolicy,
-} from './limits.js';
-import { readRequestBody } from './intake.js';
-import { CouncilError, runCouncil } from '../council/core.js';
-import {
-  councilHost,
-  councilRequestSchema,
-  councilSettings,
-  type CouncilRequest,
-} from '../council/host.js';
+import { checkRequestLimits, type LimitPolicy } from './limits.js';
 import {
   handleCodexPassthrough,
-  isCodexPath,
   type CodexPassthroughDeps,
 } from './codex-passthrough.js';
 import type { ContentBuffer } from './content-buffer.js';
-import {
-  EstimateRateLimiter,
-  estimateChat,
-  listModels,
-} from './openai-endpoints.js';
+import { listModels } from './openai-endpoints.js';
 import { httpTransport } from './transport.js';
 import {
   anthropicToChatStream,
@@ -257,7 +222,17 @@ import {
 } from '../routing/overflow.js';
 import type { Complexity } from '../routing/complexity.js';
 import type { ProviderLimitTracker } from '../ops/limits/provider-limits.js';
-import { guardRequest } from './request-guard.js';
+import { HttpFront } from './http-front.js';
+import { ManagementApi } from './management-api.js';
+import { chatErrorResponse, header, json } from './request-util.js';
+import { gatewayAuthorized, stripGatewayToken } from './gateway-auth.js';
+
+// The response writer lives with the HTTP front (Task 108); re-exported so
+// existing importers of this module keep working.
+export { failResponse, writeResponse } from './http-front.js';
+import { surfaceErrorBody } from './surface-error.js';
+
+export { surfaceErrorBody };
 import {
   applyTransformHeader,
   nativeBody,
@@ -427,19 +402,6 @@ export interface GatewayDeps {
   now?: () => number;
 }
 
-function header(
-  headers: Record<string, string>,
-  name: string,
-): string | undefined {
-  const lower = name.toLowerCase();
-  for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() === lower) {
-      return v;
-    }
-  }
-  return undefined;
-}
-
 /**
  * Ask an OpenAI-style upstream to report usage on a streamed response.
  *
@@ -504,94 +466,6 @@ function applySseHeaders(headers: Record<string, string>): void {
   headers['x-accel-buffering'] = 'no';
 }
 
-function json(status: number, body: unknown): GatewayResponse {
-  return {
-    status,
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  };
-}
-
-/** The bearer value of an `Authorization: Bearer <v>` header, if any. */
-function bearerValue(headers: Record<string, string>): string | undefined {
-  const auth = header(headers, 'authorization');
-  return auth && /^Bearer\s+/i.test(auth)
-    ? auth.replace(/^Bearer\s+/i, '')
-    : undefined;
-}
-
-/**
- * True when the request presents the gateway access token, in `x-aipp-token`,
- * as an `Authorization: Bearer` value, or as `x-api-key` (clients that can only
- * be configured with an API key, such as Claude Code's ANTHROPIC_API_KEY).
- * Constant-time comparison so a token guess cannot be refined by timing.
- */
-function presentsGatewayToken(
-  headers: Record<string, string>,
-  token: string | undefined,
-): boolean {
-  if (!token) {
-    return false;
-  }
-  const candidates = [
-    header(headers, 'x-aipp-token'),
-    bearerValue(headers),
-    header(headers, 'x-api-key'),
-  ];
-  return candidates.some(
-    (presented) =>
-      presented !== undefined && timingSafeEqualStr(presented, token),
-  );
-}
-
-/**
- * The gateway authorization rule (FR-AUTH-012, amended by Task 26 / OD-1):
- * allowed when the gateway is bound to loopback (all callers are local), or
- * when a non-loopback deployment presents the configured access token. Applies
- * to inference endpoints as well as dashboard, control and memory endpoints.
- */
-function gatewayAuthorized(
-  headers: Record<string, string>,
-  config: Config,
-  token: string | undefined,
-): boolean {
-  if (isLoopbackHost(config.server.host)) {
-    return true;
-  }
-  return presentsGatewayToken(headers, token);
-}
-
-/**
- * Remove the gateway access token from client headers before anything can be
- * forwarded upstream (Task 26). `x-aipp-token` is always dropped; an
- * `Authorization: Bearer` or `x-api-key` value is dropped only when it equals
- * the gateway token, so a client's own provider credential (for example a
- * Claude subscription token, OD-2) still passes through.
- */
-function stripGatewayToken(
-  headers: Record<string, string>,
-  token: string | undefined,
-): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(headers)) {
-    const key = k.toLowerCase();
-    if (key === 'x-aipp-token') {
-      continue;
-    }
-    if (token && key === 'authorization') {
-      const value = /^Bearer\s+/i.test(v) ? v.replace(/^Bearer\s+/i, '') : v;
-      if (timingSafeEqualStr(value, token)) {
-        continue;
-      }
-    }
-    if (token && key === 'x-api-key' && timingSafeEqualStr(v, token)) {
-      continue;
-    }
-    out[k] = v;
-  }
-  return out;
-}
-
 /**
  * The response-cache scope of a request (Task 29): a fingerprint of the
  * credential that will be used upstream (the client's own credential when it
@@ -644,35 +518,6 @@ function inferenceUnauthorized(path: string): GatewayResponse {
   return errorResponse(anthropicError('authentication_error', message));
 }
 
-/**
- * Content-Security-Policy for the dashboard page (Task 93). The page carries
- * its script and style inline and talks only to this gateway.
- */
-const DASHBOARD_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
-  "connect-src 'self'; base-uri 'none'; form-action 'none'; " +
-  "frame-ancestors 'none'";
-
-/** Query-string value from a URL, or undefined. */
-function queryParam(url: string, name: string): string | undefined {
-  const q = url.split('?')[1];
-  if (!q) {
-    return undefined;
-  }
-  for (const pair of q.split('&')) {
-    const [k, v] = pair.split('=');
-    if (k === name) {
-      try {
-        return v ? decodeURIComponent(v) : '';
-      } catch {
-        // Malformed percent-encoding: treat as absent, never a 500.
-        return undefined;
-      }
-    }
-  }
-  return undefined;
-}
-
 /** A copy of a response with one more header. */
 function withHeader(
   response: GatewayResponse,
@@ -693,34 +538,6 @@ function lowerCaseKeys(
 
 function errorResponse(envelope: AnthropicErrorEnvelope): GatewayResponse {
   return json(statusForAnthropicError(envelope.error.type), envelope);
-}
-
-/** Paths whose clients expect OpenAI's error envelope. */
-const OPENAI_STYLE_PATHS: readonly string[] = [
-  '/v1/chat/',
-  '/v1/responses',
-  '/v1/completions',
-  '/v1/embeddings',
-];
-
-/**
- * The error body for a failure that happens before a surface handler runs
- * (no such route, body too large), in the envelope of the surface the path
- * belongs to (Task 99). An OpenAI SDK reads `error.message` and `error.type`
- * at the top of `error`; given Anthropic's envelope it reports only "400
- * status code (no body)". Paths of neither family get Anthropic's envelope,
- * as before.
- */
-export function surfaceErrorBody(
-  path: string,
-  type: 'invalid_request_error' | 'not_found_error',
-  message: string,
-): string {
-  const openaiStyle =
-    isCodexPath(path) || OPENAI_STYLE_PATHS.some((p) => path.startsWith(p));
-  return JSON.stringify(
-    openaiStyle ? chatError(type, message) : anthropicError(type, message),
-  );
 }
 
 /** Extract the tool names from an Anthropic `tools` array (skip malformed). */
@@ -837,18 +654,6 @@ export function categoryToChatError(category: ErrorCategory): {
     default:
       return { type: 'server_error', status: 500 };
   }
-}
-
-/** An OpenAI-shaped error response for the Chat surface. */
-function chatErrorResponse(
-  status: number,
-  envelope: ChatErrorEnvelope,
-): GatewayResponse {
-  return {
-    status,
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(envelope),
-  };
 }
 
 /** The function-tool names in a chat `tools` array (skip malformed). */
@@ -1058,23 +863,15 @@ export class Gateway {
   private readonly modelRegistry: ModelRegistry;
   private readonly cooldown: CooldownManager;
   private readonly routingPolicy: RoutingPolicy | null;
-  private readonly estimateLimiter: EstimateRateLimiter;
+  /** The dashboard, memory, estimate and council endpoints (Task 108). */
+  private readonly management: ManagementApi;
   /** Session pins and last-served hops (Task 38). */
   private readonly sessions: SessionBindingStore;
   private cachedPolicyVersion?: string;
   /** The gateway access token, resolved once from inline or a credentialRef. */
   private readonly accessToken: string | undefined;
-  /**
-   * The dashboard summary, folded forward over the append-only history log
-   * so a poll reads only what was appended since the last one (Task 84).
-   * Created on first use: the data directory is only needed by the dashboard.
-   */
-  private historySummarizer?: HistorySummarizer;
-  private server?: Server;
-  /** Set by {@link beginShutdown}: new requests are refused (Task 105). */
-  private draining = false;
-  /** One promise per request being handled; each resolves, never rejects. */
-  private readonly inFlight = new Set<Promise<void>>();
+  /** The HTTP server, its intake and its orderly stop (Task 108). */
+  private readonly front: HttpFront;
 
   constructor(deps: GatewayDeps) {
     this.deps = deps;
@@ -1105,7 +902,6 @@ export class Gateway {
         : deps.config.routing.policy.enforce
           ? loadPolicyFile()
           : null;
-    this.estimateLimiter = new EstimateRateLimiter({ now: deps.now });
     const sessionCfg = deps.config.routing.session;
     this.sessions = new SessionBindingStore({
       ttlMs: (sessionCfg?.ttlMinutes ?? 120) * 60_000,
@@ -1114,6 +910,18 @@ export class Gateway {
       now: deps.now,
     });
     this.accessToken = resolveSecret(deps.config.server.accessToken);
+    this.management = new ManagementApi({
+      deps,
+      accessToken: this.accessToken,
+      handle: (request) => this.handle(request),
+    });
+    this.front = new HttpFront({
+      config: deps.config,
+      ...(deps.limits ? { limits: deps.limits } : {}),
+      handle: (request) => this.handle(request),
+      codexPassthrough: (req, res, maxBytes) =>
+        this.codexPassthrough(req, res, maxBytes),
+    });
   }
 
   /** The session id a client sent, if any (Task 38). */
@@ -2391,41 +2199,9 @@ export class Gateway {
     if (request.method === 'GET' && path === '/v1/models') {
       return json(200, listModels());
     }
-    if (request.method === 'POST' && path === '/v1/estimate') {
-      return this.handleEstimate(request);
-    }
-    if (request.method === 'POST' && path === '/api/council') {
-      return this.handleCouncil(request);
-    }
-    if (
-      request.method === 'GET' &&
-      (path === '/v1/mesh/stats' ||
-        path === '/v1/memory/semantic' ||
-        path === '/v1/memory/episodic')
-    ) {
-      return this.handleMemory(request, path);
-    }
-    if (request.method === 'GET' && (path === '/' || path === '/dashboard')) {
-      if (
-        !gatewayAuthorized(request.headers, this.deps.config, this.accessToken)
-      ) {
-        return json(403, { error: 'dashboard requires authorization' });
-      }
-      return {
-        status: 200,
-        headers: {
-          'content-type': 'text/html; charset=utf-8',
-          // The page is self-contained: inline script and style only, and it
-          // may fetch nothing but this gateway's own API (Task 93).
-          'content-security-policy': DASHBOARD_CSP,
-          'x-content-type-options': 'nosniff',
-          'x-frame-options': 'DENY',
-        },
-        body: dashboardHtml(),
-      };
-    }
-    if (request.method === 'GET' && path.startsWith('/api/')) {
-      return this.handleDashboardApi(request, path);
+    const managed = this.management.route(request, path);
+    if (managed) {
+      return managed;
     }
     return {
       status: 404,
@@ -2436,85 +2212,6 @@ export class Gateway {
         `No route for ${request.method} ${path}`,
       ),
     };
-  }
-
-  /**
-   * The local dashboard's read-only JSON API (behind the management-auth rule).
-   * Request/response content is exposed only when content logging is on. Never
-   * performs network I/O. History reads are chunked and asynchronous (Task 84):
-   * the log can be gigabytes, so it is never loaded whole.
-   */
-  private async handleDashboardApi(
-    request: GatewayRequest,
-    path: string,
-  ): Promise<GatewayResponse> {
-    if (
-      !gatewayAuthorized(request.headers, this.deps.config, this.accessToken)
-    ) {
-      return json(403, { error: 'dashboard API requires authorization' });
-    }
-    const historyPath = dataFile(DATA_FILES.history, this.deps.dataDir);
-    const contentOn = this.deps.config.contentLog.enabled;
-
-    if (path === '/api/summary') {
-      this.historySummarizer ??= new HistorySummarizer(historyPath);
-      return json(200, await this.historySummarizer.read());
-    }
-    if (path === '/api/runs') {
-      return json(200, await listRuns(historyPath, contentOn));
-    }
-    if (path.startsWith('/api/runs/')) {
-      let id: string;
-      try {
-        id = decodeURIComponent(path.slice('/api/runs/'.length));
-      } catch {
-        return json(400, { error: 'run id is not valid percent-encoding' });
-      }
-      const run = await getRun(historyPath, id, contentOn);
-      return run ? json(200, run) : json(404, { error: 'run not found' });
-    }
-    if (path === '/api/exporter') {
-      const health = this.deps.outbox
-        ? exporterHealth(this.deps.outbox)
-        : { pending: 0, exported: 0, dead: 0, expired: 0, healthy: true };
-      return json(200, health);
-    }
-    if (path === '/api/subscription-windows') {
-      return json(200, {
-        enabled: this.deps.config.subscriptionWindows.enabled,
-        thresholds: this.deps.config.subscriptionWindows.thresholds,
-        snapshots: this.deps.subscriptionWindows?.snapshots() ?? [],
-      });
-    }
-    if (path === '/api/budget') {
-      return json(200, this.deps.budget?.getStatus() ?? { enabled: false });
-    }
-    return json(404, { error: `no dashboard route for ${path}` });
-  }
-
-  /**
-   * Read-only local memory endpoints (mesh stats, semantic and episodic
-   * memory). Behind the management-auth rule; 404 when mesh is disabled or no
-   * store is wired. Never performs network I/O.
-   */
-  private handleMemory(request: GatewayRequest, path: string): GatewayResponse {
-    if (
-      !gatewayAuthorized(request.headers, this.deps.config, this.accessToken)
-    ) {
-      return json(403, { error: 'management endpoint requires authorization' });
-    }
-    if (!this.deps.mesh || !this.deps.config.mesh.enabled) {
-      return json(404, { error: 'mesh is disabled' });
-    }
-    const store = this.deps.mesh;
-    if (path === '/v1/mesh/stats') {
-      return json(200, store.stats());
-    }
-    if (path === '/v1/memory/semantic') {
-      return json(200, { atoms: store.querySemantic() });
-    }
-    const session = queryParam(request.url, 'session');
-    return json(200, { events: store.queryEpisodic(session) });
   }
 
   private emitEvent(
@@ -5748,85 +5445,6 @@ export class Gateway {
   }
 
   /**
-   * `POST /v1/estimate` (epic AIPP-8). Pre-flight token and cost estimate,
-   * priced from the Tokemetry snapshot only (unpriced models get no cost);
-   * never forwards to a provider. Rate-limited per
-   * client to 60/min (legacy parity).
-   */
-  private handleEstimate(request: GatewayRequest): GatewayResponse {
-    const clientKey =
-      header(request.headers, 'x-client-id') ??
-      header(request.headers, 'x-forwarded-for') ??
-      header(request.headers, 'x-claude-code-session-id') ??
-      'anonymous';
-    const limit = this.estimateLimiter.check(clientKey);
-    if (!limit.allowed) {
-      return {
-        status: 429,
-        headers: {
-          'content-type': 'application/json',
-          'retry-after': String(
-            Math.ceil((limit.retryAfterMs ?? 60_000) / 1000),
-          ),
-        },
-        body: JSON.stringify(
-          chatError(
-            'rate_limit_error',
-            'Estimate rate limit exceeded (60/min)',
-            {
-              code: 'rate_limited',
-            },
-          ),
-        ),
-      };
-    }
-
-    let body: unknown;
-    try {
-      body = JSON.parse(request.body);
-    } catch {
-      return chatErrorResponse(
-        400,
-        chatError('invalid_request_error', 'Request body is not valid JSON'),
-      );
-    }
-    const model = (body as { model?: unknown }).model;
-    if (typeof model !== 'string' || model.length === 0) {
-      return chatErrorResponse(
-        400,
-        chatError('invalid_request_error', 'model: Field required', {
-          param: 'model',
-        }),
-      );
-    }
-    const snapshot = this.deps.pricing?.current();
-    const estimate = estimateChat(body as { model: string }, {
-      overrides: this.deps.config.models.overrides,
-      // Task 25: Tokemetry's prices when the snapshot has the model;
-      // otherwise unpriced (no cost), never a guess (Q7).
-      price: (model, provider) => {
-        const rates = snapshot && ratesFor(snapshot, provider, model);
-        return rates?.input !== undefined && rates.output !== undefined
-          ? {
-              inputPerM: rates.input * 1_000_000,
-              outputPerM: rates.output * 1_000_000,
-              source: 'tokemetry' as const,
-            }
-          : undefined;
-      },
-    });
-    if (!estimate) {
-      return chatErrorResponse(
-        400,
-        chatError('invalid_request_error', `Unknown model "${model}"`, {
-          param: 'model',
-        }),
-      );
-    }
-    return json(200, estimate);
-  }
-
-  /**
    * Codex ChatGPT-login pass-through (Task 47, D-021): gated like inference
    * by the gateway token off loopback, refused when the owner turned it off,
    * then forwarded unchanged; the plan's window readings feed the tracker.
@@ -5885,182 +5503,14 @@ export class Gateway {
     });
   }
 
-  /**
-   * `POST /api/council` (Task 74.2): run the council on one question. Every
-   * stage goes back through {@link handle} as an ordinary request.
-   */
-  private async handleCouncil(
-    request: GatewayRequest,
-  ): Promise<GatewayResponse> {
-    const cfg = this.deps.config.council;
-    if (!cfg.enabled) {
-      return json(403, {
-        error: 'the council is off (council.enabled is false)',
-      });
-    }
-    let body: CouncilRequest;
-    try {
-      body = councilRequestSchema.parse(JSON.parse(request.body));
-    } catch (err) {
-      return json(400, {
-        error: `bad council request: ${err instanceof Error ? err.message : String(err)}`,
-      });
-    }
-    const project = body.project ?? header(request.headers, 'x-aipp-project');
-    const deps = councilHost({
-      handle: (r) => this.handle(r),
-      pricing: () => this.deps.pricing?.current(),
-      charsPerToken:
-        this.deps.config.budget.admission?.charsPerToken ??
-        DEFAULT_LIABILITY_SETTINGS.charsPerToken,
-      ...(this.accessToken ? { gatewayToken: this.accessToken } : {}),
-      ...(project ? { project } : {}),
-    });
-    try {
-      const result = await runCouncil(
-        body.question,
-        councilSettings(cfg, body),
-        deps,
-      );
-      return json(200, result);
-    } catch (err) {
-      if (err instanceof CouncilError) {
-        return json(422, { error: err.message });
-      }
-      throw err;
-    }
-  }
-
   /** Start a node:http server bound to the configured host/port. */
-  async listen(): Promise<{ host: string; port: number }> {
-    const { host, port } = this.deps.config.server;
-    this.server = createServer((req, res) => {
-      // Task 105: a stopping gateway takes no new work. Connections are no
-      // longer accepted, but a request can still arrive on one that was kept
-      // alive; `connection: close` makes the client open a new one, which
-      // reaches the next process.
-      if (this.draining) {
-        // Counted until it is written out, so the shutdown does not cut
-        // the connection under the refusal.
-        this.track(new Promise((resolve) => res.once('close', resolve)));
-        req.resume();
-        res.writeHead(503, {
-          'content-type': 'application/json',
-          connection: 'close',
-          'retry-after': '1',
-        });
-        res.end(
-          JSON.stringify(
-            anthropicError('api_error', 'aipp is restarting; retry shortly'),
-          ),
-        );
-        return;
-      }
-      // Abort the upstream request if the client hangs up before we respond.
-      const controller = new AbortController();
-      res.on('close', () => {
-        if (!res.writableEnded) {
-          controller.abort();
-        }
-        // Task 105: while stopping, a connection whose response is done is
-        // closed instead of kept alive. Done here and not when the handler
-        // returns: only now has Node attached the next queued response, if
-        // there is one, so its connection no longer looks idle.
-        if (this.draining) {
-          this.server?.closeIdleConnections();
-        }
-      });
-      // Task 93: refuse browser-borne requests (cross-site POST, DNS
-      // rebinding) before any body is read or any credential is spent.
-      const refusal = guardRequest(
-        {
-          method: req.method ?? 'GET',
-          path: (req.url ?? '/').split('?')[0],
-          host: req.headers.host,
-          origin: req.headers.origin,
-          contentType: req.headers['content-type'],
-          rawRelay: isCodexPath(req.url ?? ''),
-        },
-        this.deps.config,
-      );
-      if (refusal) {
-        req.resume();
-        res.writeHead(refusal.status, { 'content-type': 'application/json' });
-        res.end(
-          JSON.stringify(anthropicError('permission_error', refusal.message)),
-        );
-        return;
-      }
-      const maxBytes = this.deps.limits?.maxBytes ?? MAX_REQUEST_BYTES;
-      // Task 47: a ChatGPT-login Codex's own traffic is forwarded as raw
-      // bytes (its bodies are compressed), so it skips the text intake.
-      if (isCodexPath(req.url ?? '')) {
-        this.track(new Promise((resolve) => res.once('close', resolve)));
-        this.codexPassthrough(req, res, maxBytes);
-        return;
-      }
-      // Bounded, Buffer-based intake (Task 27): the cap is enforced while the
-      // body streams in, and chunks are decoded once so split multi-byte
-      // characters survive.
-      // Tracked to its end (Task 105): for a stream that is after the
-      // usage event was emitted, which is what a shutdown waits for.
-      this.track(
-        readRequestBody(req, maxBytes, req.headers['content-length'])
-          .then((read) => {
-            if (!read.ok) {
-              rejectOversizedBody(req, res, read.reason);
-              return;
-            }
-            const request = {
-              method: req.method ?? 'GET',
-              url: req.url ?? '/',
-              headers: req.headers as Record<string, string>,
-              body: read.body,
-              signal: controller.signal,
-            };
-            return this.handle(request).then((response) =>
-              // Fixture recording (subtask 1.3) sits here, at the client
-              // boundary, so it observes the exchange the client actually had.
-              // It returns the same object untouched unless
-              // AIPP_RECORD_FIXTURES is set.
-              writeResponse(
-                res,
-                tapExchange(request, response),
-                controller.signal,
-              ),
-            );
-          })
-          .catch((cause: unknown) =>
-            // The body stream failed, a handler threw, or the response could
-            // not be written: answer or close, never leave the client waiting.
-            // The query string is left out: it can carry a key (?key=...).
-            failResponse(
-              res,
-              `${req.method ?? 'GET'} ${(req.url ?? '/').split('?')[0]}`,
-              cause,
-            ),
-          ),
-      );
-    });
-    await new Promise<void>((resolve) =>
-      this.server!.listen(port, host, resolve),
-    );
-    const address = this.server.address() as AddressInfo | null;
-    return { host, port: address?.port ?? port };
-  }
-
-  /** Count a request as running until `work` settles. */
-  private track(work: Promise<unknown>): void {
-    const done = (): void => {
-      this.inFlight.delete(tracked);
-    };
-    const tracked: Promise<void> = work.then(done, done);
-    this.inFlight.add(tracked);
+  listen(): Promise<{ host: string; port: number }> {
+    return this.front.listen();
   }
 
   /** How many requests are being handled right now (Task 105). */
   activeRequests(): number {
-    return this.inFlight.size;
+    return this.front.activeRequests();
   }
 
   /**
@@ -6069,22 +5519,15 @@ export class Gateway {
    * already running continue; wait for them with {@link whenIdle}.
    */
   beginShutdown(): void {
-    if (this.draining) {
-      return;
-    }
-    this.draining = true;
-    this.server?.close();
-    this.server?.closeIdleConnections();
+    this.front.beginShutdown();
   }
 
   /**
    * Resolves when no request is running. For a streamed request that is
    * after its usage event was handed to the sinks.
    */
-  async whenIdle(): Promise<void> {
-    while (this.inFlight.size > 0) {
-      await Promise.all([...this.inFlight]);
-    }
+  whenIdle(): Promise<void> {
+    return this.front.whenIdle();
   }
 
   /**
@@ -6092,222 +5535,16 @@ export class Gateway {
    * cancelled, with its usage estimated, exactly as when its client leaves.
    */
   closeConnections(): void {
-    this.server?.closeAllConnections();
+    this.front.closeConnections();
   }
 
   close(): void {
-    if (!this.draining) {
-      this.server?.close();
-    }
-    this.server = undefined;
+    this.front.close();
   }
 }
-
-/**
- * How long a rejected upload may keep streaming (into a discard sink) before
- * its socket is destroyed. Closing the socket while upload bytes are still
- * arriving makes the kernel answer with a TCP reset, and on some stacks
- * (Windows) that reset discards the 413 the client has not read yet; a short
- * lingering close lets the client read the response first.
- */
-const OVERSIZE_LINGER_MS = 1000;
 
 /** An issuer no hop matches: the bound state is incompatible everywhere. */
 const UNKNOWN_ISSUER = '(unknown issuer)';
-
-/**
- * Answer an oversized request with 413 without buffering the rest of the body
- * (Task 27). The request stream is resumed into a discard sink so the client
- * can finish writing and read the 413; if the upload is still going after
- * {@link OVERSIZE_LINGER_MS} the socket is destroyed.
- */
-function rejectOversizedBody(
-  req: IncomingMessage,
-  res: ServerResponse,
-  reason: string,
-): void {
-  res.on('finish', () => {
-    setTimeout(() => {
-      if (!req.complete) {
-        req.destroy();
-      }
-    }, OVERSIZE_LINGER_MS).unref();
-  });
-  // Discard the remaining upload instead of buffering it.
-  req.resume();
-  res.writeHead(413, { 'content-type': 'application/json' });
-  res.end(
-    surfaceErrorBody(
-      (req.url ?? '').split('?')[0],
-      'invalid_request_error',
-      reason,
-    ),
-  );
-}
-
-/**
- * Wait for the socket's write buffer to drain, or for the client to hang up.
- *
- * Racing `close` against `drain` matters: a client that disappears mid-stream
- * never drains, so awaiting `drain` alone would hang the handler forever.
- */
-function drained(res: ServerResponse): Promise<void> {
-  return new Promise<void>((resolve) => {
-    const finish = (): void => {
-      res.off('drain', finish);
-      res.off('close', finish);
-      resolve();
-    };
-    res.once('drain', finish);
-    res.once('close', finish);
-  });
-}
-
-/**
- * Write a gateway response to the node:http socket (Task 17, subtask 17.2).
- *
- * A buffered response is a single `end()`, exactly as before. A streamed
- * response flushes the headers immediately -- so a streaming client sees the
- * response open before the first token exists -- then writes each chunk the
- * moment it is produced, honouring backpressure so a slow client cannot make
- * the gateway buffer the whole transcript in memory.
- *
- * @param res The node response.
- * @param response The gateway response, buffered or streamed.
- * @param signal Aborted when the client disconnects.
- */
-/**
- * Close a stream nobody will read (Task 32.3). An async generator that never
- * started ignores `return()` without running its `finally`, so it is stepped
- * once first; that costs at most one upstream chunk.
- */
-async function abandonStream(stream: AsyncIterable<string>): Promise<void> {
-  const iterator = stream[Symbol.asyncIterator]();
-  try {
-    const first = await iterator.next();
-    if (!first.done) {
-      await iterator.return?.();
-    }
-  } catch {
-    // The upstream failed while being abandoned; nothing is left to release.
-  }
-}
-
-export async function writeResponse(
-  res: ServerResponse,
-  response: GatewayResponse,
-  signal: AbortSignal,
-): Promise<void> {
-  if (res.writableEnded || signal.aborted) {
-    // Client already gone; nothing to write. A stream must still be closed:
-    // its pipeline records the usage event (as client_cancelled) and releases
-    // the upstream reader in its `finally`, which only runs once started.
-    if (response.stream) {
-      await abandonStream(response.stream);
-    }
-    return;
-  }
-  // Chunks handed to the socket but not yet written out by it. Only the
-  // failure path below needs the count: it must not cut the connection
-  // while the error frame is still queued.
-  let unflushed = 0;
-  let onFlushed: (() => void) | undefined;
-  const wrote = (): void => {
-    unflushed -= 1;
-    if (unflushed === 0) {
-      onFlushed?.();
-    }
-  };
-  try {
-    res.writeHead(response.status, response.headers);
-    if (!response.stream) {
-      res.end(response.body);
-      return;
-    }
-    res.flushHeaders();
-    for await (const chunk of response.stream) {
-      if (res.writableEnded || signal.aborted) {
-        // Client hung up mid-stream. Leaving the loop closes the iterator,
-        // which releases the upstream reader.
-        return;
-      }
-      unflushed += 1;
-      if (!res.write(chunk, wrote)) {
-        await drained(res);
-      }
-    }
-  } catch (cause) {
-    // The upstream stream broke after the status was committed. Nothing can
-    // be renegotiated -- post-stream retry is forbidden -- and the surface's
-    // error frame has already been written. Ending the body here would send
-    // the final chunk marker, which tells the client the response arrived
-    // whole; destroying the socket shows it was cut short (Task 104).
-    if (cause instanceof UpstreamStreamError) {
-      if (unflushed > 0) {
-        // Let the error frame reach the client first. `close` covers a
-        // client that is already gone.
-        await new Promise<void>((resolve) => {
-          onFlushed = resolve;
-          res.once('close', resolve);
-        });
-      }
-      res.destroy();
-      return;
-    }
-    // Anything else is the client's socket failing: close what is left.
-  }
-  if (!res.writableEnded) {
-    res.end();
-  }
-}
-
-/**
- * Finish a request whose handler threw or whose body could not be read (Task
- * 84). Before any byte of the response went out, the client gets a complete
- * 500; after that, the socket is destroyed so the client sees the response cut
- * short.
- *
- * `req.destroy()` is not enough: once a request body has been read to the end,
- * node:http no longer treats the request as aborted and leaves the socket
- * open, so the client waits for a response that never comes.
- *
- * @param res The node response.
- * @param context What failed, e.g. `GET /api/summary`, for the log line.
- * @param cause The thrown value.
- * @param warn Where the log line goes; stderr (the gateway's error log) by
- *   default.
- */
-export function failResponse(
-  res: ServerResponse,
-  context: string,
-  cause: unknown,
-  warn: (message: string) => void = (m) =>
-    process.stderr.write(`[gateway] ${m}\n`),
-): void {
-  warn(
-    `${context} failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-  );
-  if (res.writableEnded) {
-    return;
-  }
-  if (res.headersSent) {
-    res.destroy();
-    return;
-  }
-  try {
-    res.writeHead(500, { 'content-type': 'application/json' });
-    res.end(
-      JSON.stringify(
-        anthropicError(
-          'api_error',
-          'internal gateway error; see the gateway log',
-        ),
-      ),
-    );
-  } catch {
-    res.destroy();
-  }
-}
 
 /** Construct a gateway. */
 export function createGateway(deps: GatewayDeps): Gateway {
