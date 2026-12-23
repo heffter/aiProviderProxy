@@ -105,6 +105,48 @@ Prompts and responses are never included. Export is **off by default**.
   records no protocols, streaming flag or tool calls, so those go out as
   `unknown`, `false` and `0`, and `extra.gateway.backfilled_from` is `history`.
 
+## Size limits
+
+Two settings bound what the exporter sends and stores (Task 127).
+
+**`batchMaxBytes` (1 MB): the largest request.** One flush claims up to
+`batchMaxEvents` events and sends them in as many requests as it takes
+to keep each request body within the limit, in order. Each request
+succeeds or fails on its own. An event that is larger than the limit by
+itself is sent alone; the server's answer decides what happens to it.
+
+**`queueMaxBytes` (50 MB): the largest outbox.** The size counted is the
+database pages in use, not the file size: SQLite does not shrink a file
+after rows are deleted, it reuses the freed pages. When a new event
+arrives and the outbox is at the limit:
+
+1. Exported rows are removed, whatever their age. They are finished; the
+   request ids are kept, as with retention.
+2. If the outbox is still at the limit, the event is refused. It is not
+   stored, the refusal is counted, and the request that produced it is
+   not affected.
+
+Pending and dead rows are never removed to make room. This is the
+OpenTelemetry Collector's default for a full queue (new data is refused);
+dropping the oldest events would lose undelivered ones without a trace.
+
+A refusal is reported: the gateway logs one warning each time the outbox
+becomes full, and `aipp tokemetry status` shows the total:
+
+```
+  refused:  12 (the outbox was full; aipp tokemetry backfill queues them again from the request history)
+```
+
+A refused request is still in the request history. When the backlog has
+been exported, `aipp tokemetry backfill --apply` queues what the outbox
+does not have. Two limits: backfill leaves subscription requests out (the
+collector reports them), and it can only queue what the history still
+holds. `aipp tokemetry backfill` honours the limit too: it stops when
+the outbox is full and says how many requests it queued.
+
+As a rough guide, an event of 2 kB takes about 5 kB of pages, so the
+default holds on the order of 10,000 such events.
+
 ## Window readings as limit snapshots (Task 67.3)
 
 The subscription windows the gateway reads from responses

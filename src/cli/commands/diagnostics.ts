@@ -351,7 +351,10 @@ export async function cmdDoctor(
 
     // The outbox is opened only when it exists: doctor creates nothing.
     let outbox: DoctorContext['outbox'];
-    const outboxFile = join(home, 'tokemetry-outbox.db');
+    // The file the gateway uses (Task 127): queuePath when it is set.
+    const outboxFile =
+      config.integrations.tokemetry.queuePath ??
+      join(home, 'tokemetry-outbox.db');
     if (deps.openTokemetryOutbox || existsSync(outboxFile)) {
       const box =
         deps.openTokemetryOutbox?.() ??

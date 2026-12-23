@@ -5,8 +5,9 @@
  */
 
 import { join } from 'node:path';
-import { configHome, redactError } from '../../config/index.js';
+import { configHome, loadConfig, redactError } from '../../config/index.js';
 import {
+  OutboxFullError,
   TokemetryOutbox,
   exporterHealth,
   planBackfill,
@@ -16,22 +17,43 @@ import { dataFile, DATA_FILES } from '../../ops/index.js';
 import { type CliIO, type CliDeps } from '../shared.js';
 import { flagValue, hasFlag } from '../args.js';
 
+/**
+ * Open the outbox the gateway uses: at `integrations.tokemetry.queuePath`
+ * when that is set, and with the configured size limit (Task 127). A
+ * configuration that cannot be read does not stop a status report: the
+ * default file is opened, without a limit.
+ */
+function openOutbox(deps: CliDeps, file: string | undefined): TokemetryOutbox {
+  if (deps.openTokemetryOutbox) {
+    return deps.openTokemetryOutbox();
+  }
+  const fallback = join(configHome(), 'tokemetry-outbox.db');
+  try {
+    const tk = loadConfig(file).config.integrations.tokemetry;
+    return new TokemetryOutbox({
+      path: tk.queuePath ?? fallback,
+      maxBytes: tk.queueMaxBytes,
+    });
+  } catch {
+    return new TokemetryOutbox({ path: fallback });
+  }
+}
+
 export function cmdTokemetry(
   args: string[],
   io: CliIO,
   deps: CliDeps,
+  file?: string,
 ): number | Promise<number> {
   const sub = args[0];
   if (sub === 'backfill') {
-    return cmdTokemetryBackfill(args.slice(1), io, deps);
+    return cmdTokemetryBackfill(args.slice(1), io, deps, file);
   }
   if (sub !== 'status' && sub !== 'dlq' && sub !== 'redrive') {
     io.err('usage: aipp tokemetry status|dlq|redrive|backfill');
     return 2;
   }
-  const outbox =
-    deps.openTokemetryOutbox?.() ??
-    new TokemetryOutbox({ path: join(configHome(), 'tokemetry-outbox.db') });
+  const outbox = openOutbox(deps, file);
   try {
     if (sub === 'status') {
       io.out(formatExporterHealth(exporterHealth(outbox)));
@@ -83,6 +105,7 @@ async function cmdTokemetryBackfill(
   args: string[],
   io: CliIO,
   deps: CliDeps,
+  file?: string,
 ): Promise<number> {
   const bound = (flag: string): number | undefined | null => {
     const raw = flagValue(args, flag);
@@ -101,9 +124,7 @@ async function cmdTokemetryBackfill(
   const apply = hasFlag(args, '--apply');
   const historyPath =
     flagValue(args, '--history') ?? dataFile(DATA_FILES.history);
-  const outbox =
-    deps.openTokemetryOutbox?.() ??
-    new TokemetryOutbox({ path: join(configHome(), 'tokemetry-outbox.db') });
+  const outbox = openOutbox(deps, file);
   try {
     const plan = await planBackfill(historyPath, {
       since,
@@ -124,8 +145,25 @@ async function cmdTokemetryBackfill(
       io.out('dry run: nothing queued; add --apply to queue them');
       return 0;
     }
-    for (const event of plan.events) {
-      outbox.enqueue(event);
+    let queued = 0;
+    try {
+      for (const event of plan.events) {
+        outbox.enqueue(event);
+        queued += 1;
+      }
+    } catch (err) {
+      if (!(err instanceof OutboxFullError)) {
+        throw err;
+      }
+      // Nothing is lost: what did not fit is still in the history, and a
+      // rerun skips what is queued.
+      io.err(
+        `the outbox is full: queued ${queued} of ${plan.events.length}. ` +
+          'Run the backfill again when the gateway has exported them ' +
+          '(aipp tokemetry status), or raise ' +
+          'integrations.tokemetry.queueMaxBytes',
+      );
+      return 1;
     }
     io.out(
       `queued ${plan.events.length}; the gateway exports them when ` +

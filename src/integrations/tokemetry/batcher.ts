@@ -31,6 +31,13 @@ export interface BatcherConfig {
   token: string;
   batchSize?: number;
   /**
+   * The largest request body, in bytes (Task 127). The events claimed in
+   * one flush are sent in as many requests as it takes. An event that is
+   * larger than the limit on its own is sent alone: it cannot be split,
+   * and the server's answer decides what happens to it.
+   */
+  batchMaxBytes?: number;
+  /**
    * How long an event is retried before it is dead-lettered, counted from
    * when it was queued (or last redriven).
    */
@@ -61,12 +68,19 @@ export interface FlushResult {
 /** Defaults; the config schema (integrations.tokemetry) carries the same. */
 export const BATCHER_DEFAULTS = {
   batchSize: 100,
+  batchMaxBytes: 1_000_000,
   maxAgeMs: 7 * 24 * 60 * 60 * 1000,
   baseBackoffMs: 1000,
   maxBackoffMs: 5 * 60 * 1000,
   claimLeaseMs: DEFAULT_CLAIM_LEASE_MS,
 } as const;
 const DEFAULTS = BATCHER_DEFAULTS;
+
+// The v2 ingest envelope around the events. Written out so the size of a
+// request is known from the sizes of its events.
+const ENVELOPE_OPEN = '{"schema_version":2,"events":[';
+const ENVELOPE_CLOSE = ']}';
+const ENVELOPE_BYTES = ENVELOPE_OPEN.length + ENVELOPE_CLOSE.length;
 
 export class TokemetryBatcher {
   private readonly outbox: TokemetryOutbox;
@@ -84,6 +98,7 @@ export class TokemetryBatcher {
       endpoint: config.endpoint,
       token: config.token,
       batchSize: config.batchSize ?? DEFAULTS.batchSize,
+      batchMaxBytes: config.batchMaxBytes ?? DEFAULTS.batchMaxBytes,
       maxAgeMs: config.maxAgeMs ?? DEFAULTS.maxAgeMs,
       claimLeaseMs: config.claimLeaseMs ?? DEFAULTS.claimLeaseMs,
       baseBackoffMs: config.baseBackoffMs ?? DEFAULTS.baseBackoffMs,
@@ -116,19 +131,51 @@ export class TokemetryBatcher {
     if (records.length === 0) {
       return result;
     }
-    await this.handle(records, now, result);
+    for (const batch of this.bySize(records)) {
+      await this.handle(batch, now, result);
+    }
     return result;
+  }
+
+  /** The event as it is sent, serialized. */
+  private wire(record: OutboxRecord): string {
+    return JSON.stringify(
+      mapToIngest(
+        JSON.parse(record.payload) as CanonicalUsageEvent,
+        this.cfg.mapperConfig,
+      ),
+    );
+  }
+
+  /**
+   * Split claimed records, in order, into batches whose request body
+   * stays within `batchMaxBytes` (Task 127).
+   */
+  private bySize(records: OutboxRecord[]): OutboxRecord[][] {
+    const batches: OutboxRecord[][] = [];
+    let current: OutboxRecord[] = [];
+    let bytes = ENVELOPE_BYTES;
+    for (const record of records) {
+      // One byte for the comma between two events.
+      const size = Buffer.byteLength(this.wire(record), 'utf8') + 1;
+      if (current.length > 0 && bytes + size > this.cfg.batchMaxBytes) {
+        batches.push(current);
+        current = [];
+        bytes = ENVELOPE_BYTES;
+      }
+      current.push(record);
+      bytes += size;
+    }
+    if (current.length > 0) {
+      batches.push(current);
+    }
+    return batches;
   }
 
   private async post(
     records: OutboxRecord[],
   ): Promise<{ status: number; cause?: unknown }> {
-    const events = records.map((r) =>
-      mapToIngest(
-        JSON.parse(r.payload) as CanonicalUsageEvent,
-        this.cfg.mapperConfig,
-      ),
-    );
+    const events = records.map((r) => this.wire(r));
     try {
       const res = await this.transport({
         url: this.cfg.endpoint,
@@ -138,7 +185,7 @@ export class TokemetryBatcher {
           authorization: `Bearer ${this.cfg.token}`,
         },
         // v2 ingest envelope: POST /api/v2/ingest/events (AIPP-13.4).
-        body: JSON.stringify({ schema_version: 2, events }),
+        body: `${ENVELOPE_OPEN}${events.join(',')}${ENVELOPE_CLOSE}`,
       });
       return { status: res.status };
     } catch (cause) {

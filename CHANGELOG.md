@@ -598,6 +598,17 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- `integrations.tokemetry.batchMaxBytes` and `queueMaxBytes` were
+  documented and did nothing (Task 127). Both are enforced now. An
+  export is split into requests of at most `batchMaxBytes`. The outbox
+  stops growing at `queueMaxBytes`: exported rows are removed early, and
+  if that is not enough a new event is refused, counted and reported
+  (a warning in the gateway log, `refused` in `aipp tokemetry status`).
+  Pending and dead rows are never removed to make room; refused requests
+  can be queued again with `aipp tokemetry backfill`.
+- `aipp tokemetry status|dlq|redrive|backfill` and `aipp doctor` read the
+  outbox at `integrations.tokemetry.queuePath` when it is set (Task
+  127). They read the default file whatever the setting said.
 - A session pinned to a model kept its pin after the routing settings
   were changed in a running gateway (Task 119; the reload is from Task
   115). A pin is valid only under the routing settings it was taken

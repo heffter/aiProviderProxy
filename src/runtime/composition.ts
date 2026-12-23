@@ -731,6 +731,16 @@ export function createGatewayRuntime(
     const tk = config.integrations.tokemetry;
     outbox = new TokemetryOutbox({
       path: tk.queuePath ?? join(home, 'tokemetry-outbox.db'),
+      // Task 127: bounded disk use when Tokemetry cannot be reached.
+      maxBytes: tk.queueMaxBytes,
+      onFull: (usedBytes) =>
+        warn(
+          `tokemetry: the outbox is full (${usedBytes} bytes in use, limit ` +
+            `${tk.queueMaxBytes}); new usage events are not queued until ` +
+            'events are exported. aipp tokemetry status shows the count; ' +
+            'aipp tokemetry backfill queues them again from the request ' +
+            'history (integrations.tokemetry.queueMaxBytes)',
+        ),
     });
     closables.push(outbox);
     const box = outbox;
@@ -759,6 +769,7 @@ export function createGatewayRuntime(
           endpoint: joinUrl(tk.baseUrl, INGEST_PATH),
           token,
           batchSize: tk.batchMaxEvents,
+          batchMaxBytes: tk.batchMaxBytes,
           maxAgeMs: tk.retry.maxAgeDays * DAY_MS,
           baseBackoffMs: tk.retry.baseBackoffMs,
           maxBackoffMs: tk.retry.maxBackoffMs,

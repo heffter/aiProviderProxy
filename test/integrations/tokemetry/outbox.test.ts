@@ -113,6 +113,7 @@ describe('retention (Task 103)', () => {
       exported: 3,
       dead: 0,
       expired: 0,
+      refused: 0,
     });
   });
 
@@ -166,6 +167,7 @@ describe('retention (Task 103)', () => {
       exported: 1,
       dead: 0,
       expired: 1,
+      refused: 0,
     });
     // Never delivered: a backfill may still rebuild it from the history.
     expect(outbox.queuedLogicalIds().has('req-dead')).toBe(false);
@@ -285,6 +287,7 @@ describe('an outbox file from before Task 103', () => {
       exported: 1,
       dead: 1,
       expired: 0,
+      refused: 0,
     });
     // Rows without the new timestamps fall back on when they were queued.
     expect(outbox.claimBatch(10, 100).map((r) => r.event_id)).toEqual([

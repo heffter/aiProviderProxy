@@ -48,7 +48,8 @@ Ground rules kept overnight:
 | 116  | Done, in three commits. Each subscription window gets a forecast (holds until its reset, or runs out and when) in `aipp quota status`, the dashboard and `/api/subscription-windows`, from the damped projection the routing already uses; the method was chosen by comparing four on the recorded log, and `aipp window-burn --forecast-check` repeats the comparison. `aipp statusline` prints one line for Claude Code's status line and starts in 0.3 s instead of 1.8 s. An optional desktop notification shows a crossed threshold locally. The 7-day forecast is rough (33 points mean error on two finished windows) and the docs say so. | `acd92d3`, `2e6a794`, `fb5c5f1` |
 | 117  | Done. `aipp mcp` serves `quota_status`, `budget_status` and `route_explain` beside the council. Each runs the command of the same name in-process and returns its text; read-only, free, no network, no gateway needed. | `0e2423c` |
 | 118  | Done. Cache-health monitor per session: share of the prompt read from cache over the last 6 cached requests; alert below 40% (log, alert webhook, optional desktop notification) with the likely cause. Shown in `aipp quota status`, the dashboard and `/api/cache-health`. Defaults set from recorded history. | `764506f` |
-| 119  | Done in three commits. Request override headers (`x-aipp-model`, `x-aipp-cache`, `x-aipp-fallback`, `x-aipp-dynamic`, per request or kept for the session); named routing presets with `aipp preset`, switchable while the gateway runs; session classes in shadow mode with `aipp policy classes`. A stale-pin bug in hot reload found and fixed on the way. Live session-class routing is Task 134. | aeb3a36, a386d6e, (this commit) |
+| 119  | Done in three commits. Request override headers (`x-aipp-model`, `x-aipp-cache`, `x-aipp-fallback`, `x-aipp-dynamic`, per request or kept for the session); named routing presets with `aipp preset`, switchable while the gateway runs; session classes in shadow mode with `aipp policy classes`. A stale-pin bug in hot reload found and fixed on the way. Live session-class routing is Task 134. | aeb3a36, a386d6e, fe83266 |
+| 127  | Done. `integrations.tokemetry.batchMaxBytes` and `queueMaxBytes` are enforced instead of removed: exports are split by request size; a full outbox sheds exported rows, then refuses new events with a count and a warning. The Tokemetry commands and doctor now read the outbox at `queuePath`. | (this commit) |
 
 ## Decisions taken
 
@@ -1435,6 +1436,44 @@ Committed in parts, each with the gate green.
   `routing.sessionClasses.mode` to `shadow`, restart, work for a day,
   run `aipp policy classes`.
 
+### Task 127: Tokemetry size limits
+
+- **Enforced, not removed.** The task allowed either; removing a
+  documented key needed your decision, enforcing did not. Both defaults
+  stay (1 MB a request, 50 MB outbox).
+- **A full outbox refuses the newest event** and never deletes pending
+  or dead rows. This is what the OpenTelemetry Collector's sending queue
+  does by default (new data is rejected and counted when the queue is
+  full). The other common choice, dropping the oldest (Fluent Bit's
+  storage limit), would delete undelivered events silently, which the
+  task forbids. Before refusing, rows that are already exported are
+  removed early: they are finished, and their request ids are kept so a
+  backfill does not send them twice.
+- **A refusal is not silent**: one warning in the gateway log each time
+  the outbox becomes full, a `refused` count in `aipp tokemetry
+  status` and `/api/exporter`. The request itself is not affected.
+- **Refused requests are not lost for good**: they are in the request
+  history, and `aipp tokemetry backfill --apply` queues what the outbox
+  does not have. Limit of that claim: backfill skips subscription
+  requests by design (the collector reports those), and it can only
+  queue what the history still holds.
+- **Size is measured as database pages in use**, not file size: SQLite
+  does not shrink the file after a delete, so file size would keep the
+  outbox "full" forever after one overflow. Measured cost: a 2 kB event
+  takes about 5 kB of pages, so 50 MB holds on the order of 10,000
+  events of that size.
+- **An event larger than `batchMaxBytes` on its own is sent alone.** It
+  cannot be split; the server's answer decides (a validation error
+  dead-letters it as poison, anything else is retried until the age
+  limit).
+- **Bug found on the way, fixed**: the Tokemetry commands and doctor
+  opened the default outbox file and ignored `queuePath`. With a custom
+  path they reported on an empty file. They now read the configured one;
+  an unreadable configuration falls back to the default file so that
+  `status` still answers.
+- `OutboxCounts` and `/api/exporter` gained a `refused` field.
+- Not verified live (no restart).
+
 ## Waiting for the owner
 
 - **Task 119 / 134, session classes.** Shadow mode is built and off.
@@ -1609,11 +1648,9 @@ Committed in parts, each with the gate green.
   205-chunk stream at most, within the spread of the measurements. Numbers
   in `docs/architecture/performance-baseline.md`.
 
-- **Two Tokemetry config keys do nothing** (found in Task 103, not changed):
-  `integrations.tokemetry.batchMaxBytes` and `queueMaxBytes` are in the
-  schema and the docs, and no code reads them. With retention in place the
-  queue is bounded by time, not bytes. Tracked as Task 127: implement or
-  remove; removing a documented key is the owner's call.
+- **Two Tokemetry config keys did nothing** (found in Task 103): settled
+  in Task 127 by enforcing both. Nothing was removed, so no decision is
+  needed from you; see the Task 127 section.
 
 - **Found during Task 97, not fixed there.** (1) Fixed in Task 99: history
   blocks chat cannot carry are now declared as `<type>(dropped)`. (2) Fixed in Task 101: on `/v1/responses`, a `function_call_output` whose

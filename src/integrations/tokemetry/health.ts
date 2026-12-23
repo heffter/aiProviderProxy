@@ -63,6 +63,8 @@ export interface ExporterHealth {
   dead: number;
   /** Dead rows retention removed: events that were never delivered. */
   expired: number;
+  /** Events refused because the outbox was at its size limit (Task 127). */
+  refused: number;
   /** Age of the oldest pending event in ms; undefined when none is pending. */
   oldestPendingAgeMs?: number;
   healthy: boolean;
@@ -89,6 +91,7 @@ export function exporterHealth(
     exported: counts.exported,
     dead: counts.dead,
     expired: counts.expired,
+    refused: counts.refused,
     ...(oldest !== undefined
       ? {
           oldestPendingAgeMs: Math.max(0, (options.now ?? Date.now()) - oldest),
@@ -134,6 +137,12 @@ export function formatExporterHealth(health: ExporterHealth): string {
   }
   if (health.expired > 0) {
     lines.push(`  expired:  ${health.expired} (removed undelivered)`);
+  }
+  if (health.refused > 0) {
+    lines.push(
+      `  refused:  ${health.refused} (the outbox was full; aipp tokemetry ` +
+        'backfill queues them again from the request history)',
+    );
   }
   if (health.metrics) {
     lines.push(

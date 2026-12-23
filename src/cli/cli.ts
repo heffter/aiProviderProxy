@@ -182,7 +182,7 @@ export async function runCli(
     case 'preset':
       return cmdPreset(args, io, file);
     case 'tokemetry':
-      return cmdTokemetry(args, io, deps);
+      return cmdTokemetry(args, io, deps, file);
     case 'policy':
       return args[0] === 'explain'
         ? cmdPolicyExplain(args, io, file)

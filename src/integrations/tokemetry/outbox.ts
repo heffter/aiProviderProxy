@@ -76,6 +76,8 @@ export interface OutboxCounts {
   dead: number;
   /** Dead rows deleted by retention: events that were never delivered. */
   expired: number;
+  /** Events not accepted because the outbox was at its size limit (Task 127). */
+  refused: number;
 }
 
 /** Dead rows grouped by their last error, for the redrive dry run. */
@@ -98,6 +100,28 @@ export interface OutboxOptions {
   database?: Database.Database;
   /** Name of this process in claims; random by default. */
   owner?: string;
+  /**
+   * The size the outbox may grow to, in bytes of database pages in use
+   * (Task 127). At the limit, exported rows are removed early; if that
+   * does not make room, a new event is refused and counted. Pending and
+   * dead rows are never removed to make room. Unlimited when not given.
+   */
+  maxBytes?: number;
+  /**
+   * Called when the outbox starts refusing events, once per time it
+   * becomes full, with the bytes in use.
+   */
+  onFull?: (usedBytes: number) => void;
+}
+
+/** The outbox is at its size limit and did not accept an event (Task 127). */
+export class OutboxFullError extends Error {
+  constructor(usedBytes: number, maxBytes: number) {
+    super(
+      `tokemetry outbox is full: ${usedBytes} bytes in use, limit ${maxBytes}`,
+    );
+    this.name = 'OutboxFullError';
+  }
 }
 
 const SCHEMA = `
@@ -151,13 +175,20 @@ const MIGRATIONS: readonly Migration[] = [
 
 const META_EXPORTED_PURGED = 'exported_purged';
 const META_DEAD_EXPIRED = 'dead_expired';
+const META_REFUSED_FULL = 'refused_full';
 
 export class TokemetryOutbox {
   private readonly db: Database.Database;
   private readonly owner: string;
+  private readonly maxBytes: number | undefined;
+  private readonly onFull: ((usedBytes: number) => void) | undefined;
+  /** Whether the last event was refused; `onFull` fires on the change. */
+  private full = false;
 
   constructor(options: OutboxOptions = {}) {
     this.owner = options.owner ?? randomUUID();
+    this.maxBytes = options.maxBytes;
+    this.onFull = options.onFull;
     if (options.database) {
       this.db = applySqlitePragmas(options.database);
     } else {
@@ -187,13 +218,59 @@ export class TokemetryOutbox {
   }
 
   /**
+   * Bytes of database pages in use. Pages freed by a delete are not
+   * counted: the file does not shrink, but they are reused before it grows.
+   */
+  usedBytes(): number {
+    const row = this.db
+      .prepare(
+        `SELECT (c.page_count - f.freelist_count) * s.page_size AS bytes
+           FROM pragma_page_count() AS c,
+                pragma_freelist_count() AS f,
+                pragma_page_size() AS s`,
+      )
+      .get() as { bytes: number };
+    return row.bytes;
+  }
+
+  /**
+   * Refuse the event when the outbox is at its limit (Task 127). Exported
+   * rows are finished, so they go first, whatever their age; the ids
+   * that keep a backfill from sending them twice are kept.
+   */
+  private requireRoom(now: number): void {
+    const max = this.maxBytes;
+    if (max === undefined) {
+      return;
+    }
+    let used = this.usedBytes();
+    if (used >= max && this.purgeExported(now + 1) > 0) {
+      used = this.usedBytes();
+    }
+    if (used < max) {
+      this.full = false;
+      return;
+    }
+    this.addMeta(META_REFUSED_FULL, 1);
+    if (!this.full) {
+      this.full = true;
+      this.onFull?.(used);
+    }
+    throw new OutboxFullError(used, max);
+  }
+
+  /**
    * Durably commit an event to the outbox (commit-before-export). Returns the
    * row id. Synchronous: with the default storage.sqlite.synchronous=full the
    * commit is on stable storage before the call returns; with the opt-in
    * `normal` it survives a process kill but may be lost on power failure
    * (see src/ops/sqlite.ts).
+   *
+   * @throws OutboxFullError when the outbox is at `maxBytes`; the event
+   *   is counted as refused and not stored.
    */
   enqueue(event: CanonicalUsageEvent, now: number = Date.now()): number {
+    this.requireRoom(now);
     const info = this.db
       .prepare(
         `INSERT INTO outbox_events (event_id, finality, sequence, payload, state, created_at, next_attempt_at)
@@ -321,6 +398,7 @@ export class TokemetryOutbox {
       exported: this.meta(META_EXPORTED_PURGED),
       dead: 0,
       expired: this.meta(META_DEAD_EXPIRED),
+      refused: this.meta(META_REFUSED_FULL),
     };
     for (const row of rows) {
       counts[row.state] += row.n;

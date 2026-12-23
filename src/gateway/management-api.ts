@@ -184,7 +184,14 @@ export class ManagementApi {
     if (path === '/api/exporter') {
       const health = this.deps.outbox
         ? exporterHealth(this.deps.outbox)
-        : { pending: 0, exported: 0, dead: 0, expired: 0, healthy: true };
+        : {
+            pending: 0,
+            exported: 0,
+            dead: 0,
+            expired: 0,
+            refused: 0,
+            healthy: true,
+          };
       return json(200, health);
     }
     if (path === '/api/subscription-windows') {
