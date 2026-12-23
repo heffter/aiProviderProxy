@@ -166,6 +166,8 @@ import {
   type CredentialClass,
 } from '../routing/eligibility.js';
 import type { SubscriptionWindowTracker } from '../ops/subscription/windows.js';
+import { promptShape } from '../ops/cache-health/cache-health.js';
+import type { CacheHealthMonitor } from '../ops/cache-health/monitor.js';
 import { type ShadowRecorder } from '../routing/dynamic-shadow.js';
 import {
   type OverflowDecisionStore,
@@ -327,6 +329,8 @@ export interface GatewayDeps {
    * of every Messages response sent on a subscription credential.
    */
   subscriptionWindows?: SubscriptionWindowTracker;
+  /** Prompt-cache health per session (Task 118), for the dashboard. */
+  cacheHealth?: CacheHealthMonitor;
   /** Dynamic-routing shadow log (Task 68.2); present in shadow and live mode. */
   dynamicShadow?: ShadowRecorder;
   /** Live overflow decisions per session (Task 73); present in live mode. */
@@ -2150,6 +2154,14 @@ export class Gateway {
       },
       { clock: this.deps.clock, genId: this.deps.genId },
     );
+    // Task 118: a fingerprint of the tool list and system prompt, so a
+    // missed prompt cache can be traced to the part that changed.
+    if (this.deps.config.cacheHealth.enabled && ctx.sessionId) {
+      const shape = promptShape(parsed.request.raw);
+      if (shape) {
+        ctx.promptShape = shape;
+      }
+    }
 
     const guard = this.routes.continuationFor(
       'anthropic_messages',

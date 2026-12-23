@@ -30,6 +30,8 @@ export function dashboardHtml(): string {
 <div class="grid" id="summary"></div>
 <h2>Subscription windows</h2>
 <div class="grid" id="windows"></div>
+<h2>Prompt cache</h2>
+<div class="grid" id="cache"></div>
 <h2>Exporter health</h2>
 <div class="grid" id="exporter"></div>
 <h2>Recent requests</h2>
@@ -67,6 +69,17 @@ async function refresh(){
         const bad = p >= warnAt || f.state === 'runs-out' || f.state === 'exhausted';
         return '<div class="card"><div class="n '+(bad?'bad':'ok')+'">'+p+'%</div><div class="l">'+esc(x.window)+' window, '+(f.state === 'reset' ? heading : left+(heading ? ', '+heading : ''))+'</div></div>';
       }).join(''); }).join('');
+    // Task 118: the share of each session's prompt read from cache.
+    const c = await j('/api/cache-health');
+    const causes = { 'idle': 'a break longer than the cache lifetime', 'tools-changed': 'the tool list changed between turns', 'system-changed': 'the system prompt changed between turns', 'new-context': 'a new or compacted conversation', 'model-changed': 'the model changed' };
+    document.getElementById('cache').innerHTML = !c.enabled ? card('prompt cache health', 'off') :
+      c.reports.length === 0 ? card('no cached session lately', '&ndash;') :
+      c.reports.map(function(r){
+        const bad = r.state === 'degraded';
+        const top = Object.keys(r.causes).sort(function(a, b){ return r.causes[b]-r.causes[a]; })[0];
+        const note = bad ? 'not reused'+(causes[top] ? ': '+causes[top] : '') : r.state === 'warming' ? 'too few requests to judge' : 'read from cache';
+        return '<div class="card"><div class="n '+(bad?'bad':'ok')+'">'+Math.round(r.readShare*100)+'%</div><div class="l">'+esc(String(r.sessionId).slice(0,8))+' '+esc(r.model)+', '+note+' ('+esc(r.requests)+' requests)</div></div>';
+      }).join('');
     const e = await j('/api/exporter');
     document.getElementById('exporter').innerHTML =
       card('queue depth', e.pending) +

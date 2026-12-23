@@ -8,6 +8,13 @@
 import { loadConfig, redactError } from '../../config/index.js';
 import { dataFile } from '../../ops/index.js';
 import { existsSync } from 'node:fs';
+import { readHistory } from '../../ops/dashboard/data.js';
+import { DATA_FILES } from '../../ops/trackers/paths.js';
+import {
+  cacheHealthLines,
+  cacheHealthReports,
+  cacheObservation,
+} from '../../ops/cache-health/cache-health.js';
 import { SqliteLedgerStore } from '../../ops/budget/ledger.js';
 import { dailyWindow, hourlyWindow } from '../../ops/budget/index.js';
 import { openDb } from '../../ops/sqlite.js';
@@ -70,6 +77,12 @@ async function readLedgerStatus(): Promise<{
   }
 }
 
+/**
+ * The most history entries `aipp quota status` reads for cache health;
+ * it stops earlier at the first entry older than `activeMinutes`.
+ */
+export const CACHE_HEALTH_HISTORY_REQUESTS = 5000;
+
 export async function cmdQuota(
   args: string[],
   io: CliIO,
@@ -96,6 +109,31 @@ export async function cmdQuota(
         Date.now(),
       )) {
         io.out(line);
+      }
+    }
+    // Task 118: whether each recent session still reads its prompt from the
+    // cache. Also informational; nothing is printed without cached sessions.
+    if (config.cacheHealth.enabled) {
+      const now = Date.now();
+      const history = await readHistory(
+        dataFile(DATA_FILES.history),
+        CACHE_HEALTH_HISTORY_REQUESTS,
+        {
+          dropContent: true,
+          since: now - config.cacheHealth.activeMinutes * 60_000,
+        },
+      );
+      const lines = cacheHealthLines(
+        cacheHealthReports(
+          history.flatMap((entry) => cacheObservation(entry) ?? []),
+          config.cacheHealth,
+          now,
+        ),
+        config.cacheHealth,
+      );
+      if (lines.length > 0) {
+        io.out('');
+        lines.forEach((line) => io.out(line));
       }
     }
     return code;

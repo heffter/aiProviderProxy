@@ -50,6 +50,11 @@ export class RequestContext {
   project?: string;
   machine?: string;
   agentId?: string;
+  /**
+   * Short hashes of the request's tool list and system prompt (Task 118),
+   * for telling why a prompt cache was missed. Never the text itself.
+   */
+  promptShape?: { tools?: string; system?: string };
   streaming: boolean;
   completedWall?: string;
   terminalState?: TerminalState;

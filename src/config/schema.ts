@@ -962,6 +962,31 @@ export const subscriptionWindowsSchema = z
   })
   .passthrough();
 
+/**
+ * Prompt-cache health per session (Task 118): notices a session whose
+ * prompt cache stopped being reused. Token counts only. The defaults are
+ * set from recorded sessions; see docs/cache-health.md.
+ */
+export const cacheHealthSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    /** Requests with a smaller prompt are ignored. */
+    minPromptTokens: z.number().int().min(0).default(20_000),
+    /** Cached requests the cache-read share is taken over. */
+    windowRequests: z.number().int().min(2).max(100).default(6),
+    /** Requests needed before a session is judged. */
+    minRequests: z.number().int().min(1).max(100).default(5),
+    /** Below this share of prompt tokens read from cache, alert. */
+    minReadShare: z.number().gt(0).lt(1).default(0.4),
+    /** Sessions quiet for longer are left out of reports. */
+    activeMinutes: z.number().int().min(1).default(120),
+  })
+  .strict()
+  .refine((c) => c.minRequests <= c.windowRequests, {
+    message: 'minRequests must not be larger than windowRequests',
+    path: ['minRequests'],
+  });
+
 /** Anomaly detection (epic AIPP-11, subtask 11.3): sliding-window heuristics. */
 export const anomalySchema = z
   .object({
@@ -1311,6 +1336,7 @@ export const configSchema = z
       .strict()
       .prefault({}),
     anomaly: anomalySchema.prefault({}),
+    cacheHealth: cacheHealthSchema.prefault({}),
     council: councilSchema.prefault({}),
     contentLog: contentLogSchema.prefault({}),
     logs: logsSchema.prefault({}),

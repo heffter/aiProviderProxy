@@ -108,6 +108,8 @@ import {
   type DesktopNotification,
 } from '../ops/notify/desktop.js';
 import { thresholdNotification } from '../ops/subscription/forecast.js';
+import { cacheAlertText } from '../ops/cache-health/cache-health.js';
+import { CacheHealthMonitor } from '../ops/cache-health/monitor.js';
 import { ConfigWatcher, type ApplyResult } from '../config/watch.js';
 import {
   MetricsRegistry,
@@ -496,6 +498,7 @@ export function createGatewayRuntime(
     (anomalyOn ||
       config.budget.enabled ||
       config.subscriptionWindows.enabled ||
+      config.cacheHealth.enabled ||
       limitBudgetsOn)
   ) {
     alerts = new AlertManager(config.alerts, {
@@ -600,6 +603,33 @@ export function createGatewayRuntime(
         }
       },
     });
+  }
+
+  // --- Prompt-cache health per session (Task 118) ---------------------------
+  let cacheHealth: CacheHealthMonitor | undefined;
+  if (config.cacheHealth.enabled) {
+    cacheHealth = new CacheHealthMonitor({
+      settings: config.cacheHealth,
+      onDegraded: (report) => {
+        const message = cacheAlertText(report);
+        warn(`cache: ${message}`);
+        alerts?.fireCacheHealth({
+          sessionId: report.sessionId,
+          model: report.model,
+          readShare: report.readShare,
+          requests: report.requests,
+          rewrittenTokens: report.rewrittenTokens,
+          message,
+        });
+        if (desktopNotify) {
+          desktopNotify({
+            title: 'aipp: prompt cache not reused',
+            body: message,
+          });
+        }
+      },
+    });
+    sinks.register(cacheHealth);
   }
 
   // --- Per-provider limits (Task 77, config-gated) ---------------------------
@@ -854,6 +884,7 @@ export function createGatewayRuntime(
     outbox,
     budget,
     subscriptionWindows,
+    ...(cacheHealth ? { cacheHealth } : {}),
     ...(providerLimits ? { providerLimits } : {}),
     ...(shadowRecorder ? { dynamicShadow: shadowRecorder } : {}),
     ...(overflowSpend

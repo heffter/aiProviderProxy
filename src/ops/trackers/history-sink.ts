@@ -59,7 +59,30 @@ export interface HistoryEntry {
   sessionId?: string;
   agentId?: string;
   costEstimateUsd?: number;
+  /**
+   * Short hashes of the request's tool list and system prompt (Task 118):
+   * a change between two turns explains a missed prompt cache. Absent when
+   * cache health is off or the request had neither.
+   */
+  promptShape?: { tools?: string; system?: string };
   content?: HistoryContent;
+}
+
+/** The request fingerprint of an event, as a history field (Task 118). */
+function promptShapeOf(
+  event: CanonicalUsageEvent,
+): Pick<HistoryEntry, 'promptShape'> {
+  const raw = event.extra?.promptShape;
+  if (typeof raw !== 'object' || raw === null) {
+    return {};
+  }
+  const { tools, system } = raw as Record<string, unknown>;
+  return {
+    promptShape: {
+      ...(typeof tools === 'string' ? { tools } : {}),
+      ...(typeof system === 'string' ? { system } : {}),
+    },
+  };
 }
 
 export interface HistorySinkOptions {
@@ -126,6 +149,7 @@ export class HistorySink implements UsageEventSink {
       sessionId: event.sessionId,
       agentId: event.agentId,
       costEstimateUsd: event.costEstimateUsd,
+      ...promptShapeOf(event),
     };
 
     if (this.contentLogEnabled && this.getContent) {

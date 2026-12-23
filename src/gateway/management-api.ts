@@ -203,6 +203,15 @@ export class ManagementApi {
         ),
       });
     }
+    if (path === '/api/cache-health') {
+      // Task 118: sessions whose prompt cache is, or is not, being reused.
+      return json(200, {
+        enabled: this.deps.config.cacheHealth.enabled,
+        minReadShare: this.deps.config.cacheHealth.minReadShare,
+        reports:
+          this.deps.cacheHealth?.reports(this.deps.now?.() ?? Date.now()) ?? [],
+      });
+    }
     if (path === '/api/budget') {
       return json(200, this.deps.budget?.getStatus() ?? { enabled: false });
     }

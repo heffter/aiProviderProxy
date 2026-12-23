@@ -52,6 +52,7 @@ describe('AlertManager', () => {
       anomaly: 1,
       breach: 1,
       subscription: 0,
+      cache: 0,
     });
     expect(m.getRecent()[0].type).toBe('anomaly'); // newest first
   });

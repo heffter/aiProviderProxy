@@ -35,6 +35,11 @@ export interface HistoryReadOptions {
    * held in memory as request transcripts.
    */
   dropContent?: boolean;
+  /**
+   * Stop at the first entry older than this time, epoch ms (Task 118). The
+   * log is in time order, so nothing before it is read.
+   */
+  since?: number;
 }
 
 /** Where an entry's content starts; the history sink always writes it last. */
@@ -197,6 +202,12 @@ export async function readHistory(
     (line) => {
       const entry = parseLine(line, dropContent);
       if (entry) {
+        if (
+          options.since !== undefined &&
+          Date.parse(entry.timestamp) < options.since
+        ) {
+          return false;
+        }
         entries.push(entry);
       }
       return entries.length < limit;

@@ -46,7 +46,8 @@ Ground rules kept overnight:
 | 114  | Done, in five commits. One SQLite migration mechanism on `user_version` for all seven stores. Provider adapters share one header lookup, SSE splitter and health probe, and a health check needs a 2xx answer to a request that carries the key. A provider can be defined in config (`providers.<id>.kind: "openai-compatible"`); the routing policy still applies to it. `cli.ts` is split into ten command modules with one option reader; behaviour pinned by 61 argument lists written against the old code first. Dead code decided case by case: one getter removed, `updateConfig` and `healthCheck` kept for Task 115, sixteen test-only exports listed for the owner. Found and fixed a build failure I introduced in Task 109 (`npm run build` exited 2); the gate now checks the production compiler settings. | `ed47478`, `dc4fabf`, `704b0d0`, `73dd178`, `b424ca1` |
 | 115  | Done, in four commits. `GET /readyz` reports whether the gateway can do its work (stores, price snapshot, proxy certificate, outbox). `GET /metrics` gives local metrics in the Prometheus text format, with a cap on the number of series. The running gateway takes valid changes from its configuration file for an allow-list of settings and names the rest as waiting for a restart; an invalid file changes nothing. `aipp doctor` checks the Node.js version, the configuration file, the proxy certificate, the price snapshot's age, unpriced models seen and the outbox, and `--check-providers` asks each provider whether the gateway's own key works. Not tried against the live gateway or real providers: see the Task 115 section. | `3614475`, `ff35aed`, `ca79115`, `140671c` |
 | 116  | Done, in three commits. Each subscription window gets a forecast (holds until its reset, or runs out and when) in `aipp quota status`, the dashboard and `/api/subscription-windows`, from the damped projection the routing already uses; the method was chosen by comparing four on the recorded log, and `aipp window-burn --forecast-check` repeats the comparison. `aipp statusline` prints one line for Claude Code's status line and starts in 0.3 s instead of 1.8 s. An optional desktop notification shows a crossed threshold locally. The 7-day forecast is rough (33 points mean error on two finished windows) and the docs say so. | `acd92d3`, `2e6a794`, `fb5c5f1` |
-| 117  | Done. `aipp mcp` serves `quota_status`, `budget_status` and `route_explain` beside the council. Each runs the command of the same name in-process and returns its text; read-only, free, no network, no gateway needed. | (this commit) |
+| 117  | Done. `aipp mcp` serves `quota_status`, `budget_status` and `route_explain` beside the council. Each runs the command of the same name in-process and returns its text; read-only, free, no network, no gateway needed. | `0e2423c` |
+| 118  | Done. Cache-health monitor per session: share of the prompt read from cache over the last 6 cached requests; alert below 40% (log, alert webhook, optional desktop notification) with the likely cause. Shown in `aipp quota status`, the dashboard and `/api/cache-health`. Defaults set from recorded history. | (this commit) |
 
 ## Decisions taken
 
@@ -1283,6 +1284,46 @@ Committed in parts, each with the gate green.
   before; calling it then answers with the reason. I left that alone.
 - Tests stub the network and check that nothing is fetched and no file
   is created in the data directory.
+
+### Task 118: cache-health monitor
+
+- **The rule**: per session and model, the token-weighted share of the
+  prompt read from cache over the last 6 requests that used the cache;
+  below 40% with at least 5 requests is "not reused". Requests under
+  20,000 prompt tokens, and requests that neither read nor wrote the
+  cache, are ignored.
+- **Why these numbers**: I ran the rule over your recorded history first
+  (5,045 subscription requests, two long sessions). Healthy main-model
+  streams sit at 99%. Single misses are normal (9 in about 2,300; breaks
+  over an hour, subagents starting). The lowest healthy 6-request share
+  was 0.45, once; a 0.5 floor would have alerted falsely once, 0.4 never.
+  A simulated broken cache alerts on the fourth request (1.0 to 1.4M
+  tokens rewritten by then). Details in docs/cache-health.md.
+- **Caveat**: one user, two sessions, and no real broken cache in the
+  data. The defaults are a starting point.
+- **Weighted share instead of "N misses in a row"**: parallel subagents
+  starting cold produce several small misses in a row in a healthy
+  session. Weighting by tokens keeps those from alerting.
+- **Cause, from metadata**: the gateway now takes two 12-character
+  hashes per Messages request (tools, system prompt) and stores them in
+  history.jsonl as `promptShape`. This is new stored metadata; it is a
+  hash, not text, and it is not exported to Tokemetry (tested). If you
+  would rather not store it, `cacheHealth.enabled: false` turns the
+  fingerprint off together with the monitor. Say so if you want a
+  separate switch.
+- **Known limit**: subagents share the parent's session id and no agent
+  id reaches the gateway (none of 2,655 recorded requests has one), so
+  "the system prompt changed between turns" can also mean two
+  conversations taking turns. The doc says so.
+- **Notification**: reuses the desktop notification switch of the
+  subscription windows instead of adding a second one.
+- **Not hot-reloadable**: a change to `cacheHealth` needs a restart (it
+  is reported as pending). `aipp quota status` reads it each run.
+- **On by default.** It costs two hashes per request and one small sink.
+- Checked against the real data dir with a scratch build: `quota status`
+  showed this session at 99% read from cache, in 2.2 s.
+- Not verified live in the running gateway (no restart): the alert, the
+  dashboard card and `/api/cache-health`.
 
 ## Waiting for the owner
 

@@ -15,7 +15,8 @@ import { dataFile } from '../trackers/paths.js';
 import type { AnomalyDetail } from '../anomaly/detector.js';
 
 /** A kind of alert. */
-export type AlertType = 'threshold' | 'anomaly' | 'breach' | 'subscription';
+export type AlertType =
+  'threshold' | 'anomaly' | 'breach' | 'subscription' | 'cache';
 
 /** Alert severity. */
 export type AlertSeverity = 'info' | 'warning' | 'critical';
@@ -192,6 +193,27 @@ export class AlertManager {
   }
 
   /**
+   * Fire a cache-health alert (Task 118): a session's prompt cache stopped
+   * being reused. The caller raises it once per episode; the session and
+   * model are in the dedup key, so two sessions alert separately.
+   */
+  fireCacheHealth(a: {
+    sessionId: string;
+    model: string;
+    readShare: number;
+    requests: number;
+    rewrittenTokens: number;
+    message: string;
+  }): Alert | null {
+    const key = `cache:${a.sessionId}:${a.model}`;
+    if (!this.config.enabled || this.isDuplicate(key)) {
+      return null;
+    }
+    const { message, ...data } = a;
+    return this.createAlert('cache', message, 'warning', data);
+  }
+
+  /**
    * Fire a per-provider budget alert (Task 77). The tracker raises each
    * provider, period and threshold once; the period is in the dedup key, so
    * a new period alerts again.
@@ -269,6 +291,7 @@ export class AlertManager {
       anomaly: 0,
       breach: 0,
       subscription: 0,
+      cache: 0,
     };
     const rows = this.db
       .prepare('SELECT type, COUNT(*) AS c FROM alerts GROUP BY type')

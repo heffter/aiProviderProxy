@@ -465,6 +465,23 @@ global default it names. Unknown keys are rejected.
 See [provider-limits.md](provider-limits.md) and
 [subscription-windows.md](subscription-windows.md).
 
+## `cacheHealth`
+
+Prompt-cache health per session (Task 118): notices a session whose
+prompt cache stopped being reused, from token counts. Unknown keys are
+rejected.
+
+| Field                         | Default | Meaning                                                               |
+| ----------------------------- | ------- | --------------------------------------------------------------------- |
+| `cacheHealth.enabled`         | `true`  | Follow cache health and take request fingerprints.                    |
+| `cacheHealth.minPromptTokens` | `20000` | Requests with a smaller prompt are ignored.                           |
+| `cacheHealth.windowRequests`  | `6`     | Cached requests the cache-read share is taken over (2-100).           |
+| `cacheHealth.minRequests`     | `5`     | Requests needed before a session is judged; at most `windowRequests`. |
+| `cacheHealth.minReadShare`    | `0.4`   | Below this share of prompt tokens read from cache, alert.             |
+| `cacheHealth.activeMinutes`   | `120`   | Sessions quiet for longer are left out of reports.                    |
+
+See [cache-health.md](cache-health.md).
+
 ## `anomaly`
 
 Anomaly detection: sliding-window heuristics for velocity spikes, repetition

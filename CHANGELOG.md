@@ -6,6 +6,16 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Prompt-cache health per session (Task 118): aipp notices a session
+  whose prompt cache stopped being reused, which drains a subscription
+  window several times faster. `aipp quota status` and the dashboard
+  show the share of each session's prompt read from cache; a session
+  that falls below `cacheHealth.minReadShare` raises one alert (log,
+  alert webhook, optional desktop notification) with the likely cause.
+  Token counts only. New `cacheHealth` settings, on by default; new
+  `GET /api/cache-health`; history entries carry `promptShape`, two
+  short hashes of the request's tools and system prompt. See
+  docs/cache-health.md.
 - `aipp mcp` serves three read-only status tools beside the council
   (Task 117): `quota_status` (budget and subscription windows with their
   forecast), `budget_status` and `route_explain` (where a request for a

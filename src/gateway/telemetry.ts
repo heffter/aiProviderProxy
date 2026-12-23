@@ -80,6 +80,8 @@ export class Telemetry {
           }
         : { inputTokens: null, outputTokens: null },
       provenance: usage ? (input.provenance ?? 'observed') : 'uncertain',
+      // Task 118: the request's fingerprint, for cache-health causes.
+      ...(ctx.promptShape ? { extra: { promptShape: ctx.promptShape } } : {}),
     });
     try {
       if (kind === 'attempt') {

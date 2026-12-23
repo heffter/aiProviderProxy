@@ -90,6 +90,10 @@ Below the budget it shows the subscription plan's own windows (5-hour and
 response, with a forecast of where each window is heading (Task 116). They are informational and do not change the exit code. See
 [subscription-windows.md](subscription-windows.md).
 
+Below the windows it lists the sessions active lately with the share of
+their prompt read from the prompt cache, and marks a session whose cache
+is not being reused (Task 118). See [cache-health.md](cache-health.md).
+
 ## `aipp statusline`
 
 One line with the subscription windows, the model of the newest request

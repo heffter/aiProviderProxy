@@ -11,6 +11,7 @@ const H = 3_600_000;
 /** Run the page's script with the given API answers; returns the elements. */
 async function render(
   windows: unknown,
+  cache: unknown = { enabled: false, reports: [] },
 ): Promise<Record<string, { innerHTML: string }>> {
   const script = /<script>([\s\S]*)<\/script>/.exec(dashboardHtml())?.[1];
   if (script === undefined) {
@@ -27,6 +28,7 @@ async function render(
       totalOutputTokens: 0,
     },
     '/api/subscription-windows': windows,
+    '/api/cache-health': cache,
     '/api/exporter': { pending: 0, exported: 0, dead: 0, healthy: true },
     '/api/runs': [],
   };
@@ -122,5 +124,61 @@ describe('dashboard: subscription window cards', () => {
       (await render({ enabled: true, thresholds: [80], snapshots: [] })).windows
         .innerHTML,
     ).toContain('no reading yet');
+  });
+});
+
+describe('dashboard: prompt cache cards (Task 118)', () => {
+  const windows = { enabled: false, thresholds: [], snapshots: [] };
+  const report = (over: Record<string, unknown>) => ({
+    sessionId: 'sess-0001-abcd',
+    model: 'claude-fable-5-2',
+    state: 'healthy',
+    requests: 6,
+    readShare: 0.987,
+    causes: {},
+    ...over,
+  });
+
+  it('shows the share read from cache per session, and marks a broken one', async () => {
+    const page = await render(windows, {
+      enabled: true,
+      reports: [
+        report({
+          state: 'degraded',
+          readShare: 0.12,
+          causes: { 'new-context': 1, 'tools-changed': 4 },
+        }),
+        report({ sessionId: 'sess-0002', model: 'claude-opus-5-5' }),
+        report({ sessionId: 'sess-0003', state: 'warming', requests: 2 }),
+        report({ state: 'degraded', readShare: 0, causes: { unknown: 5 } }),
+      ],
+    });
+    const cards = page.cache.innerHTML.split('<div class="card">').slice(1);
+    expect(cards).toHaveLength(4);
+    expect(cards[0]).toContain('class="n bad">12%');
+    expect(cards[0]).toContain(
+      'sess-000 claude-fable-5-2, not reused: the tool list changed between turns (6 requests)',
+    );
+    expect(cards[1]).toContain('class="n ok">99%');
+    expect(cards[1]).toContain('sess-000 claude-opus-5-5, read from cache');
+    expect(cards[2]).toContain('too few requests to judge (2 requests)');
+    // No cause visible: the card says only that the cache is not reused.
+    expect(cards[3]).toContain('claude-fable-5-2, not reused (6 requests)');
+  });
+
+  it('escapes what a client chose', async () => {
+    const page = await render(windows, {
+      enabled: true,
+      reports: [report({ sessionId: '<b>x</b>', model: '<i>m</i>' })],
+    });
+    expect(page.cache.innerHTML).not.toContain('<b>');
+    expect(page.cache.innerHTML).not.toContain('<i>');
+  });
+
+  it('says when it is off or has nothing to show', async () => {
+    expect((await render(windows)).cache.innerHTML).toContain('off');
+    expect(
+      (await render(windows, { enabled: true, reports: [] })).cache.innerHTML,
+    ).toContain('no cached session lately');
   });
 });
