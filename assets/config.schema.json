@@ -124,6 +124,23 @@
           "minimum": 0,
           "maximum": 3600
         },
+        "configReload": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            },
+            "pollSeconds": {
+              "default": 5,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            }
+          },
+          "additionalProperties": false
+        },
         "readiness": {
           "default": {},
           "type": "object",

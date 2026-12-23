@@ -83,6 +83,22 @@ export const serverSchema = z
      * signal ends the wait early.
      */
     shutdownGraceSeconds: z.number().int().min(0).max(3600).default(30),
+    /**
+     * Apply changes to the configuration file while the gateway runs
+     * (Task 115). Only the settings that can change under a running
+     * process are applied; the others are reported and wait for a
+     * restart. See docs/configuration.md, "Changing settings without a
+     * restart".
+     */
+    configReload: z
+      .object({
+        /** Watch the file. Off: every change needs a restart. */
+        enabled: z.boolean().default(true),
+        /** Seconds between checks of the file. */
+        pollSeconds: z.number().int().min(1).max(3600).default(5),
+      })
+      .strict()
+      .prefault({}),
     /** What `GET /readyz` reports (Task 115). */
     readiness: z
       .object({

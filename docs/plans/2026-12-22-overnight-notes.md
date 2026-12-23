@@ -1092,6 +1092,39 @@ Committed in parts, each with the gate green.
   - "Queue depth" is the queue of each local tracker and the Tokemetry
     outbox; the gateway has no request queue.
   - Counters start at zero with each start. Nothing is persisted.
+- **Config hot reload.** The gateway polls its file, validates it as at
+  start and applies what can change under a running process. Decisions:
+  - **An allow-list, not "everything".** Only settings that are read per
+    request, or that a subsystem takes through `updateConfig`, apply at
+    once (the list is in docs/configuration.md). Ports, the access token,
+    providers and keys, the proxy, Tokemetry, storage, the webhook URL,
+    metrics and logs are bound at start; they keep their running value
+    and the log names them as waiting for a restart. A new setting is
+    restart-only until someone adds it to the list, so nothing is ever
+    applied half-way by accident.
+  - **Overflow (`routing.dynamic`) is restart-only on purpose.** Part of
+    it is read per request, but its recorder and stores are built at
+    start, and going from shadow to live is the one switch I did not want
+    to take effect because a file was saved. Same for tool authorization
+    and the policy file. Say if you want any of them hot.
+  - **Provider addresses and the webhook URL can never be hot** as built:
+    the list of private addresses the gateway may connect to is made from
+    the file at start.
+  - **Polling, not `fs.watch`.** `fs.watch` behaves differently per
+    platform and loses a file that an editor replaces on save. One `stat`
+    every 5 s is enough here. The file is read only after it looked the
+    same on two checks, so a half-written save is not read.
+  - **Invalid file: nothing changes**, the reason is logged once per
+    version of the file, and it is read again when corrected.
+  - **Not per-request atomic.** The swap is one step for the process, but
+    a request already running reads new values from its next step on. I
+    judged a per-request copy of the configuration not worth its cost
+    for the settings on the list; it is in the docs.
+  - **On by default.** It only starts working after the gateway has been
+    restarted once on this build. From then on, saving the file is live:
+    worth knowing if you are used to editing it ahead of a restart.
+  - This gave the five `updateConfig` methods their caller (Task 114's
+    dead-code list).
 - **A timing test that failed under load.** The full gate failed once on
   `test/gateway/sse.test.ts` ("does not rescan a long frame"): 1064 ms
   against a limit of 1000 ms, in a file I had not touched; it passed

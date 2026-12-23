@@ -61,6 +61,8 @@ async function defaultStartGateway(
   secureStateFiles(configHome());
   const runtime = createGatewayRuntime(config, {
     warn: (message) => io.err(message),
+    // Task 115: the running gateway takes valid changes from this file.
+    configFile: path,
   });
   const { host, port } = await runtime.listen();
   io.out(`aiproviderproxy gateway listening on http://${host}:${port}`);

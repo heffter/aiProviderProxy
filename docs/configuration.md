@@ -26,6 +26,61 @@ restricted. `aipp doctor` lists any private file other users can read.
 - `aipp config schema` prints the JSON Schema of the file, for editor
   completion. The same schema is shipped as `assets/config.schema.json`.
 
+## Changing settings without a restart
+
+A running gateway watches its configuration file. When you save a change,
+the gateway reads the file again, checks it exactly as at start, and takes
+over the settings that can change under a running process. A restart
+interrupts every client that is talking through the gateway, so this is
+the way to change routing or a budget while you work.
+
+Applied at once:
+
+| Settings | Notes |
+| -------- | ----- |
+| `models.overrides` | |
+| `routing.mode`, `routing.cascade`, `routing.complexity`, `routing.classifier`, `routing.crossProviderCascade` | |
+| `routing.eligibility`, `routing.contentUse`, `routing.dataRegion` | |
+| `routing.retry`, `routing.downgrade`, `routing.continuation`, `routing.cooldown` | Circuit breakers that are open stay open. |
+| `protocols.openaiResponses`, `protocols.chatStreamUsage`, `protocols.chatDefaultMaxTokens` | |
+| `budget.*` except `enabled`, `useTokemetryPricing`, `pricingTtlMinutes`, `unpriced`, `admission` | Limits, thresholds, what happens on a breach. |
+| `alerts.*` except `enabled`, `webhookUrl`, `webhookAllowPrivateNetwork` | |
+| `anomaly.*` and `cache.*` except `enabled` | |
+
+Everything else waits for the next restart, and the gateway keeps the
+value it started with: the address and port, the access token, providers
+with their keys and base URLs, the proxy, Tokemetry, storage, the
+overflow settings under `routing.dynamic`, the policy file, tool
+authorization, metrics and logs. These are bound when the gateway starts
+(a port, an open database, an adapter with its key, the list of addresses
+the gateway may connect to), and half of such a change applied would be
+worse than none.
+
+The gateway says what it did in its log, one line each:
+
+```text
+config: reloaded C:\Users\you\.aiproviderproxy\config.json; applied: routing.mode
+config: these settings differ from ...config.json and take effect at the next restart of the gateway: server.port
+config: ...config.json was not applied, and the gateway keeps running with the configuration it has: <reason>
+```
+
+A file that is not valid JSON, or does not pass the checks, changes
+nothing: the gateway keeps running with the last configuration that was
+valid, and says why once for that version of the file. Correct the file
+and it is read again.
+
+Details:
+
+- The file is checked every `server.configReload.pollSeconds` (default 5)
+  by its modification time and size, and read once it looks the same on
+  two checks in a row, so a save takes up to about 10 seconds to apply.
+- A request that is already running when the change arrives uses the new
+  values from its next step on. Nothing is restarted or cut.
+- The log names the settings that changed. It never shows their values.
+- `server.configReload.enabled: false` turns the watching off. That
+  setting itself needs a restart.
+- The policy file (`policy.json`) is not watched.
+
 ## Credential references
 
 Secrets are never written into the config. A field that takes a credential
@@ -62,6 +117,8 @@ protects.
 | `server.allowedOrigins`         | `[]`          | Browser origins (`scheme://host[:port]`) allowed to call the gateway. A request carrying any other `Origin` than the gateway's own is refused with 403.                                                        |
 | `server.requireJsonContentType` | `true`        | POST requests must send `content-type: application/json`; anything else is refused with 415.                                                                                                                   |
 | `server.shutdownGraceSeconds`   | `30`          | How long a stopping gateway waits for running requests before it cuts them (0-3600). `0` cuts at once. A second stop signal ends the wait. See [operator.md](operator.md#stopping-and-restarting-the-gateway). |
+| `server.configReload.enabled`    | `true`        | Watch the configuration file and apply valid changes while the gateway runs. See [Changing settings without a restart](#changing-settings-without-a-restart). |
+| `server.configReload.pollSeconds` | `5`           | Seconds between checks of the file (1-3600). |
 | `server.readiness.certificateWarnDays` | `14`   | `/readyz` warns when the Claude Code proxy's certificate ends within this many days (0-3650). An expired certificate makes the gateway not ready. See [operator.md](operator.md#health-and-readiness). |
 | `server.readiness.outboxPendingWarn`   | `10000` | `/readyz` warns when more events than this wait in the Tokemetry outbox. Dead-lettered events warn at any count. |
 

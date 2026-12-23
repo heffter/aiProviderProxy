@@ -6,6 +6,16 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- The running gateway takes changes from its configuration file (Task 115).
+  The file is checked every `server.configReload.pollSeconds` (5), fully
+  validated, and the settings that can change under a running process are
+  applied: model overrides, the routing mode and tables, eligibility,
+  content-use and data-region records, retry, downgrade and cooldown
+  settings, three protocol settings, and the budget, alert, anomaly and
+  cache settings other than their on/off switches. Every other change is
+  named in the log and waits for a restart. A file that is not valid
+  changes nothing, and the gateway says why. On by default;
+  `server.configReload.enabled: false` turns it off.
 - `GET /metrics` (Task 115): requests and errors by surface and outcome,
   attempts and tokens by provider, durations and time to first token as
   histograms, active requests, open circuit breakers, tracker queues and

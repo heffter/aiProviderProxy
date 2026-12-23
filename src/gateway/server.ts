@@ -62,6 +62,7 @@ import {
   backoffDelayMs,
   shouldPreStreamRetry,
   CooldownManager,
+  type CooldownConfig,
   type OpenBreaker,
   type CooldownBlock,
   type CooldownTarget,
@@ -258,6 +259,20 @@ export interface GatewayResponse {
    * time-to-first-token. Consumed at most once.
    */
   stream?: AsyncIterable<string>;
+}
+
+/** The circuit-breaker settings of a configuration. */
+function cooldownSettings(config: Config): Partial<CooldownConfig> {
+  const cd = config.routing.cooldown;
+  return {
+    enabled: cd.enabled,
+    allowedFails: cd.allowedFails,
+    windowSeconds: cd.windowSeconds,
+    cooldownSeconds: cd.cooldownSeconds,
+    rateLimitSeconds: cd.rateLimitSeconds,
+    maxRetryAfterSeconds: cd.maxRetryAfterSeconds,
+    minFailureRatio: cd.minFailureRatio,
+  };
 }
 
 export interface GatewayDeps {
@@ -766,21 +781,9 @@ export class Gateway {
     this.toolAuthorizer =
       deps.toolAuthorizer ?? new ToolAuthorizer(deps.config.tools);
     this.routes = new RoutePlanner(deps);
-    const cd = deps.config.routing.cooldown;
     this.cooldown =
       deps.cooldown ??
-      new CooldownManager(
-        {
-          enabled: cd.enabled,
-          allowedFails: cd.allowedFails,
-          windowSeconds: cd.windowSeconds,
-          cooldownSeconds: cd.cooldownSeconds,
-          rateLimitSeconds: cd.rateLimitSeconds,
-          maxRetryAfterSeconds: cd.maxRetryAfterSeconds,
-          minFailureRatio: cd.minFailureRatio,
-        },
-        { now: deps.now },
-      );
+      new CooldownManager(cooldownSettings(deps.config), { now: deps.now });
     this.accessToken = resolveSecret(deps.config.server.accessToken);
     this.telemetry = new Telemetry(deps, this.cooldown);
     this.management = new ManagementApi({
@@ -4044,6 +4047,19 @@ export class Gateway {
   /** Start a node:http server bound to the configured host/port. */
   listen(): Promise<{ host: string; port: number }> {
     return this.front.listen();
+  }
+
+  /**
+   * Run with another configuration from now on (Task 115). The caller
+   * decides what may change under a running gateway (see
+   * `planReload`); this swaps the configuration every part of the gateway
+   * reads per request, in one step, and gives the circuit breakers their
+   * new settings. Open breakers stay open. A request that is in flight
+   * reads the new values from its next step on.
+   */
+  applyConfig(config: Config): void {
+    this.deps.config = config;
+    this.cooldown.updateConfig(cooldownSettings(config));
   }
 
   /** The circuit breakers that are open now (Task 115). */

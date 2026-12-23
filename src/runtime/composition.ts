@@ -24,7 +24,7 @@
 
 import { join } from 'node:path';
 
-import { configHome, type Config } from '../config/index.js';
+import { configHome, loadConfig, type Config } from '../config/index.js';
 import { isLoopbackHost } from '../config/loader.js';
 import { resolveCredential, resolveSecret } from '../config/credentials.js';
 import { configureSqlite } from '../ops/sqlite.js';
@@ -102,6 +102,8 @@ import {
   type ProxyState,
   type ReadinessProbe,
 } from '../ops/readiness/readiness.js';
+import { planReload } from '../config/reload.js';
+import { ConfigWatcher, type ApplyResult } from '../config/watch.js';
 import {
   MetricsRegistry,
   MetricsSink,
@@ -164,6 +166,12 @@ export interface RuntimeOptions {
   warn?: (message: string) => void;
   /** Start the Claude Code proxy with the gateway (default true; tests off). */
   startProxy?: boolean;
+  /**
+   * The file the configuration was loaded from (Task 115). When given and
+   * `server.configReload.enabled` is on, a serving runtime watches it and
+   * applies valid changes through {@link GatewayRuntime.reload}.
+   */
+  configFile?: string;
 }
 
 /** A composed, lifecycle-owning gateway ready to serve and shut down cleanly. */
@@ -176,6 +184,13 @@ export interface GatewayRuntime {
   readonly outbox?: TokemetryOutbox;
   /** Bind the HTTP listener. Resolves with the bound host/port. */
   listen(): Promise<{ host: string; port: number }>;
+  /**
+   * Take over what can change under a running gateway from another
+   * configuration (Task 115), and say what was applied and what waits for
+   * a restart. The configuration must be valid (as `loadConfig` returns
+   * it); nothing is applied half-way.
+   */
+  reload(next: Config): ApplyResult;
   /**
    * Orderly shutdown (Task 105): refuse new requests, wait up to
    * `server.shutdownGraceSeconds` for the running ones, cut what is left,
@@ -314,6 +329,11 @@ export function createGatewayRuntime(
     maxBytes: config.contentLog.maxBytes,
   };
   let pruneTimer: ReturnType<typeof setInterval> | undefined;
+  // Task 115: the configuration in effect. It starts as the one given and
+  // changes only through reload().
+  let running: Config = config;
+  let configWatcher: ConfigWatcher | undefined;
+  let anomalyDetector: AnomalyDetector | undefined;
   let pruning: Promise<unknown> | undefined;
   // Task 113: the other JSON-lines logs share one retention (`logs`).
   // They hold no content to strip, so past the size cap the oldest entries
@@ -617,6 +637,7 @@ export function createGatewayRuntime(
   // --- Anomaly detection (needs alerts) -------------------------------------
   if (anomalyOn && alerts) {
     const detector = new AnomalyDetector(config.anomaly, { now });
+    anomalyDetector = detector;
     sinks.register(new AnomalyAlertSink(detector, alerts, pricing));
   }
 
@@ -971,7 +992,34 @@ export function createGatewayRuntime(
         pruneTimer.unref?.();
       }
       await startProxy(bound.host, bound.port);
+      if (
+        options.configFile &&
+        config.server.configReload.enabled &&
+        !configWatcher
+      ) {
+        configWatcher = new ConfigWatcher({
+          path: options.configFile,
+          pollMs: config.server.configReload.pollSeconds * 1000,
+          load: (path) => loadConfig(path),
+          apply: (next) => runtime.reload(next),
+          log: warn,
+        });
+        configWatcher.start();
+      }
       return bound;
+    },
+    reload(next) {
+      const plan = planReload(running, next);
+      if (plan.applied.length > 0) {
+        // No await from here to the end: the parts change together.
+        running = plan.effective;
+        gateway.applyConfig(running);
+        budget?.updateConfig(running.budget);
+        alerts?.updateConfig(running.alerts);
+        anomalyDetector?.updateConfig(running.anomaly);
+        cache?.updateConfig(running.cache);
+      }
+      return { applied: plan.applied, pending: plan.pending };
     },
     stop(options = {}) {
       if (options.force) {
@@ -1063,6 +1111,7 @@ export function createGatewayRuntime(
     if (pruneTimer) {
       clearInterval(pruneTimer);
     }
+    configWatcher?.stop();
     // A running prune finishes its rewrite before the sinks drain; it can
     // take a minute on a large log, so say why shutdown waits.
     if (pruning) {
