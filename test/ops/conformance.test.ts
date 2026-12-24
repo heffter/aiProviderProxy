@@ -105,6 +105,55 @@ describe('what is known of a model', () => {
     }
   });
 
+  it('sends the tool check of a Responses-only model as a Messages request', async () => {
+    const seen: ProbeRequest[] = [];
+    const chat = goodHandler(seen);
+    const answer = (body: unknown) =>
+      probeTarget({
+        model: 'm',
+        maxTokens: 16,
+        timeoutMs: 1000,
+        traits: {
+          limitField: 'max_completion_tokens',
+          toolSurface: 'messages',
+        },
+        handle: (r) => {
+          if (r.url !== '/v1/messages') return chat(r);
+          seen.push(r);
+          return Promise.resolve({ status: 200, body: JSON.stringify(body) });
+        },
+      }).then((checks) => checks.find((c) => c.check === 'tool_call'));
+    const use = (over: object) => ({
+      content: [
+        { type: 'text', text: 'ok' },
+        {
+          type: 'tool_use',
+          name: PROBE_TOOL,
+          input: { status: 'ok' },
+          ...over,
+        },
+      ],
+    });
+    expect(await answer(use({}))).toMatchObject({ ok: true });
+    const sent = seen.find((r) => r.url === '/v1/messages');
+    const body = JSON.parse(sent?.body ?? '{}') as Record<string, unknown>;
+    expect(body).toMatchObject({
+      max_tokens: 16,
+      tools: [{ name: PROBE_TOOL, input_schema: { type: 'object' } }],
+      tool_choice: { type: 'tool', name: PROBE_TOOL },
+    });
+    expect(body).not.toHaveProperty('max_completion_tokens');
+    for (const bad of [
+      {},
+      { content: [] },
+      use({ name: 'other' }),
+      use({ input: {} }),
+      use({ input: 'x' }),
+    ]) {
+      expect(await answer(bad)).toMatchObject({ ok: false });
+    }
+  });
+
   it('is asked for when a run is planned and when it is made', async () => {
     const priced: unknown[] = [];
     const { svc, seen } = service({

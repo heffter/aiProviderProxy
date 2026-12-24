@@ -42,7 +42,7 @@ Four requests per model, on the Chat Completions surface:
 | `completion`  | HTTP 200 with text.                                                                          |
 | `usage`       | That same answer counts both prompt and completion tokens.                                   |
 | `streaming`   | Chunks with text and a finish reason. A missing closing `[DONE]` is noted.                                  |
-| `tool_call`   | A forced tool call names the tool and has a JSON object as arguments. Not asked of a model the catalogue lists without tools.                        |
+| `tool_call`   | A forced tool call names the tool and has a JSON object as arguments. Not asked of a model the catalogue lists without tools. For OpenAI models that take tools through the Responses API only, it is sent as a Messages request, the route their tool traffic takes.                        |
 | `error_shape` | A temperature of -1 is refused with a 4xx that says what was wrong.     |
 
 The prompt is fixed; no session content is sent. The response cache and
@@ -81,4 +81,5 @@ check that keeps failing is not raised again.
 
 - The probe goes through the gateway, so a failure can come from the
   provider or from the gateway's own translation.
-- Only the Chat Completions surface is probed.
+- Only the Chat Completions surface is probed, except for the tool check of
+  such OpenAI models.

@@ -70,6 +70,12 @@ export interface ProbeTraits {
   limitField?: 'max_tokens' | 'max_completion_tokens';
   /** False when the model is known to take no tools: it is not asked. */
   tools?: boolean;
+  /**
+   * The surface the tool check uses. `messages` for a model that takes
+   * tools through the Responses API only: the gateway sends a Messages
+   * request there, which is the route its tool traffic really takes.
+   */
+  toolSurface?: 'chat' | 'messages';
 }
 
 /** The request bodies of one target. */
@@ -112,6 +118,24 @@ export function probeBodies(
     ],
     tool_choice: { type: 'function', function: { name: PROBE_TOOL } },
   };
+  if (traits.toolSurface === 'messages') {
+    const fn = toolCall.tools[0].function;
+    Object.assign(toolCall, {
+      tools: [
+        {
+          name: fn.name,
+          description: fn.description,
+          input_schema: fn.parameters,
+        },
+      ],
+      tool_choice: { type: 'tool', name: PROBE_TOOL },
+    });
+    // The Messages name of the limit; the gateway renames it for OpenAI.
+    delete (toolCall as Record<string, unknown>)[
+      traits.limitField ?? 'max_tokens'
+    ];
+    Object.assign(toolCall, { max_tokens: maxTokens });
+  }
   return {
     completion: { ...base, messages },
     streaming: { ...base, messages, stream: true },
@@ -283,6 +307,30 @@ export function judgeToolCall(status: number, body: string): Verdict {
   return { ok: true, detail: 'called the tool with JSON arguments' };
 }
 
+/** The same on the Messages surface: a `tool_use` block with an object. */
+export function judgeMessagesToolCall(status: number, body: string): Verdict {
+  if (status !== 200) {
+    return { ok: false, detail: refused(status, body) };
+  }
+  const content = record(parse(body))?.content;
+  const call = (Array.isArray(content) ? content : [])
+    .map(record)
+    .find((block) => block?.type === 'tool_use');
+  if (!call) {
+    return { ok: false, detail: 'the answer has no tool call' };
+  }
+  if (call.name !== PROBE_TOOL) {
+    return { ok: false, detail: 'the tool call names another tool' };
+  }
+  if (
+    !record(call.input) ||
+    Object.keys(record(call.input) ?? {}).length === 0
+  ) {
+    return { ok: false, detail: 'the tool call has no arguments' };
+  }
+  return { ok: true, detail: 'called the tool, on the Messages surface' };
+}
+
 /**
  * A refused request: a 4xx that says what was wrong, as an error object with
  * a message or as plain text. Providers differ in the other fields.
@@ -370,6 +418,7 @@ export async function probeTarget(
   };
   const send = async (
     body: Record<string, unknown>,
+    url = '/v1/chat/completions',
   ): Promise<
     | { status: number; text: string; latencyMs: number }
     | { failure: string; latencyMs: number }
@@ -380,7 +429,7 @@ export async function probeTarget(
         options
           .handle({
             method: 'POST',
-            url: '/v1/chat/completions',
+            url,
             headers: { ...headers },
             body: JSON.stringify(body),
           })
@@ -430,7 +479,12 @@ export async function probeTarget(
   judged('usage', completion, judgeUsage, false);
   judged('streaming', await send(bodies.streaming), judgeStreaming);
   if (bodies.toolCall) {
-    judged('tool_call', await send(bodies.toolCall), judgeToolCall);
+    const viaMessages = options.traits?.toolSurface === 'messages';
+    judged(
+      'tool_call',
+      await send(bodies.toolCall, viaMessages ? '/v1/messages' : undefined),
+      viaMessages ? judgeMessagesToolCall : judgeToolCall,
+    );
   }
   judged('error_shape', await send(bodies.errorShape), judgeErrorShape);
   return results;

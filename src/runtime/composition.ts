@@ -64,6 +64,8 @@ import { estimateChat } from '../gateway/openai-endpoints.js';
 import { ratesFor } from '../ops/pricing/snapshot.js';
 import { registryFromCatalogue } from '../models/catalogue.js';
 import { resolveModel } from '../models/aliases.js';
+import { DEFAULT_RESPONSES_MODELS } from '../config/schema.js';
+import { usesResponsesApi } from '../gateway/responses-bridge.js';
 import {
   CATALOGUE_FILE,
   catalogueInEffect,
@@ -1007,6 +1009,15 @@ export function createGatewayRuntime(
         const adapter = resolved && registry.get(resolved.provider);
         return {
           limitField: adapter?.chatMaxTokensField,
+          toolSurface:
+            resolved?.provider === 'openai' &&
+            usesResponsesApi(
+              resolved.model,
+              config.providers.openai?.responsesModels ??
+                DEFAULT_RESPONSES_MODELS,
+            )
+              ? 'messages'
+              : 'chat',
           tools:
             !resolved ||
             modelRegistry.find(resolved.provider, resolved.model)?.capabilities
