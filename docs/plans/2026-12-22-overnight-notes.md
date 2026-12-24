@@ -1737,8 +1737,9 @@ Committed in parts, each with the gate green.
   answer takes and changes nothing a client can see. None of the work since
   Task 115 has run in the live gateway yet. I would restart and use that
   first, so that a fault can be traced to one change.
-- **Task 121** (operating-system credential store) decides where provider
-  keys are kept. It is low priority, and the choice is the owner's.
+- **Task 121** (operating-system credential store): cancelled by the owner on
+  2026-12-24. Any program running as the owner could ask the store for the
+  keys as well, and the file is readable by the owner only.
 
 ### Task 129: several keys per provider (2026-12-24)
 
