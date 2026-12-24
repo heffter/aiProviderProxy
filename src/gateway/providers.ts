@@ -58,6 +58,8 @@ export interface ProviderEntryConfig {
   capabilities?: Partial<ProviderCapabilities>;
   /** `providers.<id>.credentialMode` (Task 33). */
   credentialMode?: 'configured' | 'client-passthrough';
+  /** Further API keys by label (Task 129). */
+  accounts?: Record<string, { credential: CredentialRef }>;
 }
 
 /**
@@ -159,6 +161,63 @@ export function envWithCredentials(
     merged[keyEnv] = value;
   }
   return merged ?? env;
+}
+
+/** Claude subscription tokens; D-012 forbids holding one as a key. */
+const SUBSCRIPTION_TOKEN = /^sk-ant-oat/;
+
+/**
+ * Register the further accounts of each provider (Task 129): its adapter
+ * once more per account, built from an environment in which only that
+ * provider's key differs. The adapters keep a single way to find a key.
+ * @throws {Error} naming the config path when an account has no usable key.
+ */
+function registerAccounts(
+  registry: ProviderRegistry,
+  env: NodeJS.ProcessEnv,
+  providers: Record<string, ProviderEntryConfig | undefined>,
+  warn: (message: string) => void,
+): void {
+  const keyEnvs = providerKeyEnv(providers);
+  for (const [id, entry] of Object.entries(providers)) {
+    const accounts = Object.entries(entry?.accounts ?? {});
+    if (accounts.length === 0 || registry.disabledIds().has(id)) {
+      continue;
+    }
+    if (!keyEnvs[id] || !registry.has(id)) {
+      warn(
+        `providers.${id}.accounts is set, but "${id}" takes no API key; the accounts are ignored.`,
+      );
+      continue;
+    }
+    // The keys are in `env` already; without the references and accounts
+    // this does not come back here.
+    const plain = Object.fromEntries(
+      Object.entries(providers).map(([name, e]) => [
+        name,
+        e && { ...e, credential: undefined, accounts: undefined },
+      ]),
+    );
+    for (const [label, account] of accounts) {
+      const path = `providers.${id}.accounts.${label}.credential`;
+      const key = resolveCredential(account.credential, env);
+      if (key === undefined || key === '') {
+        throw new Error(
+          `${path} resolved to an empty value; set what it refers to or remove the account.`,
+        );
+      }
+      if (SUBSCRIPTION_TOKEN.test(key)) {
+        throw new Error(
+          `${path} is a Claude subscription token; an account takes an API key only (D-012).`,
+        );
+      }
+      const own = buildProviderRegistry({
+        env: { ...env, [keyEnvs[id]]: key },
+        providers: plain,
+      });
+      registry.registerAccount(id, label, own.get(id));
+    }
+  }
 }
 
 /**
@@ -302,5 +361,6 @@ export function buildProviderRegistry(
       registry.disable(id);
     }
   }
+  registerAccounts(registry, env, providers, warn);
   return registry;
 }

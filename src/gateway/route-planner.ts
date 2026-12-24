@@ -1487,6 +1487,10 @@ export class RoutePlanner {
 
   /** Ordered account labels for a provider (empty when rotation is unavailable). */
   accountsFor(provider: string): string[] {
-    return this.deps.accountsFor?.(provider) ?? [];
+    return (
+      this.deps.accountsFor?.(provider) ??
+      this.deps.registry.accounts?.(provider) ??
+      []
+    );
   }
 }

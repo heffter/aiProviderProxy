@@ -305,7 +305,9 @@ function cooldownSettings(config: Config): Partial<CooldownConfig> {
 export interface GatewayDeps {
   config: Config;
   registry: {
-    get(id: string): ProviderAdapter;
+    get(id: string, account?: string): ProviderAdapter;
+    /** Accounts of a provider with more than one key (Task 129). */
+    accounts?(id: string): string[];
     has(id: string): boolean;
     /** Providers disabled in config, kept out of fallbacks (Task 24). */
     disabledIds?(): ReadonlySet<string>;
@@ -412,8 +414,8 @@ export interface GatewayDeps {
   contentBuffer?: ContentBuffer;
   /**
    * Ordered account labels available for a provider, used for account
-   * rotation on an auth failure. Defaults to none (no rotation); the runtime
-   * has no setting that names a second account yet (Task 129).
+   * rotation on a rate limit or an auth failure. Defaults to the accounts of
+   * the registry (`providers.<id>.accounts`, Task 129).
    */
   accountsFor?: (provider: string) => string[];
   /** Backoff sleep (injected for deterministic retry tests). */
@@ -713,6 +715,8 @@ export interface RoutingHop {
   provider: string;
   model: string;
   accountLabel?: string;
+  /** The hop was sent with the client's own credential (Task 129). */
+  clientCredential?: boolean;
   /** Model this hop falls back FROM (set for non-primary hops). */
   fallbackFrom?: string;
   /** Why this hop exists (downgrade/reliability/rotation); unset for the primary. */
@@ -1902,6 +1906,9 @@ export class Gateway {
     accountCursor: Map<string, number>,
     admissible: (hop: RoutingHop) => boolean = () => true,
   ): boolean {
+    if (hop.clientCredential) {
+      return false;
+    }
     const accounts = this.routes.accountsFor(hop.provider);
     // Rotation starts after the hop's own account, which a session may have
     // made sticky (Task 38), and wraps until every account was tried once.
@@ -2032,6 +2039,13 @@ export class Gateway {
         requestedProvider: this.routes.requestedProvider(route),
       });
       firstHop = false;
+      // Task 129: the client's own credential is on no account of ours. Its
+      // limits are its own, and it is never swapped for a key the operator
+      // pays for (D-012).
+      hop.clientCredential = hopAuth.credentialClass !== 'configured';
+      if (hop.clientCredential) {
+        hop.accountLabel = undefined;
+      }
       const routingCtx = {
         ...this.routes.hopRouting(route, hop),
         credentialClass: hopAuth.credentialClass,
@@ -2168,7 +2182,7 @@ export class Gateway {
 
       let adapter: ProviderAdapter;
       try {
-        adapter = this.deps.registry.get(hop.provider);
+        adapter = this.deps.registry.get(hop.provider, hop.accountLabel);
       } catch (err) {
         if (err instanceof ProviderRegistryError) {
           const attempt = ctx.startAttempt({

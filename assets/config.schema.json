@@ -395,6 +395,82 @@
                 }
               ]
             },
+            "accounts": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^(?!default$)[a-z0-9][a-z0-9_-]{0,31}$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "credential": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "env"
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "name"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "file"
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "path"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "dotenv"
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "name": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "path",
+                          "name"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "credential"
+                ],
+                "additionalProperties": false
+              }
+            },
             "kind": {
               "type": "string",
               "enum": [
@@ -619,6 +695,82 @@
                   ]
                 }
               ]
+            },
+            "accounts": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^(?!default$)[a-z0-9][a-z0-9_-]{0,31}$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "credential": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "env"
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "name"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "file"
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "path"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "dotenv"
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "name": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "path",
+                          "name"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "credential"
+                ],
+                "additionalProperties": false
+              }
             },
             "kind": {
               "type": "string",
@@ -851,6 +1003,82 @@
                   ]
                 }
               ]
+            },
+            "accounts": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^(?!default$)[a-z0-9][a-z0-9_-]{0,31}$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "credential": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "env"
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "name"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "file"
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "path"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "dotenv"
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "name": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "path",
+                          "name"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "credential"
+                ],
+                "additionalProperties": false
+              }
             },
             "kind": {
               "type": "string",
@@ -1085,6 +1313,82 @@
                 }
               ]
             },
+            "accounts": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^(?!default$)[a-z0-9][a-z0-9_-]{0,31}$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "credential": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "env"
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "name"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "file"
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "path"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "dotenv"
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "name": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "path",
+                          "name"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "credential"
+                ],
+                "additionalProperties": false
+              }
+            },
             "kind": {
               "type": "string",
               "enum": [
@@ -1307,6 +1611,82 @@
                 }
               ]
             },
+            "accounts": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^(?!default$)[a-z0-9][a-z0-9_-]{0,31}$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "credential": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "env"
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "name"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "file"
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "path"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "dotenv"
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "name": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "path",
+                          "name"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "credential"
+                ],
+                "additionalProperties": false
+              }
+            },
             "kind": {
               "type": "string",
               "enum": [
@@ -1528,6 +1908,82 @@
                   ]
                 }
               ]
+            },
+            "accounts": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^(?!default$)[a-z0-9][a-z0-9_-]{0,31}$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "credential": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "env"
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "name"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "file"
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "path"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "dotenv"
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "name": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "path",
+                          "name"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "credential"
+                ],
+                "additionalProperties": false
+              }
             },
             "kind": {
               "type": "string",
@@ -1789,6 +2245,82 @@
                 }
               ]
             },
+            "accounts": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^(?!default$)[a-z0-9][a-z0-9_-]{0,31}$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "credential": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "env"
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "name"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "file"
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "path"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "dotenv"
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "name": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "path",
+                          "name"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "credential"
+                ],
+                "additionalProperties": false
+              }
+            },
             "kind": {
               "type": "string",
               "enum": [
@@ -2040,6 +2572,82 @@
                 ]
               }
             ]
+          },
+          "accounts": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^(?!default$)[a-z0-9][a-z0-9_-]{0,31}$"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "credential": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "env"
+                        },
+                        "name": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "name"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "file"
+                        },
+                        "path": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "path"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "dotenv"
+                        },
+                        "path": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "path",
+                        "name"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "credential"
+              ],
+              "additionalProperties": false
+            }
           },
           "kind": {
             "type": "string",

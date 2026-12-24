@@ -6,6 +6,9 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Several API keys per provider (Task 129): `providers.<id>.accounts`. When
+  one is rate limited or refused, the next is tried before another provider.
+  A request on a subscription or on a client's own key never moves to one.
 - Anomaly detection counts the cost of paid requests only. Requests on a
   subscription were priced at list price, so ordinary work looked like
   rising cost. They still count for the rate and repetition checks.

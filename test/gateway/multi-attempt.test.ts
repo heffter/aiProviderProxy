@@ -355,7 +355,7 @@ describe('a subscription-pinned request is never rotated (Task 59)', () => {
     config.routing.eligibility = [
       {
         provider: 'anthropic',
-        account: 'acct-a',
+        // A client's own credential is on the account `default` (Task 129).
         credential: 'subscription',
         status: 'disallowed',
       },

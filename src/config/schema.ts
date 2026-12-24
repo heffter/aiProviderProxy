@@ -215,6 +215,24 @@ export const providerSchema = z
     baseUrl: z.string().url().optional(),
     credential: credentialRefSchema.optional(),
     /**
+     * Further API keys of the same provider (Task 129), by a label of your
+     * choice. When one key is rate limited or refused, the next is tried
+     * before another provider; `credential` is the account `default` and
+     * goes first. References only, never a key itself. Requests on a
+     * client's own credential or a subscription never use them.
+     */
+    accounts: z
+      .record(
+        z
+          .string()
+          .regex(
+            /^(?!default$)[a-z0-9][a-z0-9_-]{0,31}$/,
+            'an account label is lower-case letters, digits, "-" and "_", at most 32 characters, and not "default"',
+          ),
+        z.object({ credential: credentialRefSchema }).strict(),
+      )
+      .optional(),
+    /**
      * Define a provider that has no adapter of its own (Task 114):
      * `openai-compatible` makes `providers.<id>` a provider that speaks
      * Chat Completions at `baseUrl`, reached as `<id>/<model>`. Needs

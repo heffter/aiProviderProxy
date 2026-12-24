@@ -78,6 +78,51 @@ served by `grok-4.3`, and `grok-4.20` (aipp alias `grok-4.20-beta`) by
 Prices from third-party trackers (September 2026, not on xAI's page):
 grok-4.3 $1.25 in / $2.50 out per million tokens, grok-4.7 $2 / $6.
 
+## Several keys for one provider
+
+A provider can have further API keys, for example a private and a company
+one, or a second one for its separate rate limit:
+
+```json
+{
+  "providers": {
+    "xai": {
+      "credential": { "type": "env", "name": "XAI_API_KEY" },
+      "accounts": {
+        "work": { "credential": { "type": "env", "name": "XAI_WORK_KEY" } }
+      }
+    }
+  },
+  "routing": {
+    "contentUse": [
+      {
+        "provider": "xai",
+        "account": "work",
+        "use": "no-training",
+        "date": "2026-12-24",
+        "reviewer": "me",
+        "evidence": "where you checked this account's terms"
+      }
+    ]
+  }
+}
+```
+
+- `credential` is the account `default` and is used first. When it is rate
+  limited (429) or refused (401, 403), the next account is tried before any
+  other provider, and a limited account is left alone for as long as the
+  provider said.
+- Give a key as a reference, never as text. An empty key, or a Claude
+  subscription token, stops the gateway from starting.
+- **A request on a subscription, or on a client's own key, never moves to an
+  account.** Its limit is its own.
+- Content-use and eligibility records apply per account. A record without
+  `account` covers `default` only, so a further account needs its own (or
+  `"account": "*"`). The built-in records of Anthropic, OpenAI and Bedrock
+  cover every account. `aipp doctor` warns about an account without one.
+- Budgets and `providers.<id>.limits` count all accounts together.
+- Token counting, balance and health checks use the `default` key.
+
 ## Naming models
 
 A client names a model; aipp resolves it to a provider and the provider's

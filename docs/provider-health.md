@@ -116,8 +116,4 @@ above, so the client SDK waits as long as the provider asked.
 
 ## What is not done
 
-- **Several accounts per provider are not configurable yet.** The breaker
-  and the rotation handle accounts, and tests cover them with an injected
-  account list, but the runtime has no setting that names a second account
-  (Task 129). Until then "account" is the kind of credential.
 - **The state is in memory.** A restart forgets every open breaker.

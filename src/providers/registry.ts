@@ -30,6 +30,9 @@ export function normalizeProviderId(id: string): string {
   return id.trim().toLowerCase();
 }
 
+/** The label of the account behind `providers.<id>.credential`. */
+export const DEFAULT_ACCOUNT = 'default';
+
 export class ProviderRegistry {
   private readonly adapters = new Map<string, ProviderAdapter>();
   private readonly aliases = new Map<string, string>();
@@ -38,6 +41,35 @@ export class ProviderRegistry {
   private readonly custom = new Set<string>();
   /** Providers with a configured API key (Task 61.1). */
   private readonly keyed = new Set<string>();
+
+  /** Adapters of a provider's further accounts, by label (Task 129). */
+  private readonly accountAdapters = new Map<
+    string,
+    Map<string, ProviderAdapter>
+  >();
+
+  /**
+   * Register a further account of a provider: the same adapter, built with
+   * that account's key (Task 129).
+   */
+  registerAccount(id: string, label: string, adapter: ProviderAdapter): void {
+    const key = normalizeProviderId(id);
+    const accounts = this.accountAdapters.get(key) ?? new Map();
+    accounts.set(label, adapter);
+    this.accountAdapters.set(key, accounts);
+  }
+
+  /**
+   * The accounts of a provider that has more than its own key, in the order
+   * they are used: `default` (`providers.<id>.credential`) first, when it has
+   * a key. Empty for a provider with a single account.
+   */
+  accounts(id: string): string[] {
+    const further = this.accountAdapters.get(normalizeProviderId(id));
+    return further
+      ? [...(this.hasKey(id) ? [DEFAULT_ACCOUNT] : []), ...further.keys()]
+      : [];
+  }
 
   /** Record that a provider has a configured API key. */
   markKeyed(idOrAlias: string): void {
@@ -132,9 +164,11 @@ export class ProviderRegistry {
 
   /**
    * Look up an adapter by id or alias.
+   * @param account The account whose key it should send; the provider's own
+   *   when absent.
    * @throws {ProviderRegistryError} if unknown -- never falls through.
    */
-  get(idOrAlias: string): ProviderAdapter {
+  get(idOrAlias: string, account?: string): ProviderAdapter {
     const key = normalizeProviderId(idOrAlias);
     const canonical = this.adapters.has(key) ? key : this.aliases.get(key);
     if (!canonical) {
@@ -147,7 +181,10 @@ export class ProviderRegistry {
         `Provider "${canonical}" is disabled in config (providers.${canonical}.enabled is false). Enable it, or route this model to another provider.`,
       );
     }
-    const adapter = this.adapters.get(canonical);
+    const adapter =
+      (account !== undefined
+        ? this.accountAdapters.get(canonical)?.get(account)
+        : undefined) ?? this.adapters.get(canonical);
     if (!adapter) {
       throw new ProviderRegistryError(
         `Alias "${idOrAlias}" points at unregistered provider "${canonical}".`,

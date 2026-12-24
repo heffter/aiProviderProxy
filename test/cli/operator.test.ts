@@ -205,6 +205,40 @@ describe('doctorReport', () => {
     );
   });
 
+  it('lists further accounts and warns about one that cannot be used (Task 129)', () => {
+    const config = defaultConfig();
+    const ref = (name: string) => ({ type: 'env' as const, name });
+    (config.providers as Record<string, unknown>).xai = {
+      accounts: {
+        work: { credential: ref('SET') },
+        spare: { credential: ref('NOT_SET') },
+      },
+    };
+    config.routing.contentUse = [
+      {
+        provider: 'xai',
+        account: 'spare',
+        use: 'no-training',
+        date: '2026-12-24',
+        reviewer: 'r',
+        evidence: 'e',
+      },
+    ] as never;
+    const text = doctorReport(
+      config,
+      ctx({
+        env: { SET: 'value-not-shown' } as NodeJS.ProcessEnv,
+        providers: [{ id: 'xai', disabled: false }],
+      }),
+    ).lines.join('\n');
+    expect(text).toContain('account work: key: credentialRef');
+    expect(text).toContain('account xai/work is never used');
+    expect(text).toContain('account spare: key: credentialRef UNRESOLVED');
+    expect(text).toContain('accounts.spare.credential resolves to nothing');
+    expect(text).not.toContain('xai/spare is never used');
+    expect(text).not.toContain('value-not-shown');
+  });
+
   it('names a difficulty no model is rated for (Task 111)', () => {
     const report = doctorReport(
       defaultConfig(),

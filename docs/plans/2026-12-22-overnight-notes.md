@@ -1740,6 +1740,17 @@ Committed in parts, each with the gate green.
 - **Task 121** (operating-system credential store) decides where provider
   keys are kept. It is low priority, and the choice is the owner's.
 
+### Task 129: several keys per provider (2026-12-24)
+
+- **One adapter per account**, built with that account's key, so the
+  adapters keep one way to find a key and the existing rotation chooses.
+- **Only requests on a configured key rotate.** Before this, a rate-limited
+  request would have moved to the next key whoever's credential it carried;
+  with a second key configured that could have served a client's request with
+  a key the owner pays for. A request on a client's own credential is now on
+  no account, and its limits no longer count against ours.
+- Keys are references only; a subscription token as an account is refused.
+
 ## Waiting for the owner
 
 - **First: restart the gateway** (build, then stop and start). Everything
@@ -1802,9 +1813,7 @@ Committed in parts, each with the gate green.
   Vertex is never used.
 
 - **`TokenPool` is deleted** (Task 133).
-- **How a second account of a provider is configured** (Task 129): where
-  its key is stored. Until that is decided, account rotation exists but
-  has nothing to rotate.
+- **Task 129 is built** (2026-12-24): `providers.<id>.accounts`, see above.
 
 - **Live check of Gemini tool calls (Task 98).** One Claude Code or Codex
   turn with two parallel tool calls routed to a Gemini model, and one with

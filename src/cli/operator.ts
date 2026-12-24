@@ -8,6 +8,7 @@
 import type { Config } from '../config/index.js';
 import { outcomeText } from '../routing/session-class.js';
 import { findingText } from '../routing/secret-scan.js';
+import { checkContentUse } from '../routing/content-use.js';
 import { resolveCredential } from '../config/credentials.js';
 // The same loopback test the server uses to decide whether a token is needed.
 import { isLoopbackHost } from '../config/loader.js';
@@ -258,6 +259,7 @@ export function doctorReport(config: Config, ctx: DoctorContext): Report {
         allowPrivateNetwork?: boolean;
         credentialMode?: string;
         credential?: CredentialRef;
+        accounts?: Record<string, { credential: CredentialRef }>;
         baseUrl?: string;
       }
     | undefined
@@ -338,6 +340,33 @@ export function doctorReport(config: Config, ctx: DoctorContext): Report {
     );
     if (key.endsWith('UNRESOLVED')) {
       warn(`providers.${id}.credential resolves to nothing`);
+    }
+    // Task 129: further keys of the provider.
+    for (const [label, account] of Object.entries(entry?.accounts ?? {})) {
+      let resolved: string | undefined;
+      try {
+        resolved = resolveCredential(account.credential, ctx.env);
+      } catch {
+        resolved = undefined;
+      }
+      lines.push(
+        `    account ${label}: ${resolved ? 'key: credentialRef' : 'key: credentialRef UNRESOLVED'}`,
+      );
+      if (!resolved) {
+        warn(
+          `providers.${id}.accounts.${label}.credential resolves to nothing; the gateway does not start`,
+        );
+      }
+      const use = checkContentUse(config.routing.contentUse, {
+        provider: id,
+        account: label,
+        credential: 'configured',
+      });
+      if (!use.allowed) {
+        warn(
+          `account ${id}/${label} is never used: routing.contentUse has no no-training record for it (add "account": "${label}" or "*")`,
+        );
+      }
     }
     const check = checked.get(id);
     if (check?.status === 'ok') {

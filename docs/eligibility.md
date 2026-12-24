@@ -221,10 +221,10 @@ Every attempt that follows a skipped hop carries the reasons, in the form
 - `extra.gateway.eligibility_exclusions` in the Tokemetry export;
 - `eligibilityExclusions` in the routing log, for replay.
 
-## Not yet wired
+## Several accounts of one provider
 
-Multiple accounts for one provider (`accountsFor`) are not composed into
-the runtime yet (Task 129).
-That subtask starts when a second account is configured. Until then the account is always `default`. The filter already
-checks account labels and skips a disallowed account during rotation, which
-the tests cover with an injected account list.
+Further API keys of a provider are configured under
+`providers.<id>.accounts` (see [providers.md](providers.md#several-keys-for-one-provider)).
+`providers.<id>.credential` is the account `default`; the others have the
+label they are configured under, and records match them by it. A request on
+the client's own credential is always on `default`.

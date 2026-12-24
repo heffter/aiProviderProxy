@@ -313,7 +313,7 @@ export async function cmdDoctor(
     const providers = Object.fromEntries(
       Object.entries(entries).map(([id, e]) => [
         id,
-        e ? { ...e, credential: undefined } : e,
+        e ? { ...e, credential: undefined, accounts: undefined } : e,
       ]),
     );
     const registry = buildProviderRegistry({
