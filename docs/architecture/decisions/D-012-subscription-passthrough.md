@@ -54,7 +54,9 @@ PRD v2.3 section 7.2 defaults subscription gateway dispatch to disabled. Anthrop
 
 The owner keeps this rule: aipp does not change the model of a subscription
 request, not even within the same family. The measurement of Decision 1 gave
-no reason to: a full week ended at about 25% of the limit. In shadow mode 5
+no reason to: the weekly window ended at
+44% (reset on 2026-12-23) and at 64% or more the week before. (Corrected the
+same day; the owner was first told 25%, an earlier reading.) In shadow mode 5
 of 21 sessions would have moved to Haiku, and the window is not charged in
 proportion to list price, so the saving would be smaller than prices suggest.
 Shadow recording continues. Reopen this when the weekly forecast points to
