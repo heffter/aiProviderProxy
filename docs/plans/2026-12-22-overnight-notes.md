@@ -1765,10 +1765,11 @@ Committed in parts, each with the gate green.
   cost for paid requests; fixed. Third run on
   2026-12-24: 29 of 29. The weekly schedule is on since then, up to $0.10 a
   run. The runs together cost under two cents.
-- **Task 119 / 134, session classes.** Shadow mode is built and off.
-  To get data: set `routing.sessionClasses.mode` to `shadow`, add the
-  routes you are considering, restart. After two weeks,
-  `aipp policy classes` shows what would move; then decide on Task 134.
+- **Task 119 / 134, session classes: recording since 2026-12-24.** Candidate
+  routes: background to `claude-haiku-5-5`, subagent to `claude-sonnet-5-6`,
+  none for long context. Look at `aipp policy classes` from 2027-01-07 on,
+  then decide on Task 134. A live route on the subscription would also need a
+  change of D-012, which was confirmed on the same day.
 - **Decided 2026-12-23 (Task 133):** the 20 test-only exports and
   `TokenPool` are removed with the tests that checked only them. Tests of
   behaviour that still exists now call the functions the product uses.
