@@ -1762,7 +1762,9 @@ Committed in parts, each with the gate green.
   as the endpoint does, gives models that think room (512 tokens), skips
   tools a model lacks, accepts each provider's error form and does not
   require a closing `[DONE]`. The run also showed that the history held no
-  cost for paid requests; fixed. Open: a second run, and the schedule.
+  cost for paid requests; fixed. Third run on
+  2026-12-24: 29 of 29. The weekly schedule is on since then, up to $0.10 a
+  run. The runs together cost under two cents.
 - **Task 119 / 134, session classes.** Shadow mode is built and off.
   To get data: set `routing.sessionClasses.mode` to `shadow`, add the
   routes you are considering, restart. After two weeks,
