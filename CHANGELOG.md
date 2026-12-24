@@ -6,6 +6,9 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- Anomaly detection counts the cost of paid requests only. Requests on a
+  subscription were priced at list price, so ordinary work looked like
+  rising cost. They still count for the rate and repetition checks.
 - `alerts.desktopNotifications`: every alert (budget, unusual spending,
   provider limits, conformance) can show as a desktop notification.
 - The request history records what a request on an API key cost, from the

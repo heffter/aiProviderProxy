@@ -507,7 +507,7 @@ Anomaly detection: sliding-window heuristics for velocity spikes, repetition
 | ----------------------------- | -------- | -------------------------------------------------------------------------- |
 | `anomaly.enabled`             | `false`  | Enable detection.                                                          |
 | `anomaly.velocityThreshold`   | `50`     | Requests in the window before a velocity spike is considered.              |
-| `anomaly.tokenExplosionUsd`   | `5`      | Single-request cost (USD) that flags a token explosion.                    |
+| `anomaly.tokenExplosionUsd`   | `5`      | Single-request cost (USD) that flags a token explosion. Requests on a subscription cost nothing here. |
 | `anomaly.repetitionThreshold` | `20`     | Same model-and-token pattern count in the window before a repetition flag. |
 | `anomaly.windowMs`            | `300000` | Analysis window, in ms.                                                    |
 | `anomaly.maxBufferSize`       | `100`    | Requests the detector remembers. It keeps at least as many as the larger of the two count thresholds, since fewer would mean that check can never fire. |

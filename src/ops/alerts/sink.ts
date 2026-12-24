@@ -30,7 +30,13 @@ export class AnomalyAlertSink implements UsageEventSink {
     if (event.inputTokens === null || event.outputTokens === null) {
       return;
     }
-    const costUsd = estimateEventCost(event, this.pricing?.current());
+    // A plan request costs nothing per token. Priced at list price, ordinary
+    // work on a subscription raised a cost warning many times a day. It still
+    // counts for the rate and repetition checks.
+    const costUsd =
+      event.routing?.credentialClass === 'subscription'
+        ? 0
+        : estimateEventCost(event, this.pricing?.current());
     if (costUsd === undefined) {
       // Unpriced (Task 25): a $0 would distort the cost baselines.
       return;

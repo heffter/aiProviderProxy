@@ -217,6 +217,44 @@ describe('AnomalyAlertSink', () => {
     expect(alerts.getCounts().anomaly).toBeGreaterThan(0);
   });
 
+  it('counts a plan request for its rate, not for money', () => {
+    const run = (credentialClass: string, each: (i: number) => object) => {
+      const clock = { t: T0 };
+      const detector = new AnomalyDetector(
+        {
+          enabled: true,
+          velocityThreshold: 1000,
+          tokenExplosionUsd: 5,
+          repetitionThreshold: 12,
+          windowMs: 300_000,
+        },
+        { now: () => clock.t },
+      );
+      const alerts = manager(config({ cooldownMs: 0 }), clock);
+      const sink = new AnomalyAlertSink(detector, alerts);
+      for (let i = 0; i < 12; i++) {
+        clock.t += 1000;
+        sink.onLogicalRequestFinal({
+          nativeModel: 'claude-opus-5-5',
+          inputTokens: 1000 * i,
+          outputTokens: 1,
+          costEstimateUsd: i < 6 ? 0.01 : 6,
+          routing: { credentialClass },
+          ...each(i),
+        } as unknown as CanonicalUsageEvent);
+      }
+      return new Set(alerts.getRecent(50).map((a) => a.data.anomalyType));
+    };
+    expect(run('configured', () => ({}))).toEqual(
+      new Set(['token_explosion', 'cost_acceleration']),
+    );
+    expect(run('subscription', () => ({}))).toEqual(new Set());
+    // A loop on the plan is still noticed.
+    expect(run('subscription', () => ({ inputTokens: 0 }))).toEqual(
+      new Set(['repetition']),
+    );
+  });
+
   it('fires an alert for an anomaly surfaced by a completed request', () => {
     const clock = { t: T0 };
     const detector = new AnomalyDetector(
