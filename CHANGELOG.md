@@ -6,6 +6,8 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- `alerts.desktopNotifications`: every alert (budget, unusual spending,
+  provider limits, conformance) can show as a desktop notification.
 - The request history records what a request on an API key cost, from the
   budget's price snapshot. It recorded none before, so the dashboard showed
   $0. A subscription request shows as "plan", an unknown cost as "?".

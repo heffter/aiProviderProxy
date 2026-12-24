@@ -26,7 +26,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 
-function runtimeWith(utilization: string, notify: boolean) {
+function runtimeWith(utilization: string, notify: boolean, alerts = false) {
   const shown: DesktopNotification[] = [];
   const reset = Math.floor(Date.now() / 1000) + 3 * 86_400;
   const transport: Transport = async () => ({
@@ -42,6 +42,8 @@ function runtimeWith(utilization: string, notify: boolean) {
   });
   const config = defaultConfig();
   config.routing.retry.maxAttempts = 1;
+  config.alerts.enabled = alerts;
+  config.alerts.desktopNotifications.enabled = alerts;
   const runtime = createGatewayRuntime(config, {
     home,
     transport,
@@ -80,6 +82,18 @@ describe('desktop notification on a crossed window threshold', () => {
       expect(shown[0].body).toMatch(
         /^Past the 80% mark\. Resets in (2d 23h|3d 0h)\. At this pace it runs out in about 16h \d+m\.$/,
       );
+    } finally {
+      await runtime.stop();
+    }
+  });
+
+  it('is shown once also when alerts have notifications of their own', async () => {
+    const { runtime, send, shown } = runtimeWith('0.91', true, true);
+    try {
+      await send();
+      expect(shown.map((n) => n.title)).toEqual([
+        'aipp: Claude 7d window at 91%',
+      ]);
     } finally {
       await runtime.stop();
     }

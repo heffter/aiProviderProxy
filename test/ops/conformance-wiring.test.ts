@@ -153,6 +153,7 @@ type Answer = { status: number; body: string } | undefined;
 function runtimeWith(
   setup: (config: Config) => void = () => undefined,
   answer: (body: Record<string, unknown>) => Answer = () => undefined,
+  desktopNotify?: (notification: unknown) => void,
 ) {
   writeFileSync(join(home, 'pricing-snapshot.json'), JSON.stringify(PRICES));
   const config = defaultConfig();
@@ -209,6 +210,7 @@ function runtimeWith(
     home,
     transport,
     flushIntervalMs: 3_600_000,
+    ...(desktopNotify ? { desktopNotify } : {}),
     warn: (m) => warnings.push(m),
   });
   const post = async (body: unknown, headers: Record<string, string> = {}) => {
@@ -398,6 +400,38 @@ describe('through the gateway', () => {
       );
     } finally {
       alerts.close();
+    }
+  });
+
+  it('shows an alert on the desktop when asked to, each one once', async () => {
+    for (const enabled of [true, false]) {
+      const shown: unknown[] = [];
+      const { runtime, post } = runtimeWith(
+        (config) => {
+          config.alerts.enabled = true;
+          config.alerts.desktopNotifications.enabled = enabled;
+        },
+        (body) =>
+          body.tools ? { status: 200, body: completion() } : undefined,
+        (n) => shown.push(n),
+      );
+      try {
+        await post({ approveUsd: 0.01 });
+        await post({ approveUsd: 0.01 });
+      } finally {
+        await runtime.stop();
+        rmSync(join(home, CONFORMANCE_FILE), { force: true });
+      }
+      expect(shown).toEqual(
+        enabled
+          ? [
+              {
+                title: 'aipp: warning',
+                body: 'Conformance: gpt-5-mini fails the tool_call check (the answer has no tool call)',
+              },
+            ]
+          : [],
+      );
     }
   });
 

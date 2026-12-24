@@ -444,6 +444,8 @@ Threshold, anomaly and breach alerts, with an opt-in webhook.
 | `alerts.cooldownMs`                 | `300000` | Per-key dedup cooldown, in ms.                                                     |
 | `alerts.maxHistory`                 | `500`    | Maximum retained alerts.                                                           |
 | `alerts.retentionDays`              | `7`      | Days an alert is kept in the local alert store; older ones are removed at start.   |
+| `alerts.desktopNotifications.enabled` | `false` | Also show each alert as a notification on this machine. Nothing is sent anywhere. Plan limits and the prompt cache are left to `subscriptionWindows.desktopNotifications` when that is on. |
+| `alerts.desktopNotifications.timeoutSeconds` | `15` | Seconds the notification program may run before it is stopped. |
 
 See [budget.md](budget.md).
 

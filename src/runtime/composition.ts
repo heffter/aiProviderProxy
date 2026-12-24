@@ -117,6 +117,7 @@ import {
   MeshSink,
   AnomalyDetector,
   AlertManager,
+  type Alert,
   AnomalyAlertSink,
 } from '../ops/index.js';
 import {
@@ -540,6 +541,26 @@ export function createGatewayRuntime(
   // --- Alerts: shared by budget thresholds/breaches and anomalies -----------
   // Built whenever alerts are on and something can raise one (Task 51:
   // budget alerts used to be computed and dropped).
+  // Plan limits and the prompt cache have notifications of their own (Tasks
+  // 116, 118), with more to say than their alerts.
+  const desktopNotify =
+    options.desktopNotify ??
+    (config.subscriptionWindows.desktopNotifications.enabled
+      ? createDesktopNotifier({
+          timeoutMs:
+            config.subscriptionWindows.desktopNotifications.timeoutSeconds *
+            1000,
+          warn,
+        })
+      : undefined);
+  const alertNotifications = config.alerts.desktopNotifications;
+  const notifyAlert = alertNotifications.enabled
+    ? (options.desktopNotify ??
+      createDesktopNotifier({
+        timeoutMs: alertNotifications.timeoutSeconds * 1000,
+        warn,
+      }))
+    : undefined;
   let alerts: AlertManager | undefined;
   if (
     config.alerts.enabled &&
@@ -561,6 +582,21 @@ export function createGatewayRuntime(
         });
         await res.body?.cancel();
       },
+      ...(notifyAlert
+        ? {
+            onAlert: (alert: Alert) => {
+              const shownElsewhere =
+                desktopNotify !== undefined &&
+                (alert.type === 'subscription' || alert.type === 'cache');
+              if (!shownElsewhere) {
+                notifyAlert({
+                  title: `aipp: ${alert.severity}`,
+                  body: alert.message,
+                });
+              }
+            },
+          }
+        : {}),
     });
     closables.push(alerts);
     const alertStore = alerts;
@@ -609,16 +645,6 @@ export function createGatewayRuntime(
   // Readings come from responses the client receives anyway; nothing is sent
   // unless the Tokemetry limit push above is on.
   let subscriptionWindows: SubscriptionWindowTracker | undefined;
-  const desktopNotify =
-    options.desktopNotify ??
-    (config.subscriptionWindows.desktopNotifications.enabled
-      ? createDesktopNotifier({
-          timeoutMs:
-            config.subscriptionWindows.desktopNotifications.timeoutSeconds *
-            1000,
-          warn,
-        })
-      : undefined);
   if (config.subscriptionWindows.enabled) {
     subscriptionWindows = new SubscriptionWindowTracker({
       file: dataFile(WINDOWS_FILE, home),

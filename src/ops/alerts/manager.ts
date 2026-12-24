@@ -78,6 +78,8 @@ export interface AlertManagerOptions {
   now?: () => number;
   /** Webhook delivery (injected in tests); defaults to a fetch POST. */
   deliver?: WebhookDeliver;
+  /** Told of every alert that is raised, after it is stored. */
+  onAlert?: (alert: Alert) => void;
 }
 
 const SCHEMA = `
@@ -97,6 +99,7 @@ export class AlertManager {
   private readonly db: Database.Database;
   private readonly now: () => number;
   private readonly deliver: WebhookDeliver;
+  private readonly onAlert: AlertManagerOptions['onAlert'];
   private readonly dedup = new Map<string, number>();
   private counter = 0;
 
@@ -107,6 +110,7 @@ export class AlertManager {
     this.config = config;
     this.now = options.now ?? Date.now;
     this.deliver = options.deliver ?? defaultDeliver;
+    this.onAlert = options.onAlert;
     this.db = options.database
       ? applySqlitePragmas(options.database)
       : openDb(dataFile('alerts.db', options.dir));
@@ -365,6 +369,7 @@ export class AlertManager {
     };
     this.store(alert);
     this.sendWebhook(alert);
+    this.onAlert?.(alert);
     return alert;
   }
 

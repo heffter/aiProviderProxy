@@ -1075,6 +1075,15 @@ export const cacheSchema = z
   .passthrough();
 
 /** Alerting (epic AIPP-11, subtask 11.3): threshold/anomaly/breach + opt-in webhook. */
+const desktopNotificationsSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    /** Seconds the notification program may run before it is stopped. */
+    timeoutSeconds: z.number().int().min(1).max(120).default(15),
+  })
+  .strict()
+  .prefault({});
+
 export const alertsSchema = z
   .object({
     enabled: z.boolean().default(false),
@@ -1085,6 +1094,11 @@ export const alertsSchema = z
     maxHistory: z.number().int().positive().default(500),
     /** Days an alert is kept in the local alert store (Task 113). */
     retentionDays: z.number().int().positive().default(7),
+    /**
+     * Also show each alert on this machine's desktop. Off by default. Local
+     * only: it starts a program of the operating system and sends nothing.
+     */
+    desktopNotifications: desktopNotificationsSchema,
   })
   .passthrough();
 
@@ -1106,14 +1120,7 @@ export const subscriptionWindowsSchema = z
      * one of `thresholds` (Task 116). Off by default. Local only: it
      * starts a program of the operating system and sends nothing.
      */
-    desktopNotifications: z
-      .object({
-        enabled: z.boolean().default(false),
-        /** Seconds the notification program may run before it is stopped. */
-        timeoutSeconds: z.number().int().min(1).max(120).default(15),
-      })
-      .strict()
-      .prefault({}),
+    desktopNotifications: desktopNotificationsSchema,
   })
   .passthrough();
 
