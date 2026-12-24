@@ -45,6 +45,8 @@ export interface ConnectPaths {
   aippHome: string;
   /** The working directory, for project-scoped Claude Code settings. */
   cwd: string;
+  /** The Codex home, when it is not `~/.codex` (Task 140). */
+  codexHome?: string;
 }
 
 /** What aipp changed in one config file, to undo it. */
@@ -123,7 +125,7 @@ export function claudeSettingsFile(
 
 /** The Codex config file. */
 export function codexConfigFile(paths: ConnectPaths): string {
-  return join(paths.home, '.codex', 'config.toml');
+  return join(paths.codexHome ?? join(paths.home, '.codex'), 'config.toml');
 }
 
 type State = Record<string, ConnectRecord>;
@@ -566,7 +568,7 @@ export function disconnectClaudeProxy(
 
 /** Codex's login mode from its auth.json, or undefined when unknown. */
 export function codexAuthMode(paths: ConnectPaths): string | undefined {
-  const file = join(paths.home, '.codex', 'auth.json');
+  const file = join(paths.codexHome ?? join(paths.home, '.codex'), 'auth.json');
   if (!existsSync(file)) {
     return undefined;
   }
@@ -688,6 +690,18 @@ export function codexPassthroughUrl(url: string): string {
  * sends its own credential; aipp forwards the traffic to ChatGPT unchanged.
  * auth.json is never read beyond its login mode, and never written.
  */
+/** The gateway address a ChatGPT login of Codex passes through, if any. */
+export function codexPassthroughOf(file: string): string | undefined {
+  const { lines } = readLines(file);
+  const b = baseUrlLine(lines);
+  const value =
+    b === -1 ? undefined : BASE_URL_LINE.exec(lines[b])?.[1].slice(1, -1);
+  const suffix = codexPassthroughUrl('');
+  return value?.startsWith('http://127.0.0.1:') && value.endsWith(suffix)
+    ? value.slice(0, -suffix.length)
+    : undefined;
+}
+
 function connectCodexChatgpt(paths: ConnectPaths, url: string): ConnectResult {
   const file = codexConfigFile(paths);
   const value = `"${codexPassthroughUrl(url)}"`;
@@ -724,6 +738,34 @@ function connectCodexChatgpt(paths: ConnectPaths, url: string): ConnectResult {
       'Codex keeps its ChatGPT login; its traffic now passes through aipp ' +
       'to ChatGPT unchanged, and aipp reads the plan windows. Restart Codex.',
   };
+}
+
+/**
+ * The settings of Codex as they were before aipp connected it, to start a
+ * further login with (Task 140). Undefined when there are none, or when
+ * Codex uses an aipp model provider: that belongs to its API key.
+ */
+export function codexConfigWithoutAipp(
+  paths: ConnectPaths,
+): string | undefined {
+  const file = codexConfigFile(paths);
+  if (!existsSync(file)) {
+    return undefined;
+  }
+  const { lines, eol } = readLines(file);
+  if (aippTable(lines)) {
+    return undefined;
+  }
+  const record = readState(paths)[stateKey('codex', file)];
+  const b = baseUrlLine(lines);
+  if (record?.mode === 'chatgpt' && b !== -1) {
+    if (record.previous === null) {
+      lines.splice(b, 1);
+    } else {
+      lines[b] = `openai_base_url = ${record.previous}`;
+    }
+  }
+  return lines.join(eol) + eol;
 }
 
 /** Undo {@link connectCodexChatgpt}. */

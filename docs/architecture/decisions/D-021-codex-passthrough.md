@@ -30,3 +30,12 @@ A Codex signed in with ChatGPT sends its traffic to `https://chatgpt.com/backend
 - `providers.openai.subscriptionPassthrough`, on when unset; `false` refuses with 403. Off loopback the gateway access token is required, as on inference routes (D-011).
 - Windows go to the subscription-window tracker as provider `openai`; `subscriptions.codex.alertThresholds` sets their thresholds.
 - See `docs/integrations/codex.md`.
+
+## Several ChatGPT logins (Task 140, 2026-12-24)
+
+The owner has two ChatGPT plans. `aipp codex` gives each login a Codex home of
+its own and shows how full each plan is; the owner names the login a session
+starts with. Not done, on purpose: choosing the login, changing it in a
+running session, and keeping login tokens. OpenAI's Terms of Use forbid
+circumventing rate limits (read 2026-12-24); two plans of one person are not
+addressed there. Automatic switching comes closest to what they forbid.

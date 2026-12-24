@@ -23,6 +23,7 @@ import {
   codexAuthMode,
   codexBaseUrl,
   codexConfigFile,
+  codexPassthroughOf,
   connectClaude,
   connectClaudeProxy,
   connectCodex,
@@ -52,6 +53,7 @@ import {
 import { homedir } from 'node:os';
 import { isLoopbackHost } from '../../config/loader.js';
 import { type CliIO, type CliDeps } from '../shared.js';
+import { codexLogins, loginPaths } from '../../ops/connect/codex-logins.js';
 import { flagValue, lastValue, parseOptions } from '../args.js';
 
 /**
@@ -149,7 +151,7 @@ function defaultPortProbe(host: string, port: number): Promise<boolean> {
 }
 
 /** Probe the gateway's health endpoint (3 s timeout). */
-async function defaultProbe(baseUrl: string): Promise<boolean> {
+export async function defaultProbe(baseUrl: string): Promise<boolean> {
   try {
     const res = await fetch(`${baseUrl}/health`, {
       signal: AbortSignal.timeout(3000),
@@ -160,7 +162,7 @@ async function defaultProbe(baseUrl: string): Promise<boolean> {
   }
 }
 
-function connectPaths(deps: CliDeps): ConnectPaths {
+export function connectPaths(deps: CliDeps): ConnectPaths {
   return {
     home: deps.homeDir ?? homedir(),
     aippHome: configHome(),
@@ -243,7 +245,7 @@ export async function cmdConnect(
       }
       const mode = codexAuthMode(paths);
       io.out(
-        `codex:            ${codexBaseUrl(codexConfigFile(paths)) ?? 'direct'}` +
+        `codex:            ${codexBaseUrl(codexConfigFile(paths)) ?? codexPassthroughOf(codexConfigFile(paths)) ?? 'direct'}` +
           (mode ? `  (login: ${mode})` : ''),
       );
       return 0;
@@ -261,6 +263,13 @@ export async function cmdConnect(
         }
       } else {
         printConnect(io, disconnectCodex(paths));
+        // Task 140: further logins were connected along with this one.
+        for (const login of codexLogins(paths)) {
+          const r = disconnectCodex(loginPaths(paths, login));
+          if (r.outcome !== 'not-connected') {
+            printConnect(io, r);
+          }
+        }
       }
       return 0;
     }

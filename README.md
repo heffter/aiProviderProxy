@@ -249,6 +249,7 @@ definition for a manual install.
   [routing control per request and session](docs/routing-control.md),
   [outbound secret scan](docs/secret-scan.md),
   [local keys per client](docs/local-keys.md),
+  [several ChatGPT logins for Codex](docs/connect.md#aipp-codex-several-chatgpt-logins),
   [the local dashboard](docs/dashboard.md),
   [the live conformance probe](docs/conformance-probe.md),
   [subscription windows](docs/subscription-windows.md),

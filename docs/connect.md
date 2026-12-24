@@ -78,6 +78,41 @@ Safety rules:
   so a crash cannot leave Claude Code or Codex with a half-written file. A
   file that is a symbolic link is written through to its target.
 
+## `aipp codex`: several ChatGPT logins
+
+For a person with more than one ChatGPT plan of their own. Each login has its
+own Codex home (`CODEX_HOME`), and you name the one to start:
+
+```bash
+aipp codex add work        # makes ~/.codex-work, with a copy of your settings
+aipp codex work login      # sign in there, once; Codex does this itself
+aipp codex                 # how full each plan is
+aipp codex work            # start Codex with it; further words go to Codex
+aipp codex main            # the login you had before
+aipp codex remove work     # forget the name; the folder stays
+```
+
+```
+Codex logins
+  main   5h 18% used (resets in 1h 4m), 7d 24% used (resets in 4d 0h); read 2h 0m ago
+  work   no reading yet: it comes with the first request through aipp
+```
+
+- **You choose.** aipp shows the numbers. It does not pick a login, and a
+  running session never changes accounts. OpenAI's terms forbid circumventing
+  rate limits. They do not say whether using two plans of your own is fine, so
+  think about that before you use a second plan because the first is full.
+- **aipp keeps no login token.** It stores the names and folders. From each
+  `auth.json` it reads the account id, to match the plan readings. A login
+  kept in the system keyring has no such file and is shown as not signed in.
+- The readings come from requests that pass through aipp. A further login is
+  connected to aipp at its first start when the main one is;
+  `aipp disconnect codex` undoes all of them.
+- Give the main login a name of its own with
+  `aipp codex add private --home ~/.codex`.
+- Codex keeps sessions, history and `AGENTS.md` per home. A session can only be
+  resumed with the login that started it.
+
 ## `aipp service install` and `uninstall`
 
 ```bash

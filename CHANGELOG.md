@@ -6,6 +6,9 @@ Work that landed after the `v2.1.0` tag.
 
 ### Added
 
+- `aipp codex` (Task 140): several ChatGPT logins for Codex, each in its own
+  Codex home. It shows how full each plan is and starts the login you name.
+  `aipp connect --status` no longer calls a connected ChatGPT login "direct".
 - Several API keys per provider (Task 129): `providers.<id>.accounts`. When
   one is rate limited or refused, the next is tried before another provider.
   A request on a subscription or on a client's own key never moves to one.

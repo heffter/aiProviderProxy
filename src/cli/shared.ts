@@ -38,6 +38,14 @@ export interface CliDeps {
   probePort?: (host: string, port: number) => Promise<boolean>;
   /** Runs service-manager commands; injected in tests (Task 66). */
   serviceHost?: ServiceHost;
+  /** Starts Codex and waits for it; injected in tests (Task 140). */
+  runProgram?: (
+    command: string,
+    args: string[],
+    env: NodeJS.ProcessEnv,
+  ) => Promise<number>;
+  /** The environment `aipp codex` starts Codex with; injected in tests. */
+  env?: NodeJS.ProcessEnv;
   /** The user's home, working directory and %APPDATA%; injected in tests. */
   homeDir?: string;
   cwd?: string;

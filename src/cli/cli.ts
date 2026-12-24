@@ -25,6 +25,7 @@ import { type CliDeps, defaultIO } from './shared.js';
 import { cmdVersion, cmdStart } from './commands/start.js';
 import { cmdStop } from './commands/stop.js';
 import { cmdKey } from './commands/key.js';
+import { cmdCodex } from './commands/codex.js';
 import { cmdConformance } from './commands/conformance.js';
 import { cmdConfigShow, cmdContentLog, cmdMigrate } from './commands/config.js';
 import { cmdPreset } from './commands/preset.js';
@@ -67,6 +68,7 @@ export const COMMANDS = [
   'preset',
   'key',
   'conformance',
+  'codex',
   'alerts',
   'cache',
   'budget',
@@ -111,6 +113,7 @@ function helpText(): string {
     '  policy classes [--days N] What the session-class shadow log recorded',
     '  policy secrets [--days N] What the outbound secret scan found (counts only)',
     '  key create|list|revoke    Local keys: an identity and limits per client',
+    '  codex [NAME] [ARGS]       Codex with one of several ChatGPT logins; how full each plan is',
     '  conformance status|run    Live probe of the configured providers for API drift',
     '  preset list|show|use|clear',
     '                            List the routing presets, switch to one, or go back',
@@ -244,6 +247,8 @@ export async function runCli(
       return cmdMesh(args, io, file);
     case 'service':
       return cmdService(args, io, file, deps);
+    case 'codex':
+      return cmdCodex(args, io, file, deps);
     case 'connect':
       return cmdConnect(args, io, file, deps, true);
     case 'disconnect':
