@@ -49,3 +49,13 @@ PRD v2.3 section 7.2 defaults subscription gateway dispatch to disabled. Anthrop
   (`routing.dynamic.overflowMonthlyUsd`, 60 USD); at the cap new sessions stay
   on the subscription and moved sessions are refused, never moved back.
 - See [dynamic-routing.md](../../dynamic-routing.md#live-mode-overflow-task-73).
+
+## Confirmed 2026-12-24 (Task 78)
+
+The owner keeps this rule: aipp does not change the model of a subscription
+request, not even within the same family. The measurement of Decision 1 gave
+no reason to: a full week ended at about 25% of the limit. In shadow mode 5
+of 21 sessions would have moved to Haiku, and the window is not charged in
+proportion to list price, so the saving would be smaller than prices suggest.
+Shadow recording continues. Reopen this when the weekly forecast points to
+the limit.
