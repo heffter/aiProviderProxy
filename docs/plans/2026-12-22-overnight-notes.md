@@ -1733,7 +1733,8 @@ Committed in parts, each with the gate green.
 
 ### Not started: tasks 132 and 121
 
-- **Task 132** (canonical stream events) rewrites the path every streamed
+- **Decided 2026-12-24: Task 132 starts on 2026-12-31 or later**, after a week
+  of use. **Task 132** (canonical stream events) rewrites the path every streamed
   answer takes and changes nothing a client can see. None of the work since
   Task 115 has run in the live gateway yet. I would restart and use that
   first, so that a fault can be traced to one change.
