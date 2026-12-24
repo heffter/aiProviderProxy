@@ -1753,6 +1753,20 @@ Committed in parts, each with the gate green.
   no account, and its limits no longer count against ours.
 - Keys are references only; a subscription token as an account is refused.
 
+## Decisions of the owner, 2026-12-23 and 24
+
+| Topic | Decision |
+| ----- | -------- |
+| Overflow (two-week measurement) | Recording only. The week reached 64% or more, then 44%; no Claude request was refused; 1 of 64 decisions would have moved. |
+| Smaller models on the subscription (Task 78) | No. D-012 stays. |
+| Session kinds (Task 134) | Recorded since 2026-12-24; look at it from 2027-01-07 on. |
+| Several API keys (Task 129) | Built. None configured yet. |
+| Two ChatGPT plans for Codex (Task 140) | `aipp codex`: the owner chooses, aipp only shows how full each is. |
+| Credential store (Task 121) | No, the secrets file stays. |
+| Streaming rewrite (Task 132) | From 2026-12-31 on. |
+| API probe (Task 124) | Weekly, up to $0.10 a run. |
+| Alerts | On, as Windows notifications; runaway detection at 250 requests or 60 repeats in five minutes. |
+
 ## Waiting for the owner
 
 - **First: restart the gateway** (build, then stop and start). Everything
