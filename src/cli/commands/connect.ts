@@ -43,6 +43,7 @@ import {
 import { spawn, spawnSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { connect as netConnect } from 'node:net';
+import { probeProxy } from '../../proxy/probe.js';
 import { PROXY_USER } from '../../proxy/server.js';
 import {
   INTERCEPT_HOSTS,
@@ -100,7 +101,7 @@ export async function cmdProxy(
       );
       if (r.created) {
         io.out(
-          '  Run aipp connect claude again for each connected scope, then restart the gateway.',
+          '  Restart the gateway, then run aipp connect claude again for each connected scope.',
         );
       }
       return 0;
@@ -294,16 +295,19 @@ export async function cmdConnect(
       // one that is not there, Claude Code could reach nothing (Task 147).
       if (
         init.created ||
-        !(await (deps.probePort ?? defaultPortProbe)(
-          config.proxy.host,
-          config.proxy.port,
-        ))
+        !(await (deps.probeProxy ?? probeProxy)({
+          host: config.proxy.host,
+          port: config.proxy.port,
+          token: init.state.token,
+          caPem: init.state.authority.certPem,
+        }))
       ) {
         io.err(
-          `error: the proxy does not answer on port ${config.proxy.port} yet. The gateway starts it ` +
-            'when it starts: restart aipp (stop and start it, or log off and ' +
-            'on with the service), then run this command again. Claude Code ' +
-            'was not changed.',
+          `error: no proxy with the current token answers on port ${config.proxy.port}. The gateway ` +
+            'starts the proxy when it starts: restart aipp (stop and start it, or ' +
+            'log off and on with the service), then run this command again. ' +
+            'Claude Code was not changed. Without the proxy: aipp connect claude ' +
+            '--base-url (Remote Control is then off).',
         );
         return 1;
       }
@@ -423,6 +427,9 @@ export function cmdService(
           ? 'The gateway now starts at logon and is started now.'
           : 'Removed. A running gateway keeps running until logoff; aipp stop ends it in an orderly way.',
       );
+      if (result.note) {
+        io.out(result.note);
+      }
       return 0;
     } catch (err) {
       io.err(`error: ${redactError(err)}`);

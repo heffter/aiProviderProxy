@@ -8,8 +8,11 @@
 
 import { Agent, fetch as undiciFetch } from 'undici';
 
+/** No limit: the gateway has its own. */
+export const LOCAL_FETCH_LIMIT_MS = 0;
+
 /** @param limitMs Longest wait for an answer and between its parts; 0: none. */
-export function createLocalFetch(limitMs = 0): typeof fetch {
+export function createLocalFetch(limitMs = LOCAL_FETCH_LIMIT_MS): typeof fetch {
   const dispatcher = new Agent({
     headersTimeout: limitMs,
     bodyTimeout: limitMs,

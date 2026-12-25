@@ -51,7 +51,7 @@ export function detectPlatform(
 const unitQuote = (s: string): string =>
   `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
 
-/** The same in a command line, where `$` also starts a variable. */
+/** The same for an argument, where `$` also starts a variable. */
 const execQuote = (s: string): string => unitQuote(s).replace(/\$/g, '$$$$');
 
 /** A systemd unit that runs `aipp start`. */
@@ -66,7 +66,7 @@ export function systemdUnit(input: ServiceTemplateInput): string {
     ...Object.entries(input.env ?? {}).map(
       ([name, value]) => `Environment=${unitQuote(`${name}=${value}`)}`,
     ),
-    `ExecStart=${execQuote(input.nodePath)} ${execQuote(input.cliPath)} start`,
+    `ExecStart=${unitQuote(input.nodePath)} ${execQuote(input.cliPath)} start`,
     'Restart=on-failure',
     'RestartSec=5',
     `TimeoutStopSec=${SERVICE_STOP_TIMEOUT_SECONDS}`,

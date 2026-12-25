@@ -184,7 +184,7 @@ describe('aipp connect claude, proxy mode (Task 82)', () => {
     const code = await runCli(['connect', 'claude'], {
       ...deps,
       io,
-      probePort: async () => true,
+      probeProxy: async () => true,
     });
     expect(code).toBe(0);
     const env = userSettings().env ?? {};
@@ -215,7 +215,7 @@ describe('aipp connect claude, proxy mode (Task 82)', () => {
     await runCli(['connect', 'claude', '--project'], {
       ...deps,
       io,
-      probePort: async () => true,
+      probeProxy: async () => true,
     });
     const local = join(root, 'repo', '.claude', 'settings.local.json');
     expect(readFileSync(local, 'utf8')).toContain('HTTPS_PROXY');
@@ -233,7 +233,7 @@ describe('aipp connect claude, proxy mode (Task 82)', () => {
     await runCli(['connect', 'claude'], {
       ...deps,
       io,
-      probePort: async () => true,
+      probeProxy: async () => true,
     });
     expect(claudeBaseUrl(settings())).toBeUndefined();
     expect(userSettings().env?.HTTPS_PROXY).toContain('@127.0.0.1:4101');
@@ -265,7 +265,7 @@ describe('aipp connect claude, proxy mode (Task 82)', () => {
       ...deps,
       io,
       configFile,
-      probePort: async () => true,
+      probeProxy: async () => true,
     });
     expect(code).toBe(0);
     expect(readFileSync(settings(), 'utf8')).not.toContain('tok-123456789012');

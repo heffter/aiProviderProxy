@@ -159,7 +159,7 @@ describe('migrateFromRelayplane', () => {
     const forced = migrateFromRelayplane({
       relayplaneHome: sourceHome,
       targetHome,
-      force: true,
+      replaceConfig: true,
     });
     expect(forced.alreadyMigrated).toBe(false);
     expect(existsSync(join(targetHome, 'config.json.bak'))).toBe(true);

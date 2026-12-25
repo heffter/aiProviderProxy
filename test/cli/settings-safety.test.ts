@@ -22,11 +22,22 @@ import { runCli } from '../../src/cli/cli.js';
 import type { CliDeps } from '../../src/cli/shared.js';
 import { setConfigValue } from '../../src/config/loader.js';
 import { migrateFromRelayplane } from '../../src/config/migrate-relayplane.js';
-import { redactValue, safeStringify } from '../../src/config/redact.js';
+import {
+  redactString,
+  redactValue,
+  safeStringify,
+} from '../../src/config/redact.js';
 import { gatewayCouncil } from '../../src/council/mcp.js';
-import { createLocalFetch } from '../../src/net/local-fetch.js';
+import {
+  createLocalFetch,
+  LOCAL_FETCH_LIMIT_MS,
+} from '../../src/net/local-fetch.js';
+import { probeProxy } from '../../src/proxy/probe.js';
+import { createClaudeProxy } from '../../src/proxy/server.js';
+import { INTERCEPT_HOSTS, initProxyState } from '../../src/proxy/state.js';
 import {
   codexConfigFile,
+  codexConfigWithoutAipp,
   connectClaude,
   connectClaudeProxy,
   connectCodex,
@@ -36,6 +47,7 @@ import {
   type ConnectPaths,
 } from '../../src/ops/connect/index.js';
 import {
+  installService,
   windowsLauncher,
   windowsSupervisor,
 } from '../../src/ops/service/install.js';
@@ -121,11 +133,12 @@ describe('a command that changes one setting', () => {
 });
 
 describe('migrate-from-relayplane', () => {
-  const migrate = (force = false) =>
+  const migrate = (force = false, replaceConfig = false) =>
     migrateFromRelayplane({
       relayplaneHome: join(root, 'old'),
       targetHome: home,
       force,
+      replaceConfig,
     });
 
   it('never writes over what aipp has', () => {
@@ -144,20 +157,31 @@ describe('migrate-from-relayplane', () => {
       expect(r.warnings.join('\n')).toContain('Kept your');
     }
     expect(text(join(home, 'agents.json'))).toBe('old');
-    // The config: kept at first, replaced with a copy when that is asked for.
-    expect(json(join(home, 'config.json.bak'))).toEqual({
-      server: { port: 4555 },
+    // --force is for the data: the config stays, however often it runs.
+    const mine = { server: { port: 4555 } };
+    expect(json(join(home, 'config.json'))).toEqual(mine);
+    // Replaced only when that is asked for, and never without a copy left.
+    migrate(false, true);
+    migrate(false, true);
+    expect(json(join(home, 'config.json')).budget).toMatchObject({
+      enabled: true,
     });
+    const copies = readdirSync(home)
+      .filter((n) => n.startsWith('config.json.before-migration-'))
+      .map((n) => json(join(home, n)));
+    expect(copies).toContainEqual(mine);
   });
 
   it('turns no cache on, and puts the mesh where aipp reads it', () => {
     put(join(root, 'old', 'config.json'), {});
     put(join(root, 'old', 'mesh.db'), 'mesh');
+    put(join(root, 'old', 'mesh.db-wal'), 'newest');
     expect(migrate().copiedFiles).toEqual(['mesh.db']);
     expect(json(join(home, 'config.json')).cache).toMatchObject({
       enabled: false,
     });
     expect(text(join(home, 'mesh', 'mesh.db'))).toBe('mesh');
+    expect(text(join(home, 'mesh', 'mesh.db-wal'))).toBe('newest');
   });
 
   it('stops at a config it cannot read, and can be run again', () => {
@@ -291,6 +315,98 @@ describe('connect codex and a config.toml with texts of several lines', () => {
   );
 });
 
+describe('connect codex and other legal forms of config.toml', () => {
+  const url = 'http://127.0.0.1:4100';
+  const config = (content: string, auth_mode = 'apikey') => {
+    const file = put(codexConfigFile(paths), content);
+    put(join(dirname(file), 'auth.json'), { auth_mode });
+    return file;
+  };
+
+  it.each([
+    [
+      'a # in the value',
+      'openai_base_url = "https://h/x#frag" # mine\n',
+      'chatgpt',
+    ],
+    ['single quotes', "openai_base_url = 'https://h/x#frag'\n", 'chatgpt'],
+    ['a # in the provider', 'model_provider = "a#b"\n', 'apikey'],
+    ['a byte order mark', '\ufeff[real]\nkey = 1\n', 'apikey'],
+    ['comments after', 'a = 1\n\n# about b\n[b]\nc = 1\n', 'apikey'],
+  ])('puts back %s', (_name, content, auth_mode) => {
+    const file = config(content, auth_mode);
+    connectCodex(paths, url);
+    expect(text(file).lastIndexOf('\ufeff')).toBeLessThan(1);
+    connectCodex(paths, 'http://127.0.0.1:4200');
+    disconnectCodex(paths);
+    expect(text(file)).toBe(content.replace(' # mine', ''));
+  });
+
+  it.each([
+    '"model_provider" = "x"\n',
+    'model_provider = """\nx"""\n',
+    'model_provider = "a"\nmodel_provider = "b"\n',
+    'model_providers = { x = { name = "x" } }\n',
+    'model_providers.x.name = "x"\n',
+  ])('refuses one it cannot edit, and leaves it alone: %j', (content) => {
+    const file = config(content);
+    expect(() => connectCodex(paths, url)).toThrow('in a way aipp');
+    expect(text(file)).toBe(content);
+  });
+
+  it('knows its table again with a comment, and removes what is in it', () => {
+    const file = config('a = 1\n');
+    connectCodex(paths, url);
+    put(
+      file,
+      text(file).replace(
+        '[model_providers.aipp]',
+        '[ model_providers."aipp" ] # mine',
+      ) + '\n[model_providers.aipp.http_headers]\nx = "1"\n\n[last]\nb = 1\n',
+    );
+    connectCodex(paths, 'http://127.0.0.1:4200');
+    expect(text(file).match(/base_url/g)).toHaveLength(1);
+    disconnectCodex(paths);
+    expect(text(file)).not.toContain('aipp');
+    expect(text(file)).toContain('[last]\nb = 1\n');
+  });
+
+  it('leaves no table behind when the user chose another provider', () => {
+    const file = config('model_provider = "x"\n');
+    connectCodex(paths, url);
+    put(file, text(file).replace('"aipp"', '"mine"'));
+    expect(disconnectCodex(paths).outcome).toBe('changed');
+    expect(text(file)).toBe('model_provider = "mine"\n');
+    expect(connectCodex(paths, url).outcome).toBe('connected');
+  });
+
+  it('starts a further login with the address the user chose', () => {
+    const file = config('openai_base_url = "http://first"\n', 'chatgpt');
+    connectCodex(paths, url);
+    put(file, 'openai_base_url = "http://mine"\n');
+    expect(codexConfigWithoutAipp(paths)).toBe(
+      'openai_base_url = "http://mine"\n',
+    );
+  });
+});
+
+describe('connect claude and what the user wrote', () => {
+  it("gives back the user's own project line, and follows a port set by hand", () => {
+    const file = join(paths.cwd, '.claude', 'settings.json');
+    const before = {
+      ANTHROPIC_CUSTOM_HEADERS: 'x-mine: 1\nx-aipp-project: other',
+    };
+    put(file, { env: before });
+    connectClaude(paths, 'http://127.0.0.1:4100', true);
+    put(file, text(file).replace(':4100', ':4200'));
+    expect(connectClaude(paths, 'http://127.0.0.1:4200', true).outcome).toBe(
+      'already',
+    );
+    expect(disconnectClaude(paths, true).outcome).toBe('disconnected');
+    expect(json(file).env).toEqual(before);
+  });
+});
+
 describe('the copy of a file aipp changes', () => {
   it('of a project is kept where git does not look', () => {
     const local = put(join(paths.cwd, '.claude', 'settings.local.json'), {
@@ -311,6 +427,12 @@ describe('the copy of a file aipp changes', () => {
     expect(connectClaudeProxy(paths, target, true).note).toContain(
       'git can see it',
     );
+    // Also when there is nothing to connect.
+    const again = connectClaudeProxy(paths, target, true);
+    expect([again.outcome, again.note]).toEqual([
+      'already',
+      expect.stringContaining('git can see it'),
+    ]);
     expect(existsSync(`${local}.aipp-backup`)).toBe(true);
   });
 });
@@ -318,19 +440,65 @@ describe('the copy of a file aipp changes', () => {
 describe('connect claude', () => {
   it('changes nothing while the proxy does not answer', async () => {
     const settings = put(join(paths.home, '.claude', 'settings.json'), '{}');
-    const deps = { probeHealth: async () => true, probePort: async () => true };
+    const deps = {
+      probeHealth: async () => true,
+      probeProxy: async () => true,
+    };
     // The first time: the running gateway has no proxy, whatever answers.
     const first = await run(['connect', 'claude'], deps);
     expect(first.code).toBe(1);
     expect(first.said).toContain('restart aipp');
     const dead = await run(['connect', 'claude'], {
       ...deps,
-      probePort: async () => false,
+      probeProxy: async () => false,
     });
     expect(dead.code).toBe(1);
     expect(text(settings)).toBe('{}');
     expect((await run(['connect', 'claude'], deps)).code).toBe(0);
     expect(text(settings)).toContain('HTTPS_PROXY');
+  });
+
+  it('knows a proxy that still runs with the token before', async () => {
+    const { state } = initProxyState(home);
+    const proxy = createClaudeProxy({
+      host: '127.0.0.1',
+      port: 0,
+      token: state.token,
+      gatewayUrl: 'http://127.0.0.1:9',
+      authority: state.authority,
+      interceptHosts: INTERCEPT_HOSTS,
+    });
+    const { port } = await proxy.listen();
+    const probe = (s: typeof state) =>
+      probeProxy({
+        host: '127.0.0.1',
+        port,
+        token: s.token,
+        caPem: s.authority.certPem,
+      });
+    const plain = createServer((_req, res) => res.end());
+    await new Promise<void>((done) => plain.listen(0, '127.0.0.1', done));
+    try {
+      expect(await probe(state)).toBe(true);
+      const next = initProxyState(home, { rotate: true }).state;
+      expect(await probe(next)).toBe(false);
+      // The right token with another authority is not enough either.
+      expect(await probe({ ...next, token: state.token })).toBe(false);
+      const other = (plain.address() as AddressInfo).port;
+      expect(
+        await probeProxy({
+          host: '127.0.0.1',
+          port: other,
+          token: 't',
+          caPem: state.authority.certPem,
+        }),
+      ).toBe(false);
+    } finally {
+      plain.closeAllConnections();
+      plain.close();
+      await proxy.close();
+    }
+    expect(await probe(state)).toBe(false);
   });
 });
 
@@ -381,10 +549,44 @@ describe('config show', () => {
     });
     expect(redactValue(redactValue(config))).toEqual(redactValue(config));
   });
+
+  it('leaves text with a port and an address as it is', () => {
+    for (const plain of [
+      '{"baseUrl":"http://localhost:3000","email":"me@example.com","x":1}',
+      '{"error":{"url":"http://h:80","c":{"m":"x@y"}}}',
+      'see http://localhost:3000?mail=a@b and http://h:80;a@b',
+      'http://127.0.0.1:4100, then ask me@example.com',
+    ]) {
+      expect(redactString(plain)).toBe(plain);
+    }
+    expect(redactString('at http://me:12345@host/x')).not.toContain('12345');
+  });
+
+  it('hides every way to put a secret into an address, and header values', async () => {
+    const providers = {
+      b: { baseUrl: 'https://h.example.com/v1?key=s3cr3t&region=eu' },
+      c: { headers: { 'x-neutral': 's3cr3t' }, credentialMode: 'configured' },
+    };
+    put(join(home, 'config.json'), { providers });
+    const { said } = await run(['config', 'show']);
+    expect(said).not.toContain('s3cr3t');
+    expect(said).toContain('region=eu');
+    expect(said).toMatch(/"credentialMode": "configured"/);
+    const urls = {
+      c: 'https://s3cr3t@h.example.com/v1',
+      a: 'redis://:s3cr3t@host:6379/0',
+      b: 'https://me:s3/cr3t@host/x',
+    };
+    expect(safeStringify(urls)).not.toMatch(/s3cr3t|cr3t/);
+    expect(redactValue(redactValue(urls))).toEqual(redactValue(urls));
+  });
 });
 
 describe('calls of commands to the gateway', () => {
   it('wait as long as it takes, and send the local key', async () => {
+    // Node's own fetch gives up after five minutes; no command may use it.
+    vi.stubGlobal('fetch', () => Promise.reject(new Error('plain fetch')));
+    expect(LOCAL_FETCH_LIMIT_MS).toBe(0);
     const seen: unknown[] = [];
     const server = createServer((req, res) => {
       seen.push(req.headers['x-aipp-key']);
@@ -405,6 +607,7 @@ describe('calls of commands to the gateway', () => {
       expect(await late).toEqual({ answer: 'late' });
       expect(seen).toContain('k');
     } finally {
+      vi.unstubAllGlobals();
       server.closeAllConnections();
       server.close();
     }
@@ -413,16 +616,35 @@ describe('calls of commands to the gateway', () => {
 
 describe('what a service is told', () => {
   const env = { AIPP_HOME: '/srv/50% "a" b' };
-  const input = { nodePath: '/opt/my node', cliPath: '/srv/$x/aipp.js', env };
+  const input = { nodePath: '/opt/$my node', cliPath: '/srv/$x/aipp.js', env };
 
   it('has quoted paths and the home of aipp', () => {
     const unit = systemdUnit(input);
-    expect(unit).toContain('ExecStart="/opt/my node" "/srv/$$x/aipp.js" start');
+    expect(unit).toContain(
+      'ExecStart="/opt/$my node" "/srv/$$x/aipp.js" start',
+    );
     expect(unit).toContain('Environment="AIPP_HOME=/srv/50%% \\"a\\" b"');
     expect(launchdPlist(input)).toMatch(
       /<key>EnvironmentVariables<\/key>\s*<dict>\s*<key>AIPP_HOME<\/key>\s*<string>\/srv\/50% "a" b<\/string>/,
     );
     expect(launchdPlist({ ...input, env: {} })).not.toContain('Environment');
+  });
+
+  it('names an old supervisor that would not make room', () => {
+    const input = {
+      platform: 'windows' as const,
+      nodePath: 'node',
+      cliPath: 'aipp.js',
+      aippHome: home,
+      home: paths.home,
+      appData: join(root, 'appdata'),
+      port: 9,
+    };
+    const host = { run: () => 0, spawnDetached: () => undefined };
+    expect(installService(input, host).note).toBeUndefined();
+    expect(installService(input, host).note).toBeUndefined();
+    put(join(home, 'aiproviderproxy-supervisor.ps1'), 'while (Test-Path x) {}');
+    expect(installService(input, host).note).toContain('service uninstall');
   });
 
   it('is what this shell has', async () => {
@@ -443,7 +665,7 @@ describe.runIf(process.platform === 'win32')('on Windows itself', () => {
     });
 
   it('runs a script below a folder with accented letters', async () => {
-    const dir = join(root, 'József 50% ř');
+    const dir = join(root, 'József O’Brien 50% ř');
     const script = put(
       join(dir, 'x.ps1'),
       "﻿[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'ran.txt'), 'jó')",
@@ -455,29 +677,33 @@ describe.runIf(process.platform === 'win32')('on Windows itself', () => {
   }, 60_000);
 
   it('a new supervisor takes over from the one before', async () => {
-    const dir = join(root, 'József');
+    const dir = join(root, 'József O’Brien');
     const cli = put(
       join(dir, 'gateway.cjs'),
       "require('fs').appendFileSync(require('path').join(__dirname, 'started.txt'), process.env.AIPP_HOME + '\\n');",
     );
     const script = join(dir, 'supervisor.ps1');
-    const install = (name: string) =>
-      put(
-        script,
-        '﻿' +
-          windowsSupervisor({
-            nodePath: process.execPath,
-            cliPath: cli,
-            // The discard port: nothing answers there.
-            port: 9,
-            env: { AIPP_HOME: name },
-          })
-            .replace(
-              'Local\\aiproviderproxy-supervisor',
-              `Local\\aipp-test-${process.pid}-${root.slice(-6)}`,
-            )
-            .replace('-Seconds 60', '-Seconds 1'),
-      );
+    const install = (name: string) => {
+      let own = windowsSupervisor({
+        nodePath: process.execPath,
+        cliPath: cli,
+        // The discard port: nothing answers there.
+        port: 9,
+        env: { AIPP_HOME: name },
+      });
+      for (const [live, test] of [
+        [
+          'Local\\aiproviderproxy-supervisor',
+          `Local\\aipp-test-${process.pid}-${root.slice(-6)}`,
+        ],
+        ['-Seconds 60', '-Seconds 1'],
+      ]) {
+        // Without this the test would use the mutex of the live service.
+        expect(own.split(live)).toHaveLength(2);
+        own = own.replace(live, test);
+      }
+      put(script, `\ufeff${own}`);
+    };
     const start = () =>
       spawn(
         'powershell',
@@ -495,6 +721,20 @@ describe.runIf(process.platform === 'win32')('on Windows itself', () => {
     let second: ReturnType<typeof spawn> | undefined;
     try {
       await until(() => started().includes('első'));
+      // A backup or a virus scan holds the script for some rounds.
+      const held = spawnSync(
+        'powershell',
+        [
+          '-NoProfile',
+          '-Command',
+          `$f = [IO.File]::Open('${script.replace(/['\u2019]/g, '$&$&')}', 'Open', 'ReadWrite', 'None'); Start-Sleep 4; $f.Close(); 'held'`,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(held.stdout.trim()).toBe('held');
+      const before = started().length;
+      await until(() => started().length > before);
+      expect(ended(first)).toBe(false);
       install('második');
       second = start();
       await until(() => ended(first));

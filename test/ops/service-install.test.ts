@@ -119,7 +119,8 @@ describe('systemd and launchd', () => {
     );
     expect(host.runs).toEqual([
       'systemctl --user daemon-reload',
-      'systemctl --user enable --now aiproviderproxy.service',
+      'systemctl --user enable aiproviderproxy.service',
+      'systemctl --user restart aiproviderproxy.service',
     ]);
     const off = recorder();
     uninstallService(input('systemd'), off);
@@ -139,6 +140,13 @@ describe('systemd and launchd', () => {
     const host = recorder();
     const { files } = installService(input('launchd'), host);
     expect(host.runs).toEqual([`launchctl load -w ${files[0]}`]);
+    // Again, for an upgrade: launchd must let go of the old one first.
+    const again = recorder();
+    installService(input('launchd'), again);
+    expect(again.runs).toEqual([
+      `launchctl unload ${files[0]}`,
+      `launchctl load -w ${files[0]}`,
+    ]);
     const off = recorder();
     uninstallService(input('launchd'), off);
     expect(off.runs).toEqual([`launchctl unload -w ${files[0]}`]);

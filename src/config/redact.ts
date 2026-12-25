@@ -36,7 +36,8 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /ya29\.[A-Za-z0-9._-]{16,}/g,
   // aipp's own local keys, and a password in a URL (Task 147).
   /aippk_[A-Za-z0-9_-]{8,}/g,
-  /(?<=:\/\/[^:@/\s]{1,256}:)[^@/\s]+(?=@)/g,
+  // Not a port (`http://host:80,"a@b"`): digits that end before the `@`.
+  /(?<=:\/\/[^:@/\s]{0,256}:)(?!\d{1,5}(?!@)\W)[^@/\s"',<>[\](){}?#]+(?=@)/g,
 ];
 
 /** A shorter value is a placeholder, and would match ordinary text. */
@@ -113,6 +114,28 @@ export async function* redactStream(
   }
 }
 
+/** Names of query parameters that carry a secret, beside the sensitive keys. */
+const SECRET_PARAM_RE = /^(?:key|token|sig|signature|code|auth)$/i;
+
+/**
+ * An address as a setting holds it, without what signs in with it (Task 147):
+ * everything before the `@`, and the values of secret parameters.
+ */
+function redactAddress(url: string): string {
+  let out = url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, `$1${REDACTED}@`);
+  if (out === url && url.includes('@') && !URL.canParse(url)) {
+    // A password with a `/` in it: where it ends cannot be told.
+    out = url.replace(/^([a-z][a-z0-9+.-]*:\/\/).*@/i, `$1${REDACTED}@`);
+  }
+  return out.replace(
+    /([?&])([^=&#]+)=([^&#]*)/g,
+    (whole, mark: string, name: string) =>
+      SECRET_PARAM_RE.test(name) || isSensitiveKey(name)
+        ? `${mark}${name}=${REDACTED}`
+        : whole,
+  );
+}
+
 /** The path of a webhook URL is its secret (Slack, Discord, Teams). */
 const WEBHOOK_KEY_RE = /webhook[_-]?url$/i;
 
@@ -126,7 +149,8 @@ function redactWebhook(url: string): string {
 
 /** True if a value under `key` should be dropped wholesale. */
 export function isSensitiveKey(key: string): boolean {
-  return SENSITIVE_KEY_RE.test(key);
+  // `credentialMode` says how to sign in, not with what.
+  return SENSITIVE_KEY_RE.test(key) && !/mode$/i.test(key);
 }
 
 /**
@@ -146,7 +170,9 @@ export function redactValue(value: unknown, key?: string): unknown {
     if (key !== undefined && WEBHOOK_KEY_RE.test(key)) {
       return redactWebhook(value);
     }
-    return redactString(value);
+    return redactString(
+      /^[a-z][a-z0-9+.-]*:\/\/\S+$/i.test(value) ? redactAddress(value) : value,
+    );
   }
   if (typeof value === 'number' || typeof value === 'boolean') {
     return value;

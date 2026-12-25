@@ -23,6 +23,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { configHome, saveConfig } from './loader.js';
 import { configSchema, ROUTING_MODES, type Config } from './schema.js';
+import { secureFile } from './security.js';
 import { isPrivateHost } from './ssrf.js';
 
 /** True when a base URL would need the SSRF opt-in (http or a private host). */
@@ -70,6 +71,8 @@ export interface MigrateOptions {
   targetHome?: string;
   /** Re-run even if the migration marker is present. */
   force?: boolean;
+  /** Replace a config that exists, after a copy; runs again like `force`. */
+  replaceConfig?: boolean;
 }
 
 export interface MigrationResult {
@@ -232,7 +235,7 @@ export function migrateFromRelayplane(
   const configPath = join(targetHome, 'config.json');
   const warnings: string[] = [];
 
-  if (existsSync(markerPath) && !opts.force) {
+  if (existsSync(markerPath) && !opts.force && !opts.replaceConfig) {
     return {
       alreadyMigrated: true,
       configPath,
@@ -267,12 +270,20 @@ export function migrateFromRelayplane(
   mkdirSync(targetHome, { recursive: true });
   // What aipp has already is never written over (Task 147): a history and a
   // budget of its own are worth more than the old ones, and cannot be merged.
-  const keptConfig = existsSync(configPath) && !opts.force;
+  const keptConfig = existsSync(configPath) && !opts.replaceConfig;
   if (keptConfig) {
     warnings.push(
-      `Kept your config at ${configPath}; --force replaces it with the RelayPlane settings and leaves a copy in ${configPath}.bak.`,
+      `Kept your config at ${configPath}; --replace-config replaces it with the RelayPlane settings and keeps a copy.`,
     );
   } else {
+    if (existsSync(configPath)) {
+      // A copy of its own: the next change of a setting replaces the .bak.
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const copyPath = `${configPath}.before-migration-${stamp}`;
+      cpSync(configPath, copyPath);
+      secureFile(copyPath);
+      warnings.push(`Your config before this is in ${copyPath}.`);
+    }
     saveConfig(mapped.config, configPath);
   }
 
@@ -291,6 +302,10 @@ export function migrateFromRelayplane(
     }
     mkdirSync(dirname(target), { recursive: true });
     cpSync(src, target, { recursive: true });
+    // The newest entries of a database can still be in its log.
+    if (from.endsWith('.db') && existsSync(`${src}-wal`)) {
+      cpSync(`${src}-wal`, `${target}-wal`);
+    }
     copiedFiles.push(name);
   };
   for (const [from, to] of DATA_FILES) {

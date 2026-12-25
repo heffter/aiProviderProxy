@@ -5,6 +5,7 @@
  * Split out of `cli.ts` (Task 114); behaviour and output are unchanged.
  */
 
+import type { ProxyProbe } from '../proxy/probe.js';
 import { TokemetryOutbox } from '../integrations/tokemetry/index.js';
 import { userInfo } from 'node:os';
 import { type Report } from './operator.js';
@@ -36,6 +37,8 @@ export interface CliDeps {
   probeHealth?: (baseUrl: string) => Promise<boolean>;
   /** Port probe for the Claude Code proxy (Task 82); tests inject one. */
   probePort?: (host: string, port: number) => Promise<boolean>;
+  /** Whether the proxy takes the current token (Task 147); tests inject one. */
+  probeProxy?: (probe: ProxyProbe) => Promise<boolean>;
   /** Runs service-manager commands; injected in tests (Task 66). */
   serviceHost?: ServiceHost;
   /** Starts Codex and waits for it; injected in tests (Task 140). */

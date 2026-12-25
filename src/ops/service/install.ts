@@ -14,7 +14,13 @@
  * never touch the real Startup folder or service manager.
  */
 
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   launchdPlist,
@@ -55,6 +61,8 @@ export interface ServiceFiles {
   files: string[];
   /** Commands run, for the report. */
   commands: string[];
+  /** What the user must know, if anything. */
+  note?: string;
 }
 
 const NAME = 'aiproviderproxy';
@@ -72,7 +80,9 @@ export function startupFolder(appData: string): string {
 }
 
 /** Quote a value for a PowerShell single-quoted string. */
-const psQuote = (s: string): string => `'${s.replace(/'/g, "''")}'`;
+// PowerShell ends the string at a typographic apostrophe as well.
+const psQuote = (s: string): string =>
+  `'${s.replace(/['\u2018-\u201b]/g, '$&$&')}'`;
 
 /**
  * How long a new supervisor waits for the one it replaces, ms: its sleep of a
@@ -95,7 +105,13 @@ export function windowsSupervisor(input: {
     "$ErrorActionPreference = 'Continue'",
     '',
     '# This script as it was when it started.',
-    '$self = [IO.File]::ReadAllText($PSCommandPath)',
+    '$self = $null',
+    'while ($null -eq $self) {',
+    '  try { $self = [IO.File]::ReadAllText($PSCommandPath) } catch {',
+    '    if (-not (Test-Path -LiteralPath $PSCommandPath)) { exit 0 }',
+    '    Start-Sleep -Seconds 1',
+    '  }',
+    '}',
     '',
     '# One supervisor per user session. One that this replaces sees the new',
     '# script within a minute and a probe, and ends.',
@@ -103,8 +119,11 @@ export function windowsSupervisor(input: {
     `try { $mine = $mutex.WaitOne(${SUPERVISOR_HANDOVER_MS}) } catch { $mine = $true } # its holder was ended`,
     'if (-not $mine) { exit 0 }',
     // While it waited a further install may have written another script.
+    '# A script that cannot be read is held by a backup or a virus scan, not',
+    '# replaced; one that is gone was uninstalled.',
     'function Test-Current {',
-    '  try { [IO.File]::ReadAllText($PSCommandPath) -ceq $self } catch { $false }',
+    '  try { [IO.File]::ReadAllText($PSCommandPath) -ceq $self }',
+    '  catch { Test-Path -LiteralPath $PSCommandPath }',
     '}',
     ...Object.entries(input.env ?? {}).map(
       ([name, value]) => `$env:${name} = ${psQuote(value)}`,
@@ -227,6 +246,10 @@ export function installService(
   switch (input.platform) {
     case 'windows': {
       const layout = windowsLayout(input);
+      // One from before Task 147 does not look whether it was replaced.
+      const deaf =
+        existsSync(layout.supervisor) &&
+        !readFileSync(layout.supervisor, 'utf8').includes('Test-Current');
       layout.files.forEach((f) => write(f.path, f.content));
       // Start it the way logon does: through the launcher. Launching
       // powershell.exe detached directly gives it no console, and it then
@@ -235,17 +258,37 @@ export function installService(
       const args = ['/d', '/c', launcher];
       commands.push(['cmd.exe', ...args].join(' '));
       host.spawnDetached('cmd.exe', args);
-      return { files: layout.files.map((f) => f.path), commands };
+      return {
+        files: layout.files.map((f) => f.path),
+        commands,
+        ...(deaf
+          ? {
+              note:
+                'The supervisor that may still be running is of an older version and ' +
+                'does not make room for this one. Run aipp service uninstall, wait ' +
+                'until supervisor.log says that it has ended (about a minute), and ' +
+                'install again; or log off and on.',
+            }
+          : {}),
+      };
     }
     case 'systemd': {
       const file = systemdFile(input.home);
       write(file, systemdUnit(input));
       run('systemctl', ['--user', 'daemon-reload']);
-      run('systemctl', ['--user', 'enable', '--now', `${NAME}.service`]);
+      run('systemctl', ['--user', 'enable', `${NAME}.service`]);
+      // Starts it, or replaces one that runs from the files before.
+      run('systemctl', ['--user', 'restart', `${NAME}.service`]);
       return { files: [file], commands };
     }
     case 'launchd': {
       const file = launchdFile(input.home);
+      if (existsSync(file)) {
+        // Else launchd keeps what it loaded before. Not loaded is fine.
+        const args = ['unload', file];
+        commands.push(['launchctl', ...args].join(' '));
+        host.run('launchctl', args);
+      }
       write(file, launchdPlist(input));
       run('launchctl', ['load', '-w', file]);
       return { files: [file], commands };

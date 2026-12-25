@@ -182,7 +182,7 @@ describe('connect claude: project header (Task 69)', () => {
     );
   });
 
-  it('keeps other custom headers and removes only its own on disconnect', () => {
+  it('keeps other custom headers and puts the project line back on disconnect', () => {
     write(
       projectFile(),
       JSON.stringify({
@@ -195,7 +195,7 @@ describe('connect claude: project header (Task 69)', () => {
     );
     disconnectClaude(paths, true);
     expect(settingsOf(projectFile()).env?.ANTHROPIC_CUSTOM_HEADERS).toBe(
-      'x-team: blue',
+      'x-team: blue\nx-aipp-project: old',
     );
   });
 

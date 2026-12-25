@@ -52,9 +52,10 @@ Safety rules:
 
 - **The gateway must be answering.** `connect` probes `/health` first and
   refuses otherwise, so a tool is never pointed at a dead port. In proxy mode the
-  proxy must answer as well (Task 147): when it does not, or its authority was
-  only just created, restart the gateway and run the command again. Nothing is
-  written before that.
+  proxy must take the current token and show the current certificate as well
+  (Task 147). A gateway that was started before `aipp proxy init --rotate` still
+  runs the proxy from before: restart it, then run the command again. Nothing is
+  written before that. `--base-url` works without the proxy.
 - **Loopback only (`--base-url` and Codex).** Proxy mode is not affected: the
   proxy adds the gateway token itself, so it never lands in a settings file.
   When the gateway binds a non-loopback host, clients must
@@ -80,7 +81,10 @@ Safety rules:
   changed the value yourself after connecting, `disconnect` leaves it alone and
   says so. After a further `connect`, `disconnect` puts back the value you had
   set, not the one from before the first.
-- A settings file that is not valid JSON is never rewritten.
+- A settings file that is not valid JSON is never rewritten. A `config.toml` that
+  sets `model_provider`, `openai_base_url` or `model_providers` in a form aipp does
+  not edit (a quoted name, a text of several lines, an inline table) is refused:
+  a second setting beside it would make the file invalid.
 - A settings file is replaced in one step (a temporary file renamed over it),
   so a crash cannot leave Claude Code or Codex with a half-written file. A
   file that is a symbolic link is written through to its target.
@@ -149,7 +153,8 @@ The service runs the `aipp` you invoked `install` from. Install from a
 stable location (a global `npm install`, or a release checkout), not from a
 working tree you rebuild, and re-run `aipp service install` after moving or
 upgrading it. On Windows the new supervisor then takes over from the running one
-within about a minute (Task 147).
+within about a minute (Task 147). One from before Task 147 does not make room; the
+command says so, and [operator.md](operator.md) has the steps.
 
 A service does not see the environment of your shell. `install` and `template`
 write `AIPP_HOME` and `AIPP_CONFIG_PATH` into the service when they are set where

@@ -62,6 +62,8 @@ export interface ConnectRecord {
   createdEnv?: boolean;
   /** Claude Code: aipp wrote an `x-aipp-project` custom header (Task 69). */
   projectHeader?: boolean;
+  /** The `x-aipp-project` line the user had before (Task 147). */
+  projectBefore?: string;
   /** Codex: aipp added the `[model_providers.aipp]` table. */
   addedProvider?: boolean;
   /**
@@ -180,11 +182,40 @@ function backupOnce(
     copyFileSync(file, backup);
     chmodSync(backup, 0o600);
   }
-  return inProject && existsSync(beside)
+  return inProject ? oldBackupNote(file) : [];
+}
+
+/** What to say about a copy an earlier aipp left in the project, if any. */
+function oldBackupNote(file: string): string[] {
+  const beside = `${file}.aipp-backup`;
+  return existsSync(beside)
     ? [
         `${beside} is a copy an earlier aipp made; git can see it, and it may hold keys. Delete it when you do not need it.`,
       ]
     : [];
+}
+
+/** The answer when a tool already uses aipp. */
+function alreadyConnected(
+  tool: ConnectTool,
+  file: string,
+  notes: string[] = [],
+): ConnectResult {
+  return {
+    tool,
+    file,
+    outcome: 'already',
+    ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
+  };
+}
+
+/** The user moved the connection to this address by hand: remember it. */
+function followUrl(paths: ConnectPaths, key: string, url: string): void {
+  const state = readState(paths);
+  if (state[key] && state[key].url !== url) {
+    state[key].url = url;
+    writeState(paths, state);
+  }
 }
 
 /**
@@ -302,11 +333,21 @@ export function connectClaude(
       ? withProjectHeader(currentHeaders, project)
       : currentHeaders;
   if (current === url && headers === currentHeaders) {
-    return { tool: 'claude', file, outcome: 'already' };
+    followUrl(paths, stateKey('claude', file), url);
+    return alreadyConnected(
+      'claude',
+      file,
+      projectScope ? oldBackupNote(file) : [],
+    );
   }
   const state = readState(paths);
   const key = stateKey('claude', file);
   const prior = state[key];
+  const projectBefore = prior?.projectHeader
+    ? prior.projectBefore
+    : project !== undefined
+      ? projectHeaderLine(currentHeaders)
+      : undefined;
   state[key] = {
     tool: 'claude',
     file,
@@ -317,6 +358,7 @@ export function connectClaude(
     ),
     createdEnv: prior?.createdEnv ?? env === undefined,
     projectHeader: project !== undefined || prior?.projectHeader === true,
+    ...(projectBefore !== undefined ? { projectBefore } : {}),
   };
   const notes = backupOnce(paths, file, projectScope);
   settings.env = {
@@ -339,6 +381,13 @@ export function connectClaude(
         : '') +
       notes.map((n) => ` ${n}`).join(''),
   };
+}
+
+/** The `x-aipp-project` line of `ANTHROPIC_CUSTOM_HEADERS`, if any. */
+function projectHeaderLine(headers: string | undefined): string | undefined {
+  return headers
+    ?.split(/\r?\n/)
+    .find((line) => line.split(':')[0].trim().toLowerCase() === PROJECT_HEADER);
 }
 
 /** Header lines of `ANTHROPIC_CUSTOM_HEADERS` other than `x-aipp-project`. */
@@ -403,7 +452,12 @@ export function disconnectClaude(
     record.projectHeader &&
     typeof env.ANTHROPIC_CUSTOM_HEADERS === 'string'
   ) {
-    const rest = withoutProjectHeader(env.ANTHROPIC_CUSTOM_HEADERS);
+    const rest = [
+      withoutProjectHeader(env.ANTHROPIC_CUSTOM_HEADERS),
+      record.projectBefore ?? '',
+    ]
+      .filter((part) => part !== '')
+      .join('\n');
     if (rest === '') {
       delete env.ANTHROPIC_CUSTOM_HEADERS;
     } else {
@@ -500,7 +554,11 @@ export function connectClaudeProxy(
   const key = stateKey('claude', file);
   const prior = state[key]?.proxyEnv;
   if (Object.entries(wanted).every(([k, v]) => env?.[k] === v)) {
-    return { tool: 'claude', file, outcome: 'already' };
+    return alreadyConnected(
+      'claude',
+      file,
+      projectScope ? oldBackupNote(file) : [],
+    );
   }
   const proxyEnv: Record<string, { previous: string | null; written: string }> =
     {};
@@ -622,8 +680,61 @@ export function codexAuthMode(paths: ConnectPaths): string | undefined {
 }
 
 const TABLE_HEADER = /^\s*\[/;
-const PROVIDER_LINE = /^\s*model_provider\s*=\s*(.*?)\s*(#.*)?$/;
+/**
+ * A setting on one line, whose value is a quoted text: a `#` in it is part of
+ * it (Task 147). Group 1 is the value with its quotes.
+ */
+const settingLine = (name: string): RegExp =>
+  new RegExp(
+    `^\\s*${name}\\s*=\\s*("(?!"")(?:[^"\\\\]|\\\\.)*"|'(?!'')[^']*')\\s*(#.*)?$`,
+  );
+const PROVIDER_LINE = settingLine('model_provider');
 const AIPP_TABLE = `[model_providers.${CODEX_PROVIDER_ID}]`;
+/** The same table in any legal form, and a table inside it. */
+const AIPP_HEADER = tableHeader(']');
+const AIPP_SUBTABLE = tableHeader('\\.');
+
+function tableHeader(next: string): RegExp {
+  const part = (name: string): string => `(?:${name}|"${name}"|'${name}')`;
+  return new RegExp(
+    `^\\s*\\[\\s*${part('model_providers')}\\s*\\.\\s*${part(CODEX_PROVIDER_ID)}\\s*${next}`,
+  );
+}
+
+/**
+ * Refuse a file whose own way of writing a setting aipp would not see: a second
+ * one beside it makes the file invalid, and Codex would not start.
+ */
+function refuseUnusualForms(file: string, lines: string[]): void {
+  const starts = statementStarts(lines);
+  const end = firstTable(lines);
+  for (const [name, line] of [
+    ['model_provider', PROVIDER_LINE],
+    ['openai_base_url', BASE_URL_LINE],
+  ] as const) {
+    const any = new RegExp(`^\\s*(["']?)${name}\\1\\s*=`);
+    const found = lines.filter((l, n) => n < end && starts[n] && any.test(l));
+    if (found.length > 1 || (found.length === 1 && !line.test(found[0]))) {
+      throw new ConnectError(
+        `${file} sets ${name} in a way aipp does not edit; write it once, as ${name} = "..." on a line of its own.`,
+      );
+    }
+  }
+  if (
+    lines.some(
+      (l, n) =>
+        n < end &&
+        starts[n] &&
+        /^\s*(?:model_providers|"model_providers"|'model_providers')\s*[=.]/.test(
+          l,
+        ),
+    )
+  ) {
+    throw new ConnectError(
+      `${file} lists model_providers in a way aipp cannot add to; write each as a [model_providers.NAME] table.`,
+    );
+  }
+}
 
 /**
  * For each line of a TOML file, whether a statement can begin there. Not inside
@@ -696,7 +807,7 @@ function providerLine(lines: string[]): number {
 /** The [start, end) line range of the aipp provider table, or undefined. */
 function aippTable(lines: string[]): [number, number] | undefined {
   const starts = statementStarts(lines);
-  const start = lines.findIndex((l, n) => starts[n] && l.trim() === AIPP_TABLE);
+  const start = lines.findIndex((l, n) => starts[n] && AIPP_HEADER.test(l));
   if (start === -1) {
     return undefined;
   }
@@ -707,7 +818,42 @@ function aippTable(lines: string[]): [number, number] | undefined {
   ) {
     end++;
   }
+  // Empty lines and comments at its end belong to the table that follows.
+  while (end > start + 1 && /^\s*(#.*)?$/.test(lines[end - 1])) {
+    end--;
+  }
   return [start, end];
+}
+
+/**
+ * Take aipp's table out, with the empty line before it and with tables inside
+ * it: without it they would define a provider that lacks its address.
+ */
+function removeAippTables(lines: string[]): void {
+  const range = aippTable(lines);
+  if (range) {
+    // Also drop the blank line aipp put before the table.
+    const start =
+      range[0] > 0 && lines[range[0] - 1].trim() === ''
+        ? range[0] - 1
+        : range[0];
+    lines.splice(start, range[1] - start);
+  }
+  for (;;) {
+    const starts = statementStarts(lines);
+    const start = lines.findIndex((l, n) => starts[n] && AIPP_SUBTABLE.test(l));
+    if (start === -1) {
+      return;
+    }
+    let end = start + 1;
+    while (
+      end < lines.length &&
+      !(starts[end] && TABLE_HEADER.test(lines[end]))
+    ) {
+      end++;
+    }
+    lines.splice(start, end - start);
+  }
 }
 
 /**
@@ -726,8 +872,13 @@ function codexKeyEnv(lines: string[]): string | undefined {
     : new RegExp(`"${LOCAL_KEY_HEADER}"\\s*=\\s*"([^"]+)"`).exec(line)?.[1];
 }
 
+/** At the start of a file only; {@link writeLines} keeps it there. */
+const BYTE_ORDER_MARK = /^\ufeff/;
+
 function readLines(file: string): { lines: string[]; eol: string } {
-  const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const text = existsSync(file)
+    ? readFileSync(file, 'utf8').replace(BYTE_ORDER_MARK, '')
+    : '';
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   const lines = text === '' ? [] : text.split(/\r?\n/);
   if (lines.length > 0 && lines[lines.length - 1] === '') {
@@ -737,7 +888,11 @@ function readLines(file: string): { lines: string[]; eol: string } {
 }
 
 function writeLines(file: string, lines: string[], eol: string): void {
-  writeFileAtomic(file, lines.join(eol) + eol);
+  const mark =
+    existsSync(file) && BYTE_ORDER_MARK.test(readFileSync(file, 'utf8'))
+      ? '\ufeff'
+      : '';
+  writeFileAtomic(file, mark + lines.join(eol) + eol);
 }
 
 /** The base URL of the aipp provider in Codex's config, if selected. */
@@ -759,7 +914,7 @@ export function codexBaseUrl(file: string): string | undefined {
   return undefined;
 }
 
-const BASE_URL_LINE = /^\s*openai_base_url\s*=\s*(.*?)\s*(#.*)?$/;
+const BASE_URL_LINE = settingLine('openai_base_url');
 
 /** The top-level `openai_base_url` line index, or -1. */
 function baseUrlLine(lines: string[]): number {
@@ -798,10 +953,12 @@ function connectCodexChatgpt(paths: ConnectPaths, url: string): ConnectResult {
     disconnectCodex(paths);
   }
   const { lines, eol } = readLines(file);
+  refuseUnusualForms(file, lines);
   const b = baseUrlLine(lines);
   const current = b === -1 ? null : (BASE_URL_LINE.exec(lines[b])?.[1] ?? null);
   if (current === value) {
-    return { tool: 'codex', file, outcome: 'already' };
+    followUrl(paths, stateKey('codex', file), url);
+    return alreadyConnected('codex', file);
   }
   const state = readState(paths);
   const key = stateKey('codex', file);
@@ -856,7 +1013,12 @@ export function codexConfigWithoutAipp(
   }
   const record = readState(paths)[stateKey('codex', file)];
   const b = baseUrlLine(lines);
-  if (record?.mode === 'chatgpt' && b !== -1) {
+  const own =
+    b !== -1 &&
+    record !== undefined &&
+    BASE_URL_LINE.exec(lines[b])?.[1] ===
+      `"${codexPassthroughUrl(record.url)}"`;
+  if (record?.mode === 'chatgpt' && own) {
     if (record.previous === null) {
       lines.splice(b, 1);
     } else {
@@ -924,11 +1086,12 @@ export function connectCodex(
   }
   const baseUrl = `${url}/v1`;
   const { lines, eol } = readLines(file);
+  refuseUnusualForms(file, lines);
   // A reconnect that names no variable keeps the one that is there.
   const currentKeyEnv = codexKeyEnv(lines);
   const wantedKeyEnv = keyEnv ?? currentKeyEnv;
   if (codexBaseUrl(file) === baseUrl && wantedKeyEnv === currentKeyEnv) {
-    return { tool: 'codex', file, outcome: 'already' };
+    return alreadyConnected('codex', file);
   }
   const state = readState(paths);
   const key = stateKey('codex', file);
@@ -1014,6 +1177,12 @@ export function disconnectCodex(paths: ConnectPaths): ConnectResult {
   const selected =
     p !== -1 && PROVIDER_LINE.exec(lines[p])?.[1] === `"${CODEX_PROVIDER_ID}"`;
   if (!selected) {
+    // The selection is the user's; the table is still aipp's, and would stand
+    // in the way of the next connect.
+    if (record.addedProvider) {
+      removeAippTables(lines);
+      writeLines(file, lines, eol);
+    }
     delete state[key];
     writeState(paths, state);
     return {
@@ -1028,14 +1197,8 @@ export function disconnectCodex(paths: ConnectPaths): ConnectResult {
   } else {
     lines[p] = `model_provider = ${record.previous}`;
   }
-  const range = aippTable(lines);
-  if (record.addedProvider && range) {
-    // Also drop the blank line aipp put before the table.
-    const start =
-      range[0] > 0 && lines[range[0] - 1].trim() === ''
-        ? range[0] - 1
-        : range[0];
-    lines.splice(start, range[1] - start);
+  if (record.addedProvider) {
+    removeAippTables(lines);
   }
   writeLines(file, lines, eol);
   delete state[key];

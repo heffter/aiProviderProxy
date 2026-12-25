@@ -28,12 +28,14 @@ RelayPlane cloud telemetry and `api_key` are intentionally **not** migrated
 ## Idempotency
 
 Re-running is a no-op once the marker file exists. Use `--force` to run again
-(the previous `config.json` is backed up to `config.json.bak` first).
+(for data files; a `config.json` that exists stays). `--replace-config` runs again
+and replaces the config as well; the one before is kept as
+`config.json.before-migration-<time>`, one copy per run.
 
 ## When aipp has been used already
 
 Nothing of yours is written over (Task 147). A `config.json` that exists stays,
-unless you give `--force`. A history, budget or other data file that exists stays
+unless you give `--replace-config`. A history, budget or other data file that exists stays
 in any case, and the command names both files: to use the old one instead, move
 yours away and run it again with `--force`.
 
@@ -51,7 +53,6 @@ clean slate.
 ## Safety
 
 - The source tree is read-only during migration.
-- The target `config.json` is written atomically with a `.bak` backup
-  (FR-CONFIG-002, FR-CONFIG-008).
+- The target `config.json` is written atomically (FR-CONFIG-002, FR-CONFIG-008).
 - Secrets are never embedded in the migrated config; providers reference
   credentials by env var or file (FR-CONFIG-004).

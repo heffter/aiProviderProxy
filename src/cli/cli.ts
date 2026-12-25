@@ -141,7 +141,8 @@ function helpText(): string {
     '  proxy init|status         The Claude Code proxy: create its authority and token, or show it',
     '  service install|uninstall Start the gateway at logon, or stop doing so',
     '  service status|template   Show whether it is installed, or print a definition',
-    '  migrate-from-relayplane   Import an existing ~/.relayplane install',
+    '  migrate-from-relayplane [--force] [--replace-config]',
+    '                            Import an existing ~/.relayplane install',
     '  version                   Print the version',
     '  help                      Show this help',
   ].join('\n');
