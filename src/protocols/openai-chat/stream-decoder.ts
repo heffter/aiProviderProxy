@@ -15,17 +15,26 @@
  * than aborting a stream that is otherwise fine.
  */
 
+/** A tool call open at one index of a stream. */
+interface OpenToolCall {
+  /** The provider's id; undefined while it has sent none. */
+  id: string | undefined;
+  name: string | undefined;
+  end: JsonEnd;
+  /** Arguments that came before the name; undefined once the call is out. */
+  early: string[] | undefined;
+}
+
 /**
  * The tool call open at each index of one stream. Providers repeat a call's id
  * and name on its later chunks, or send them empty; only a new id opens another
- * call (Task 141). Some send no ids at all: there a name opens another call
- * when the arguments of the one before are complete (Task 145).
+ * call (Task 141). Some send no ids at all: there another name opens another
+ * call, and so does the same name once the arguments before are complete
+ * (Task 145).
  */
-export type OpenToolCalls = Map<
-  number,
-  { id: string | undefined; name: string | undefined; end: JsonEnd }
->;
+export type OpenToolCalls = Map<number, OpenToolCall>;
 
+import { randomUUID } from 'node:crypto';
 import type { StreamEvent } from '../../providers/types.js';
 import { JsonEnd } from './json-end.js';
 import type { CanonicalChatUsage } from './response.js';
@@ -87,6 +96,48 @@ function decodeUsage(usage: unknown): CanonicalChatUsage | undefined {
   };
 }
 
+/** Whether a fragment belongs to another call than the one open there. */
+function isOtherCall(
+  current: OpenToolCall,
+  id: string | undefined,
+  name: string | undefined,
+  hasArguments: boolean,
+): boolean {
+  if (id !== undefined && current.id !== undefined) {
+    return id !== current.id;
+  }
+  if (name === undefined || current.name === undefined) {
+    // An id or a name that comes late completes the call.
+    return id !== undefined && current.end.reached;
+  }
+  return (
+    name !== current.name ||
+    // The name repeated beside nothing is the call before, ending.
+    (current.end.reached && hasArguments)
+  );
+}
+
+/** Announce a call, with what came before its name was known. */
+function announce(index: number, call: OpenToolCall): ChatUpstreamEvent[] {
+  const early = call.early ?? [];
+  call.early = undefined;
+  return [
+    {
+      type: 'tool_call_start',
+      index,
+      // The client answers by id, so a call without one gets one. It comes
+      // back in the next request, on the call and on its result alike.
+      id: call.id ?? `call_${randomUUID().replace(/-/g, '')}`,
+      name: call.name ?? '',
+    },
+    ...early.map((delta): ChatUpstreamEvent => ({
+      type: 'tool_args_delta',
+      index,
+      delta,
+    })),
+  ];
+}
+
 /**
  * Decode the `delta.tool_calls` array of one chunk.
  *
@@ -108,32 +159,41 @@ function decodeToolCalls(
     const fn = prop(entry, 'function');
     const name = str(fn, 'name') || undefined;
     const id = str(entry, 'id') || undefined;
-    const args = str(fn, 'arguments');
-    const current = open.get(index);
-    const opens =
-      current === undefined
-        ? name !== undefined || id !== undefined
-        : id !== undefined
-          ? id !== current.id
-          : name !== undefined &&
-            current.end.reached &&
-            // The name repeated beside nothing is the call before, ending.
-            (name !== current.name || !!args);
-    if (opens) {
-      open.set(index, { id, name, end: new JsonEnd() });
-      events.push({
-        type: 'tool_call_start',
-        index,
-        id: id ?? '',
-        name: name ?? '',
-      });
+    const args = str(fn, 'arguments') ?? '';
+    let call = open.get(index);
+    if (!call || isOtherCall(call, id, name, args.length > 0)) {
+      if (call?.early) {
+        events.push(...announce(index, call));
+      }
+      call = undefined;
+      if (id === undefined && name === undefined) {
+        continue;
+      }
+      call = { id, name, end: new JsonEnd(), early: [] };
+      open.set(index, call);
     }
-    if (args !== undefined && args.length > 0) {
-      open.get(index)?.end.push(args);
-      events.push({ type: 'tool_args_delta', index, delta: args });
+    call.id ??= id;
+    call.name ??= name;
+    if (call.early && call.name !== undefined) {
+      events.push(...announce(index, call));
+    }
+    if (args.length > 0) {
+      call.end.push(args);
+      if (call.early) {
+        call.early.push(args);
+      } else {
+        events.push({ type: 'tool_args_delta', index, delta: args });
+      }
     }
   }
   return events;
+}
+
+/** Announce the calls whose name never came, before the stream ends. */
+function announceNameless(open: OpenToolCalls): ChatUpstreamEvent[] {
+  return [...open].flatMap(([index, call]) =>
+    call.early ? announce(index, call) : [],
+  );
 }
 
 /**
@@ -150,7 +210,7 @@ export function decodeChatStreamEvent(
   open: OpenToolCalls = new Map(),
 ): ChatUpstreamEvent[] {
   if (event.event === 'done' || event.data === '[DONE]') {
-    return [{ type: 'done' }];
+    return [...announceNameless(open), { type: 'done' }];
   }
   const data = event.data;
   if (typeof data !== 'object' || data === null) {
@@ -198,7 +258,7 @@ export function decodeChatStreamEvent(
 
   const finish = str(choice, 'finish_reason');
   if (finish !== undefined) {
-    events.push({ type: 'finish', reason: finish });
+    events.push(...announceNameless(open), { type: 'finish', reason: finish });
   }
   // A usage-bearing trailer chunk carries no choices at all.
   const usage = decodeUsage(prop(data, 'usage'));

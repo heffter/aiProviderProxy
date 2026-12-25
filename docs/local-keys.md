@@ -152,7 +152,8 @@ prices them (see [budget.md](budget.md)):
 - The limit is checked before a request is sent, against the requests that have
   finished and the estimated cost of those that are running (Task 143). Like the
   gateway's budget it is a soft limit: the request that crosses it is sent, the
-  next one is not.
+  next one is not. That goes for a retry too: after a dropped connection, which is
+  booked at its estimate, there may be no room left for it.
 - A request on the client's own plan costs nothing, so a budget never stops it
   (Task 145). When such a client asks for a model that is paid for, the budget
   counts. Counting tokens is free as well.

@@ -24,7 +24,9 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /sk-(?:ant|or|proj|live|test|svcacct|None)-[A-Za-z0-9_-]{8,}/g,
   /sk-[A-Za-z0-9]{16,}/g,
   /Bearer\s+[A-Za-z0-9._~+/-]{8,}=*/g,
-  // In lower case it is also an English word: "bearer authentication".
+  /authorization["']?\s*[:=]\s*["']?bearer\s+[A-Za-z0-9._~+/-]{8,}=*/gi,
+  // Elsewhere in lower case it is also an English word: "bearer
+  // authentication".
   /bearer\s+(?=\S*\d)[A-Za-z0-9._~+/-]{16,}=*/gi,
   /AIza[0-9A-Za-z_-]{35}/g,
   /xai-[A-Za-z0-9]{16,}/g,

@@ -23,13 +23,40 @@ const named = (value: unknown): string | undefined =>
 /** An MCP server's policy name. */
 const mcpName = (name: unknown): string => `mcp:${named(name) ?? UNNAMED_TOOL}`;
 
+/** Types that only say how a tool is described, not what it does. */
+const PLAIN_TYPES: ReadonlySet<unknown> = new Set([
+  'function',
+  'custom',
+  'mcp_toolset',
+]);
+
+/**
+ * The type of a tool whose name does not go with it, else undefined. A tool
+ * Anthropic defines has a dated type and a fixed name: `bash_20250124` is
+ * `bash`, and the text editor is `str_replace_editor` or
+ * `str_replace_based_edit_tool`.
+ */
+function hiddenType(tool: Json): string | undefined {
+  const type = named(tool.type);
+  const name = named(tool.name);
+  if (type === undefined || name === undefined || PLAIN_TYPES.has(type)) {
+    return undefined;
+  }
+  const kind = type.replace(/_\d{8}$/, '');
+  return kind === name ||
+    (kind === 'text_editor' && name.startsWith('str_replace_'))
+    ? undefined
+    : type;
+}
+
 /**
  * The policy names of one tool: every name it carries, `mcp:<server>` for the
  * tools of an MCP server, else its type (`local_shell`).
  *
  * All of them, not the one its surface reads (Task 145): the formats keep the
  * name in different places, and a tool that is `Bash` in one and `Read` in
- * another would be ruled on as the harmless one and offered as the other. An
+ * another would be ruled on as the harmless one and offered as the other. The
+ * same goes for a type that is a tool of its own, such as `local_shell`. An
  * ordinary tool has a single name.
  */
 export function toolPolicyNames(tool: unknown): string[] {
@@ -39,6 +66,7 @@ export function toolPolicyNames(tool: unknown): string[] {
     named(object(t.function).name),
     named(object(t.custom).name),
     named(t.name),
+    hiddenType(t),
   ].filter((name) => name !== undefined);
   return names.length > 0
     ? [...new Set(names)]

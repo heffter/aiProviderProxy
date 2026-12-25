@@ -187,47 +187,51 @@ describe('an answer that breaks off (Task 145)', () => {
     gateway!.on('request', (req, res) => {
       req.resume().on('end', () => {
         res.writeHead(200, { 'content-type': 'text/event-stream' });
-        res.write(body, () => setTimeout(() => res.destroy(), 50));
+        // All at once: the client is behind when the connection breaks.
+        res.write(body, () => res.destroy());
       });
     });
     return s;
   }
 
-  it('is told to the client, after everything that had come', async () => {
-    const body = `event: a\ndata: ${'x'.repeat(300_000)}\n\nevent: error\ndata: why\n\n`;
-    const { port, proxy: p } = await startCut(body);
-    const { status, socket } = await connect(port);
-    expect(status).toContain('200');
-    const seen = await new Promise<{ text: string; complete: boolean }>(
-      (resolve, reject) => {
-        const req = https.request(
-          {
-            host: HOST,
-            method: 'POST',
-            path: '/v1/messages',
-            createConnection: () =>
-              tls.connect({
-                socket: socket!,
-                servername: HOST,
-                ca: authority.certPem,
-              }),
-          },
-          (res) => {
-            let text = '';
-            res.on('data', (c: Buffer) => (text += c.toString()));
-            res.on('error', () => undefined);
-            res.on('close', () => resolve({ text, complete: res.complete }));
-          },
-        );
-        req.on('error', reject);
-        req.end('{}');
-      },
-    );
-    expect(seen.text).toBe(body);
-    expect(seen.complete).toBe(false);
-    await p.whenIdle();
-    expect(p.activeRequests()).toBe(0);
-  });
+  it.each([20_000, 100_000, 2_000_000])(
+    'is told to the client after all of its %i characters',
+    async (size) => {
+      const body = `event: a\ndata: ${'x'.repeat(size)}\n\nevent: error\ndata: why\n\n`;
+      const { port, proxy: p } = await startCut(body);
+      const { status, socket } = await connect(port);
+      expect(status).toContain('200');
+      const seen = await new Promise<{ text: string; complete: boolean }>(
+        (resolve, reject) => {
+          const req = https.request(
+            {
+              host: HOST,
+              method: 'POST',
+              path: '/v1/messages',
+              createConnection: () =>
+                tls.connect({
+                  socket: socket!,
+                  servername: HOST,
+                  ca: authority.certPem,
+                }),
+            },
+            (res) => {
+              let text = '';
+              res.on('data', (c: Buffer) => (text += c.toString()));
+              res.on('error', () => undefined);
+              res.on('close', () => resolve({ text, complete: res.complete }));
+            },
+          );
+          req.on('error', reject);
+          req.end('{}');
+        },
+      );
+      expect(seen.text).toBe(body);
+      expect(seen.complete).toBe(false);
+      await p.whenIdle();
+      expect(p.activeRequests()).toBe(0);
+    },
+  );
 });
 
 describe('connections that ask for nothing (Task 145)', () => {

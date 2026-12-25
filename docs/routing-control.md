@@ -64,7 +64,9 @@ nothing would be worse than a refused request.
   (Task 142).
 - **OpenRouter's own routing fields are refused** with HTTP 400 on
   `/v1/chat/completions`: `models`, `preset`, `provider.only` and
-  `provider.order`. aipp could not check the models or the hosts they name. Configure fallbacks in aipp
+  `provider.order`. aipp could not check the models or the hosts they name. A
+  preset in the model name (`...@preset/name`) has no known data region and is
+  refused on every route. Configure fallbacks in aipp
   instead (Task 142).
 - **The headers are never sent upstream.** They are removed when the
   request arrives. The Codex pass-through drops every `x-aipp-` header as

@@ -491,5 +491,8 @@ describe('an answer that is fine (Task 145)', () => {
       'abcDEF',
     );
     expect(redactString('got Bearer abcdefgh')).not.toContain('abcdefgh');
+    expect(redactString('{"authorization": "bearer abcdefgh"}')).not.toContain(
+      'abcdefgh',
+    );
   });
 });

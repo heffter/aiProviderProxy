@@ -40,6 +40,24 @@ describe('regionOf', () => {
     expect(regionOf(base, 'openrouter', 'tencent/hunyuan')).toBeUndefined();
   });
 
+  it('knows nothing about an OpenRouter preset, whatever stands before it (Task 145)', () => {
+    const model = 'openai/gpt-4o@preset/mine';
+    expect(regionOf(base, 'openrouter', model)).toBeUndefined();
+    const wide = {
+      ...base,
+      providers: { openrouter: 'us' },
+      models: [
+        { provider: 'openrouter', modelPrefix: 'openai/', region: 'us' },
+      ],
+    };
+    expect(regionOf(wide, 'openrouter', model)).toBeUndefined();
+    const named = {
+      ...base,
+      models: [{ provider: 'openrouter', modelPrefix: model, region: 'us' }],
+    };
+    expect(regionOf(named, 'openrouter', model)).toBe('us');
+  });
+
   it('rates Bedrock by its profile, else by the AWS Region it is called in (Task 142)', () => {
     const rate = (model: string, region?: string) =>
       regionOf(base, 'bedrock', model, awsDataRegion(region));

@@ -653,7 +653,7 @@ Built-in packs:
 
 Every tool gets a name the policy is asked about (Task 142): its own name, also
 for custom tools and the older `functions` field, and every name when it carries
-more than one; `mcp:<server>` for an MCP
+more than one, including a type that does not go with the name; `mcp:<server>` for an MCP
 server the provider connects to; else its type, such as `local_shell`. The tools
 OpenAI hosts are ruled by `protocols.openaiResponses.allowedHostedTools`.
 

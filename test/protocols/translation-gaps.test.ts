@@ -186,6 +186,53 @@ describe('parallel tool calls in a stream', () => {
       1,
     );
     expect(starts(chunk('f', '{"a":'), chunk(undefined, '1}'))).toBe(1);
+    // Another name is another call, also after one without arguments.
+    expect(starts(chunk('f', ''), chunk('g', '{"b":2}'))).toBe(2);
+  });
+
+  it('each have an id and a name, however late these come (Task 145)', () => {
+    const decode = (...calls: object[]) => {
+      const open = new Map();
+      const events = calls.map((call) => ({
+        event: 'chunk',
+        data: { choices: [{ delta: { tool_calls: [{ index: 0, ...call }] } }] },
+      }));
+      const end = {
+        event: 'chunk',
+        data: { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+      };
+      return [...events, end].flatMap((e) =>
+        decodeChatStreamEvent(e as never, open),
+      );
+    };
+    // None sent: two calls the client can tell apart.
+    const ids = decode(
+      { function: { name: 'f', arguments: '{}' } },
+      { function: { name: 'g', arguments: '{}' } },
+    ).flatMap((e) => (e.type === 'tool_call_start' ? [e.id] : []));
+    expect(new Set(ids).size).toBe(2);
+    expect(ids.every((id) => id.startsWith('call_'))).toBe(true);
+    // The id after the name: one call.
+    expect(
+      decode(
+        { function: { name: 'f', arguments: '' } },
+        { id: 'c1', function: { arguments: '{"a":1}' } },
+      ).filter((e) => e.type === 'tool_call_start'),
+    ).toHaveLength(1);
+    // The name after the id and the first arguments.
+    expect(
+      decode(
+        { id: 'c1', function: { arguments: '{"a":' } },
+        { function: { name: 'f', arguments: '1}' } },
+      ),
+    ).toEqual([
+      { type: 'tool_call_start', index: 0, id: 'c1', name: 'f' },
+      { type: 'tool_args_delta', index: 0, delta: '{"a":' },
+      { type: 'tool_args_delta', index: 0, delta: '1}' },
+      { type: 'finish', reason: 'tool_calls' },
+    ]);
+    // A name that never comes does not lose the call.
+    expect(decode({ id: 'c1', function: { arguments: '{}' } })).toHaveLength(3);
   });
 
   it('have one from Anthropic too', () => {

@@ -124,6 +124,9 @@ export const BUILTIN_MODEL_REGIONS: readonly ModelRegionRule[] = [
   })),
 ];
 
+/** What stands before the name of an OpenRouter preset in a model name. */
+const PRESET_MARK = '@preset/';
+
 /** The first part of an AWS Region name, as a data region. */
 const AWS_GEOGRAPHIES: Readonly<Record<string, DataRegion>> = {
   ap: 'apac',
@@ -171,6 +174,12 @@ export function regionOf(
   model: string,
   home?: DataRegion,
 ): DataRegion | undefined {
+  if (provider === 'openrouter' && model.includes(PRESET_MARK)) {
+    // The preset decides, whatever model stands before it (Task 145). Only a
+    // rule that names the preset can say where it goes.
+    const rule = modelRule(config.models, provider, model);
+    return rule?.modelPrefix.includes(PRESET_MARK) ? rule.region : undefined;
+  }
   return (
     modelRule(config.models, provider, model)?.region ??
     modelRule(BUILTIN_MODEL_REGIONS, provider, model)?.region ??

@@ -235,9 +235,25 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
       // clean end, but only after what had already come: the gateway's last
       // frame says why its answer ends here.
       up.on('error', () => undefined);
+      up.on('aborted', () => {
+        // While the client reads slower than the answer comes, its end waits
+        // in this buffer, which `pipe` drops when the source breaks.
+        let chunk: unknown;
+        while ((chunk = up.read()) !== null) {
+          res.write(chunk);
+        }
+      });
       up.on('close', () => {
-        if (!up.complete) {
+        if (up.complete) {
+          return;
+        }
+        if (res.socket) {
           closeAfterFlush(res.socket);
+        } else {
+          // Pipelined: the answer before this one still has the connection.
+          res.once('socket', (socket: net.Socket) =>
+            setImmediate(() => closeAfterFlush(socket)),
+          );
         }
       });
       up.pipe(res);

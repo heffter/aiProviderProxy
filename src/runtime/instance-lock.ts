@@ -74,15 +74,20 @@ function tryListen(address: string): Promise<Server | undefined> {
   });
 }
 
-/** Whether somebody answers at the address. */
-function held(address: string): Promise<boolean> {
+/**
+ * What is at the address: a holder that answers, the socket file of one that
+ * is gone, or nothing.
+ */
+function lookAt(address: string): Promise<'held' | 'dead' | 'free'> {
   return new Promise((done) => {
     const socket = connect(address);
     socket.once('connect', () => {
       socket.destroy();
-      done(true);
+      done('held');
     });
-    socket.once('error', () => done(false));
+    socket.once('error', (err: NodeJS.ErrnoException) =>
+      done(err.code === 'ECONNREFUSED' ? 'dead' : 'free'),
+    );
   });
 }
 
@@ -106,10 +111,12 @@ async function takeOver(address: string): Promise<Server | undefined> {
     return undefined;
   }
   try {
-    if (await held(address)) {
-      return undefined;
+    // Looked at again under the guard, and removed only when it is a file
+    // nobody listens on. One that a stopping gateway has just taken away may
+    // be another starter's by now.
+    if ((await lookAt(address)) === 'dead') {
+      rmSync(address, { force: true });
     }
-    rmSync(address, { force: true });
     return await tryListen(address);
   } finally {
     rmdirSync(guard);
@@ -117,8 +124,8 @@ async function takeOver(address: string): Promise<Server | undefined> {
 }
 
 /** Whether a gateway holds the lock of a state directory now. */
-export function isLocked(home: string): Promise<boolean> {
-  return held(lockAddress(home));
+export async function isLocked(home: string): Promise<boolean> {
+  return (await lookAt(lockAddress(home))) === 'held';
 }
 
 /**
@@ -143,7 +150,7 @@ export async function acquireInstanceLock(
     // A named pipe goes with its process; a socket file outlives a crash.
     const server =
       (await tryListen(address)) ??
-      (process.platform !== 'win32' && !(await held(address))
+      (process.platform !== 'win32' && (await lookAt(address)) === 'dead'
         ? await takeOver(address)
         : undefined);
     if (server) {
