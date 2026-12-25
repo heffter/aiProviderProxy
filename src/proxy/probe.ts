@@ -5,6 +5,7 @@
  */
 
 import { request } from 'node:http';
+import type { Socket } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 import { proxyAuthorization } from './server.js';
 import { INTERCEPT_HOSTS } from './state.js';
@@ -23,7 +24,8 @@ export interface ProxyProbe {
 /**
  * Sign in with the token and check the certificate the proxy shows for an
  * intercepted host. The proxy answers for those itself, and no request is sent,
- * so nothing leaves the machine.
+ * so nothing leaves the machine. The caller makes sure that `host` is this
+ * machine: the token goes there.
  */
 export function probeProxy(probe: ProxyProbe): Promise<boolean> {
   const [target] = INTERCEPT_HOSTS;
@@ -36,8 +38,10 @@ export function probeProxy(probe: ProxyProbe): Promise<boolean> {
       headers: { 'proxy-authorization': proxyAuthorization(probe.token) },
       agent: false,
     });
+    let tunnel: Socket | undefined;
     const done = (ok: boolean): void => {
       clearTimeout(timer);
+      tunnel?.destroy();
       req.destroy();
       resolve(ok);
     };
@@ -46,9 +50,9 @@ export function probeProxy(probe: ProxyProbe): Promise<boolean> {
     // Any answer but the opening of a tunnel, such as 407.
     req.once('response', () => done(false));
     req.once('connect', (res, socket) => {
+      tunnel = socket as Socket;
       socket.once('error', () => done(false));
       if (res.statusCode !== 200) {
-        socket.destroy();
         done(false);
         return;
       }
@@ -59,7 +63,6 @@ export function probeProxy(probe: ProxyProbe): Promise<boolean> {
       });
       const finish = (ok: boolean): void => {
         secure.destroy();
-        socket.destroy();
         done(ok);
       };
       secure.once('secureConnect', () => finish(secure.authorized));

@@ -9,7 +9,7 @@ import {
   configHome,
   loadConfig,
   setConfigValue,
-  REDACTED,
+  redactSettings,
   safeStringify,
   redactError,
   migrateFromRelayplane,
@@ -21,29 +21,13 @@ import { isLocked } from '../../runtime/instance-lock.js';
 import { type CliIO } from '../shared.js';
 import { hasFlag } from '../args.js';
 
-/** Headers set for a provider can carry a key under any name (Task 147). */
-function withoutHeaderValues(value: unknown, inHeaders = false): unknown {
-  if (Array.isArray(value)) {
-    return value.map((v) => withoutHeaderValues(v, inHeaders));
-  }
-  if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.entries(value).map(([k, v]) => [
-        k,
-        withoutHeaderValues(v, inHeaders || /headers$/i.test(k)),
-      ]),
-    );
-  }
-  return inHeaders && typeof value === 'string' ? REDACTED : value;
-}
-
 export function cmdConfigShow(io: CliIO, file: string): number {
   try {
     const { config, warnings } = loadConfig(file);
     for (const w of warnings) {
       io.err(`warning: ${w}`);
     }
-    io.out(safeStringify(withoutHeaderValues(config)));
+    io.out(safeStringify(redactSettings(config)));
     return 0;
   } catch (err) {
     io.err(`error: ${redactError(err)}`);

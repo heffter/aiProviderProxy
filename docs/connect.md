@@ -41,7 +41,7 @@ aipp disconnect codex
   (both modes write it; in proxy mode the proxy also strips it from traffic
   that goes to Anthropic)
   ([eligibility.md](eligibility.md#data-regions-per-project)). `disconnect`
-  removes only that line. User scope sends no project, so the default regions
+  removes only that line, and puts back one you had before. User scope sends no project, so the default regions
   apply. A folder name that is not a plain name (letters, digits, `.`, `_`,
   `-`) gets no header, and `connect` says so.
 - **Codex**: adds an `aipp` model provider (Responses protocol, base URL
@@ -137,7 +137,7 @@ aipp service uninstall
 | Platform | What `install` does                                                                                                                                                                                                         |
 | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Windows  | Writes `aiproviderproxy-supervisor.ps1` to the aipp home and `aiproviderproxy.cmd` to your Startup folder, then starts the supervisor. The supervisor probes `/health` every minute and starts the gateway when it is down. |
-| Linux    | Writes a systemd user unit and runs `systemctl --user enable --now`.                                                                                                                                                        |
+| Linux    | Writes a systemd user unit and runs `systemctl --user enable` and `restart`.                                                                                                                                                        |
 | macOS    | Writes a launchd agent to `~/Library/LaunchAgents` and loads it.                                                                                                                                                            |
 
 On Windows no elevation is needed: Scheduled Task registration is denied
@@ -153,7 +153,9 @@ The service runs the `aipp` you invoked `install` from. Install from a
 stable location (a global `npm install`, or a release checkout), not from a
 working tree you rebuild, and re-run `aipp service install` after moving or
 upgrading it. On Windows the new supervisor then takes over from the running one
-within about a minute (Task 147). One from before Task 147 does not make room; the
+within a few minutes (Task 147). On Linux the gateway is restarted, which ends
+running requests after its grace period; on macOS the change applies at the next
+logon, or after `uninstall` and `install`. A supervisor from before Task 147 does not make room; the
 command says so, and [operator.md](operator.md) has the steps.
 
 A service does not see the environment of your shell. `install` and `template`

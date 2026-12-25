@@ -159,8 +159,19 @@ export async function cmdCodex(
       codexPassthroughOf(codexConfigFile(own)) !== url
     ) {
       if (await (deps.probeHealth ?? defaultProbe)(url)) {
-        connectCodex(own, url);
-        io.err(`the login "${name}" now goes through aipp, like the main one`);
+        try {
+          connectCodex(own, url);
+          io.err(
+            `the login "${name}" now goes through aipp, like the main one`,
+          );
+        } catch (err) {
+          if (!(err instanceof ConnectError)) {
+            throw err;
+          }
+          io.err(
+            `warning: ${err.message} Codex starts without aipp and the plan is not read`,
+          );
+        }
       } else {
         io.err(
           `warning: aipp does not answer at ${url}; Codex starts without it and the plan is not read`,

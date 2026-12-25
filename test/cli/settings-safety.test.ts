@@ -24,8 +24,8 @@ import { setConfigValue } from '../../src/config/loader.js';
 import { migrateFromRelayplane } from '../../src/config/migrate-relayplane.js';
 import {
   redactString,
+  redactSettings,
   redactValue,
-  safeStringify,
 } from '../../src/config/redact.js';
 import { gatewayCouncil } from '../../src/council/mcp.js';
 import {
@@ -182,6 +182,15 @@ describe('migrate-from-relayplane', () => {
     });
     expect(text(join(home, 'mesh', 'mesh.db'))).toBe('mesh');
     expect(text(join(home, 'mesh', 'mesh.db-wal'))).toBe('newest');
+  });
+
+  it('puts no database next to the log of another', () => {
+    put(join(root, 'old', 'budget.db'), 'old');
+    put(join(root, 'old', 'budget.db-wal'), 'old');
+    put(join(home, 'budget.db-wal'), 'mine');
+    expect(migrate().warnings.join()).toContain('budget.db-wal');
+    expect(text(join(home, 'budget.db-wal'))).toBe('mine');
+    expect(existsSync(join(home, 'budget.db'))).toBe(false);
   });
 
   it('stops at a config it cannot read, and can be run again', () => {
@@ -354,6 +363,33 @@ describe('connect codex and other legal forms of config.toml', () => {
     expect(text(file)).toBe(content);
   });
 
+  it('with a ChatGPT login minds only the setting it writes', () => {
+    const content = 'model_providers.x.name = "x"\n"model_provider" = "x"\n';
+    const file = config(content, 'chatgpt');
+    expect(connectCodex(paths, url).outcome).toBe('connected');
+    disconnectCodex(paths);
+    expect(text(file)).toBe(content);
+    put(file, '"openai_base_url" = "http://x"\n');
+    expect(() => connectCodex(paths, url)).toThrow('in a way aipp');
+  });
+
+  it('undoes nothing when it then has to refuse', () => {
+    const file = config('model_providers.x.name = "x"\n', 'chatgpt');
+    connectCodex(paths, url);
+    const connected = text(file);
+    put(join(dirname(file), 'auth.json'), { auth_mode: 'apikey' });
+    expect(() => connectCodex(paths, url)).toThrow('in a way aipp');
+    expect(text(file)).toBe(connected);
+  });
+
+  it('writes no file for a login whose folder is gone', () => {
+    const file = config('');
+    connectCodex(paths, url);
+    rmSync(dirname(file), { recursive: true });
+    disconnectCodex(paths);
+    expect(existsSync(dirname(file))).toBe(false);
+  });
+
   it('knows its table again with a comment, and removes what is in it', () => {
     const file = config('a = 1\n');
     connectCodex(paths, url);
@@ -362,13 +398,14 @@ describe('connect codex and other legal forms of config.toml', () => {
       text(file).replace(
         '[model_providers.aipp]',
         '[ model_providers."aipp" ] # mine',
-      ) + '\n[model_providers.aipp.http_headers]\nx = "1"\n\n[last]\nb = 1\n',
+      ) +
+        '\n[model_providers.aipp.http_headers]\nx = "1"\n\n# about last\n[last]\nb = 1\n',
     );
     connectCodex(paths, 'http://127.0.0.1:4200');
     expect(text(file).match(/base_url/g)).toHaveLength(1);
     disconnectCodex(paths);
     expect(text(file)).not.toContain('aipp');
-    expect(text(file)).toContain('[last]\nb = 1\n');
+    expect(text(file)).toContain('# about last\n[last]\nb = 1\n');
   });
 
   it('leaves no table behind when the user chose another provider', () => {
@@ -404,6 +441,45 @@ describe('connect claude and what the user wrote', () => {
     );
     expect(disconnectClaude(paths, true).outcome).toBe('disconnected');
     expect(json(file).env).toEqual(before);
+  });
+});
+
+describe('the project line of the user', () => {
+  const headers = (file: string) =>
+    (json(file).env as Record<string, string>).ANTHROPIC_CUSTOM_HEADERS;
+  const set = (file: string, value: string) => {
+    const settings = json(file);
+    put(file, {
+      ...settings,
+      env: {
+        ...(settings.env as object),
+        ANTHROPIC_CUSTOM_HEADERS: value,
+      },
+    });
+  };
+  const own = 'x-aipp-project: other';
+
+  it('that replaced the one of aipp is left alone', () => {
+    const file = join(paths.cwd, '.claude', 'settings.json');
+    put(file, { env: { ANTHROPIC_CUSTOM_HEADERS: 'x-aipp-project: first' } });
+    connectClaude(paths, 'http://127.0.0.1:4100', true);
+    set(file, own);
+    disconnectClaude(paths, true);
+    expect(headers(file)).toBe(own);
+  });
+
+  it('comes back in proxy mode too, with a header added since', () => {
+    const file = join(paths.cwd, '.claude', 'settings.local.json');
+    const target = (t: string) => ({
+      proxyUrl: `http://aipp:${t}@127.0.0.1:4101`,
+      caFile: '/c',
+    });
+    put(file, { env: { ANTHROPIC_CUSTOM_HEADERS: own } });
+    connectClaudeProxy(paths, target('a'), true);
+    set(file, `${headers(file)}\nx-mine: 1`);
+    connectClaudeProxy(paths, target('b'), true);
+    disconnectClaudeProxy(paths, true);
+    expect(headers(file)).toBe(`x-mine: 1\n${own}`);
   });
 });
 
@@ -456,6 +532,19 @@ describe('connect claude', () => {
     expect(text(settings)).toBe('{}');
     expect((await run(['connect', 'claude'], deps)).code).toBe(0);
     expect(text(settings)).toContain('HTTPS_PROXY');
+  });
+
+  it('sends the token to no other machine', async () => {
+    put(join(home, 'config.json'), { proxy: { host: '192.0.2.1' } });
+    let asked = 0;
+    const r = await run(['connect', 'claude'], {
+      probeHealth: async () => true,
+      probeProxy: async () => {
+        asked += 1;
+        return true;
+      },
+    });
+    expect([r.code, asked]).toEqual([1, 0]);
   });
 
   it('knows a proxy that still runs with the token before', async () => {
@@ -537,9 +626,9 @@ describe('config show', () => {
       notes: 'with aippk_0123456789abcdef in it, http://me:s3cr3t@host:80/x',
       url: 'http://127.0.0.1:4100/v1/a@b',
     };
-    const shown = safeStringify(config);
+    const shown = JSON.stringify(redactSettings(config));
     expect(shown).not.toMatch(/s3cr3t|a-key-of-any-shape|0123456789/);
-    expect(redactValue(config)).toMatchObject({
+    expect(redactSettings(config)).toMatchObject({
       proxy: { enabled: true },
       alerts: {
         webhookUrl: 'https://hooks.example.com/<redacted>',
@@ -547,7 +636,9 @@ describe('config show', () => {
       },
       url: 'http://127.0.0.1:4100/v1/a@b',
     });
-    expect(redactValue(redactValue(config))).toEqual(redactValue(config));
+    expect(redactSettings(redactSettings(config))).toEqual(
+      redactSettings(config),
+    );
   });
 
   it('leaves text with a port and an address as it is', () => {
@@ -559,7 +650,27 @@ describe('config show', () => {
     ]) {
       expect(redactString(plain)).toBe(plain);
     }
-    expect(redactString('at http://me:12345@host/x')).not.toContain('12345');
+    for (const secret of ['12345', '1234-abc', '42!foo', '2024.x', 'a(b,c)']) {
+      expect(redactString(`at http://me:${secret}@host/x`)).toBe(
+        'at http://me:<redacted:secret>@host/x',
+      );
+    }
+  });
+
+  it('keeps addresses in prompts and answers, and is quick about them', () => {
+    const prompt = {
+      a: 'https://jira.example.com/x?key=PROJ-12&code=7',
+      b: 'ssh://git@github.com/x',
+      webhookUrl: 'https://hooks.example.com/a/b',
+      headers: { accept: 'text/plain' },
+    };
+    expect(redactValue(prompt)).toEqual(prompt);
+    const odd = `http://a/${'?'.repeat(200_000)}`;
+    const from = performance.now();
+    redactValue({ odd });
+    redactSettings({ odd });
+    // Quadratic work took over a minute for this.
+    expect(performance.now() - from).toBeLessThan(2_000);
   });
 
   it('hides every way to put a secret into an address, and header values', async () => {
@@ -576,9 +687,10 @@ describe('config show', () => {
       c: 'https://s3cr3t@h.example.com/v1',
       a: 'redis://:s3cr3t@host:6379/0',
       b: 'https://me:s3/cr3t@host/x',
+      d: 'redis://u:12/s3cr3t@host',
     };
-    expect(safeStringify(urls)).not.toMatch(/s3cr3t|cr3t/);
-    expect(redactValue(redactValue(urls))).toEqual(redactValue(urls));
+    expect(JSON.stringify(redactSettings(urls))).not.toMatch(/s3cr3t|cr3t/);
+    expect(redactSettings(redactSettings(urls))).toEqual(redactSettings(urls));
   });
 });
 
@@ -628,6 +740,15 @@ describe('what a service is told', () => {
       /<key>EnvironmentVariables<\/key>\s*<dict>\s*<key>AIPP_HOME<\/key>\s*<string>\/srv\/50% "a" b<\/string>/,
     );
     expect(launchdPlist({ ...input, env: {} })).not.toContain('Environment');
+  });
+
+  it('gives the supervisor before time for three looks at a held script', () => {
+    const ps = windowsSupervisor({ nodePath: 'n', cliPath: 'c', port: 9 });
+    const wait = Number(/WaitOne\((\d+)\)/.exec(ps)?.[1]);
+    const round = Number(/Start-Sleep -Seconds (\d\d+)/.exec(ps)?.[1]);
+    const tries = Number(/foreach \(\$try in 1\.\.(\d+)\)/.exec(ps)?.[1]);
+    // A round: the sleep, two requests of 5 s at most, and the tries.
+    expect(wait).toBeGreaterThan(3 * (round + 5 + tries) * 1000);
   });
 
   it('names an old supervisor that would not make room', () => {

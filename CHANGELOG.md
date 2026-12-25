@@ -715,7 +715,8 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
   - The copy of a project's settings is kept in the aipp home, not beside the file.
   - `service install` replaces a running Windows supervisor from this version on (an
     older one must be uninstalled first; it says so), works with accented
-    letters in paths, and hands on `AIPP_HOME`; systemd paths are quoted.
+    letters in paths, and hands on `AIPP_HOME`; systemd paths are quoted, and an install
+    on Linux restarts a running gateway.
   - `config show` hides `proxy.clientKey`, local keys, webhook paths and passwords
     in addresses.
   - A cancelled request no longer fails others that wait for the same Vertex token.

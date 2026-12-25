@@ -184,6 +184,22 @@ describe('aipp codex', () => {
     });
   });
 
+  it('starts Codex without aipp when it cannot edit its settings (Task 147)', async () => {
+    const { run, err, started } = setup();
+    const main = join(home, '.codex');
+    const work = join(home, '.codex-work');
+    signIn(main, 'acc-1');
+    await run('codex', 'add', 'work');
+    signIn(work, 'acc-2');
+    await run('connect', 'codex');
+    const own = '"openai_base_url" = "http://mine"\n';
+    writeFileSync(config(work), own);
+    expect(await run('codex', 'work')).toBe(7);
+    expect(err.join()).toContain('Codex starts without aipp');
+    expect(started).toHaveLength(1);
+    expect(readFileSync(config(work), 'utf8')).toBe(own);
+  });
+
   it('sends a further login through aipp when the main one goes there, and undoes both', async () => {
     const { run, err } = setup();
     const main = join(home, '.codex');

@@ -294,9 +294,13 @@ export function migrateFromRelayplane(
     if (!existsSync(src)) {
       return;
     }
-    if (existsSync(target)) {
+    // The log of a database that was moved away would be read into another.
+    const kept = [target, ...(from.endsWith('.db') ? [`${target}-wal`] : [])]
+      .filter((path) => existsSync(path))
+      .join(' and ');
+    if (kept !== '') {
       warnings.push(
-        `Kept your ${target}; the RelayPlane one stays at ${src}. To use that instead, move yours away and run the migration again with --force.`,
+        `Kept your ${kept}; the RelayPlane one stays at ${src}. To use that instead, move yours away and run the migration again with --force.`,
       );
       return;
     }

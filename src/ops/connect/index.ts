@@ -343,11 +343,7 @@ export function connectClaude(
   const state = readState(paths);
   const key = stateKey('claude', file);
   const prior = state[key];
-  const projectBefore = prior?.projectHeader
-    ? prior.projectBefore
-    : project !== undefined
-      ? projectHeaderLine(currentHeaders)
-      : undefined;
+  const projectBefore = ownProjectLine(currentHeaders, project, prior);
   state[key] = {
     tool: 'claude',
     file,
@@ -388,6 +384,43 @@ function projectHeaderLine(headers: string | undefined): string | undefined {
   return headers
     ?.split(/\r?\n/)
     .find((line) => line.split(':')[0].trim().toLowerCase() === PROJECT_HEADER);
+}
+
+const headerValue = (line: string): string =>
+  line.slice(line.indexOf(':') + 1).trim();
+
+/**
+ * The project line to put back at a disconnect: one that is not aipp's, now or
+ * at an earlier connect.
+ */
+function ownProjectLine(
+  headers: string | undefined,
+  project: string | undefined,
+  prior: Pick<ConnectRecord, 'projectHeader' | 'projectBefore'> | undefined,
+): string | undefined {
+  const line = projectHeaderLine(headers);
+  return project !== undefined &&
+    line !== undefined &&
+    (!prior?.projectHeader || headerValue(line) !== project)
+    ? line
+    : prior?.projectBefore;
+}
+
+/**
+ * The headers without the project line aipp wrote, and with the user's own
+ * again; as they are when the user changed or removed that line. Null for none.
+ */
+function headersWithoutAipp(
+  headers: string,
+  project: string | undefined,
+  before: string | undefined,
+): string | null {
+  const line = projectHeaderLine(headers);
+  if (line === undefined || headerValue(line) !== project) {
+    return headers;
+  }
+  const rest = [withoutProjectHeader(headers), before ?? ''];
+  return rest.filter((part) => part !== '').join('\n') || null;
 }
 
 /** Header lines of `ANTHROPIC_CUSTOM_HEADERS` other than `x-aipp-project`. */
@@ -452,13 +485,12 @@ export function disconnectClaude(
     record.projectHeader &&
     typeof env.ANTHROPIC_CUSTOM_HEADERS === 'string'
   ) {
-    const rest = [
-      withoutProjectHeader(env.ANTHROPIC_CUSTOM_HEADERS),
-      record.projectBefore ?? '',
-    ]
-      .filter((part) => part !== '')
-      .join('\n');
-    if (rest === '') {
+    const rest = headersWithoutAipp(
+      env.ANTHROPIC_CUSTOM_HEADERS,
+      projectFromHeader(basename(paths.cwd)),
+      record.projectBefore,
+    );
+    if (rest === null) {
       delete env.ANTHROPIC_CUSTOM_HEADERS;
     } else {
       env.ANTHROPIC_CUSTOM_HEADERS = rest;
@@ -565,8 +597,17 @@ export function connectClaudeProxy(
   // Headers the user added to since still name the project aipp wrote.
   const withoutOurs = (k: string, value: string): string | null =>
     k === 'ANTHROPIC_CUSTOM_HEADERS' && prior?.[k]
-      ? withoutProjectHeader(value) || null
+      ? headersWithoutAipp(value, project, state[key]?.projectBefore)
       : value;
+  const projectBefore = ownProjectLine(
+    typeof env?.ANTHROPIC_CUSTOM_HEADERS === 'string'
+      ? env.ANTHROPIC_CUSTOM_HEADERS
+      : undefined,
+    project,
+    prior?.ANTHROPIC_CUSTOM_HEADERS
+      ? { projectHeader: true, projectBefore: state[key]?.projectBefore }
+      : undefined,
+  );
   for (const [k, v] of Object.entries(wanted)) {
     const current = env?.[k];
     proxyEnv[k] = {
@@ -588,6 +629,7 @@ export function connectClaudeProxy(
     previous: null,
     createdEnv: state[key]?.createdEnv ?? env === undefined,
     proxyEnv,
+    ...(projectBefore !== undefined ? { projectBefore } : {}),
   };
   notes.push(...backupOnce(paths, file, projectScope));
   settings.env = { ...(env ?? {}), ...wanted };
@@ -705,22 +747,27 @@ function tableHeader(next: string): RegExp {
  * Refuse a file whose own way of writing a setting aipp would not see: a second
  * one beside it makes the file invalid, and Codex would not start.
  */
-function refuseUnusualForms(file: string, lines: string[]): void {
+function refuseUnusualForms(
+  file: string,
+  lines: string[],
+  mode: 'chatgpt' | 'apikey',
+): void {
   const starts = statementStarts(lines);
   const end = firstTable(lines);
-  for (const [name, line] of [
-    ['model_provider', PROVIDER_LINE],
-    ['openai_base_url', BASE_URL_LINE],
-  ] as const) {
-    const any = new RegExp(`^\\s*(["']?)${name}\\1\\s*=`);
-    const found = lines.filter((l, n) => n < end && starts[n] && any.test(l));
-    if (found.length > 1 || (found.length === 1 && !line.test(found[0]))) {
-      throw new ConnectError(
-        `${file} sets ${name} in a way aipp does not edit; write it once, as ${name} = "..." on a line of its own.`,
-      );
-    }
+  // Only what aipp writes in this mode can be in the way.
+  const [name, line] =
+    mode === 'chatgpt'
+      ? (['openai_base_url', BASE_URL_LINE] as const)
+      : (['model_provider', PROVIDER_LINE] as const);
+  const any = new RegExp(`^\\s*(["']?)${name}\\1\\s*=`);
+  const found = lines.filter((l, n) => n < end && starts[n] && any.test(l));
+  if (found.length > 1 || (found.length === 1 && !line.test(found[0]))) {
+    throw new ConnectError(
+      `${file} sets ${name} in a way aipp does not edit; write it once, as ${name} = "..." on a line of its own.`,
+    );
   }
   if (
+    mode === 'apikey' &&
     lines.some(
       (l, n) =>
         n < end &&
@@ -811,6 +858,11 @@ function aippTable(lines: string[]): [number, number] | undefined {
   if (start === -1) {
     return undefined;
   }
+  return [start, tableEnd(lines, starts, start)];
+}
+
+/** Where the table that begins at `start` ends. */
+function tableEnd(lines: string[], starts: boolean[], start: number): number {
   let end = start + 1;
   while (
     end < lines.length &&
@@ -822,14 +874,17 @@ function aippTable(lines: string[]): [number, number] | undefined {
   while (end > start + 1 && /^\s*(#.*)?$/.test(lines[end - 1])) {
     end--;
   }
-  return [start, end];
+  return end;
 }
 
 /**
  * Take aipp's table out, with the empty line before it and with tables inside
  * it: without it they would define a provider that lacks its address.
+ *
+ * @returns Whether there was anything to take out.
  */
-function removeAippTables(lines: string[]): void {
+function removeAippTables(lines: string[]): boolean {
+  const before = lines.length;
   const range = aippTable(lines);
   if (range) {
     // Also drop the blank line aipp put before the table.
@@ -843,16 +898,9 @@ function removeAippTables(lines: string[]): void {
     const starts = statementStarts(lines);
     const start = lines.findIndex((l, n) => starts[n] && AIPP_SUBTABLE.test(l));
     if (start === -1) {
-      return;
+      return lines.length < before;
     }
-    let end = start + 1;
-    while (
-      end < lines.length &&
-      !(starts[end] && TABLE_HEADER.test(lines[end]))
-    ) {
-      end++;
-    }
-    lines.splice(start, end - start);
+    lines.splice(start, tableEnd(lines, starts, start) - start);
   }
 }
 
@@ -948,12 +996,13 @@ export function codexPassthroughOf(file: string): string | undefined {
 function connectCodexChatgpt(paths: ConnectPaths, url: string): ConnectResult {
   const file = codexConfigFile(paths);
   const value = `"${codexPassthroughUrl(url)}"`;
+  // Before anything is undone for it.
+  refuseUnusualForms(file, readLines(file).lines, 'chatgpt');
   const before = readState(paths)[stateKey('codex', file)];
   if (before && before.mode !== 'chatgpt') {
     disconnectCodex(paths);
   }
   const { lines, eol } = readLines(file);
-  refuseUnusualForms(file, lines);
   const b = baseUrlLine(lines);
   const current = b === -1 ? null : (BASE_URL_LINE.exec(lines[b])?.[1] ?? null);
   if (current === value) {
@@ -1079,6 +1128,7 @@ export function connectCodex(
     return connectCodexChatgpt(paths, url);
   }
   const file = codexConfigFile(paths);
+  refuseUnusualForms(file, readLines(file).lines, 'apikey');
   // Codex changed its login since: what the other mode wrote goes first.
   const before = readState(paths)[stateKey('codex', file)];
   if (before?.mode === 'chatgpt') {
@@ -1086,7 +1136,6 @@ export function connectCodex(
   }
   const baseUrl = `${url}/v1`;
   const { lines, eol } = readLines(file);
-  refuseUnusualForms(file, lines);
   // A reconnect that names no variable keeps the one that is there.
   const currentKeyEnv = codexKeyEnv(lines);
   const wantedKeyEnv = keyEnv ?? currentKeyEnv;
@@ -1179,8 +1228,7 @@ export function disconnectCodex(paths: ConnectPaths): ConnectResult {
   if (!selected) {
     // The selection is the user's; the table is still aipp's, and would stand
     // in the way of the next connect.
-    if (record.addedProvider) {
-      removeAippTables(lines);
+    if (record.addedProvider && removeAippTables(lines)) {
       writeLines(file, lines, eol);
     }
     delete state[key];

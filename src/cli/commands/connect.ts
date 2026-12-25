@@ -285,6 +285,13 @@ export async function cmdConnect(
         );
         return 1;
       }
+      if (!isLoopbackHost(config.proxy.host)) {
+        io.err(
+          `error: proxy.host is ${config.proxy.host}; the proxy listens on this machine only. ` +
+            'Set it to 127.0.0.1 and restart aipp, or use aipp connect claude --base-url.',
+        );
+        return 1;
+      }
       const init = initProxyState(configHome());
       for (const f of init.unsecured) {
         io.err(

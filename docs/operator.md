@@ -352,7 +352,7 @@ supervisor keeps the output of the run before as `gateway.log.previous` and
 `gateway.err.log.previous`, and probes the port the running gateway wrote down.
 
 To replace an installed supervisor by a newer one, run `aipp service install`
-again. The running one sees within a minute that its script changed, and ends;
+again. The running one sees at its next look, once a minute, that its script changed, and ends;
 the new one waits for that. The gateway keeps running meanwhile. A supervisor
 from before Task 147 does not look: for that one run `aipp service uninstall`,
 wait until `supervisor.log` says that it has ended, and then install.

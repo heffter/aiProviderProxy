@@ -140,13 +140,14 @@ describe('systemd and launchd', () => {
     const host = recorder();
     const { files } = installService(input('launchd'), host);
     expect(host.runs).toEqual([`launchctl load -w ${files[0]}`]);
-    // Again, for an upgrade: launchd must let go of the old one first.
-    const again = recorder();
-    installService(input('launchd'), again);
-    expect(again.runs).toEqual([
-      `launchctl unload ${files[0]}`,
-      `launchctl load -w ${files[0]}`,
-    ]);
+    // launchd keeps what it loaded before: say so when that changed.
+    const again = (cliPath?: string) =>
+      installService(
+        { ...input('launchd'), ...(cliPath ? { cliPath } : {}) },
+        recorder(),
+      ).note;
+    expect(again()).toBeUndefined();
+    expect(again('/new/aipp.js')).toContain('until you log off');
     const off = recorder();
     uninstallService(input('launchd'), off);
     expect(off.runs).toEqual([`launchctl unload -w ${files[0]}`]);

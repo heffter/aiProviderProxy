@@ -85,10 +85,11 @@ const psQuote = (s: string): string =>
   `'${s.replace(/['\u2018-\u201b]/g, '$&$&')}'`;
 
 /**
- * How long a new supervisor waits for the one it replaces, ms: its sleep of a
- * minute, and a probe that runs into its limit.
+ * How long a new supervisor waits for the one it replaces, ms. That one looks
+ * once a minute, and may find the script held by another program: time for three
+ * rounds, or it could end after the new one gave up.
  */
-const SUPERVISOR_HANDOVER_MS = 90_000;
+const SUPERVISOR_HANDOVER_MS = 240_000;
 
 /** The PowerShell supervisor that keeps the gateway running. */
 export function windowsSupervisor(input: {
@@ -117,13 +118,22 @@ export function windowsSupervisor(input: {
     '# script within a minute and a probe, and ends.',
     "$mutex = New-Object System.Threading.Mutex($false, 'Local\\aiproviderproxy-supervisor')",
     `try { $mine = $mutex.WaitOne(${SUPERVISOR_HANDOVER_MS}) } catch { $mine = $true } # its holder was ended`,
-    'if (-not $mine) { exit 0 }',
+    'if (-not $mine) {',
+    '  # It runs the same script, or one from before Task 147.',
+    "  Add-Content -LiteralPath (Join-Path $PSScriptRoot 'supervisor.log') -Encoding utf8 `",
+    "    -Value ('{0}  another supervisor stays; this one ends' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))",
+    '  exit 0',
+    '}',
     // While it waited a further install may have written another script.
     '# A script that cannot be read is held by a backup or a virus scan, not',
     '# replaced; one that is gone was uninstalled.',
     'function Test-Current {',
-    '  try { [IO.File]::ReadAllText($PSCommandPath) -ceq $self }',
-    '  catch { Test-Path -LiteralPath $PSCommandPath }',
+    '  foreach ($try in 1..5) {',
+    '    try { return [IO.File]::ReadAllText($PSCommandPath) -ceq $self } catch { }',
+    '    if (-not (Test-Path -LiteralPath $PSCommandPath)) { return $false }',
+    '    Start-Sleep -Seconds 1',
+    '  }',
+    '  $true',
     '}',
     ...Object.entries(input.env ?? {}).map(
       ([name, value]) => `$env:${name} = ${psQuote(value)}`,
@@ -283,15 +293,20 @@ export function installService(
     }
     case 'launchd': {
       const file = launchdFile(input.home);
-      if (existsSync(file)) {
-        // Else launchd keeps what it loaded before. Not loaded is fine.
-        const args = ['unload', file];
-        commands.push(['launchctl', ...args].join(' '));
-        host.run('launchctl', args);
-      }
+      const before = existsSync(file) ? readFileSync(file, 'utf8') : undefined;
       write(file, launchdPlist(input));
       run('launchctl', ['load', '-w', file]);
-      return { files: [file], commands };
+      return {
+        files: [file],
+        commands,
+        ...(before !== undefined && before !== launchdPlist(input)
+          ? {
+              note:
+                'launchd keeps the definition it loaded before until you log off. To ' +
+                'change over now, run aipp service uninstall and install again.',
+            }
+          : {}),
+      };
     }
   }
 }

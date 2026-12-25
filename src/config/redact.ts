@@ -36,8 +36,8 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /ya29\.[A-Za-z0-9._-]{16,}/g,
   // aipp's own local keys, and a password in a URL (Task 147).
   /aippk_[A-Za-z0-9_-]{8,}/g,
-  // Not a port (`http://host:80,"a@b"`): digits that end before the `@`.
-  /(?<=:\/\/[^:@/\s]{0,256}:)(?!\d{1,5}(?!@)\W)[^@/\s"',<>[\](){}?#]+(?=@)/g,
+  // Not a port with other text after it: `http://host:80;a@b`.
+  /(?<=:\/\/[^:@/\s]{0,256}:)(?!\d{1,5}[;&|\\,(){}[\]`])[^@/\s"'<>?#]+(?=@)/g,
 ];
 
 /** A shorter value is a placeholder, and would match ordinary text. */
@@ -114,39 +114,6 @@ export async function* redactStream(
   }
 }
 
-/** Names of query parameters that carry a secret, beside the sensitive keys. */
-const SECRET_PARAM_RE = /^(?:key|token|sig|signature|code|auth)$/i;
-
-/**
- * An address as a setting holds it, without what signs in with it (Task 147):
- * everything before the `@`, and the values of secret parameters.
- */
-function redactAddress(url: string): string {
-  let out = url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, `$1${REDACTED}@`);
-  if (out === url && url.includes('@') && !URL.canParse(url)) {
-    // A password with a `/` in it: where it ends cannot be told.
-    out = url.replace(/^([a-z][a-z0-9+.-]*:\/\/).*@/i, `$1${REDACTED}@`);
-  }
-  return out.replace(
-    /([?&])([^=&#]+)=([^&#]*)/g,
-    (whole, mark: string, name: string) =>
-      SECRET_PARAM_RE.test(name) || isSensitiveKey(name)
-        ? `${mark}${name}=${REDACTED}`
-        : whole,
-  );
-}
-
-/** The path of a webhook URL is its secret (Slack, Discord, Teams). */
-const WEBHOOK_KEY_RE = /webhook[_-]?url$/i;
-
-function redactWebhook(url: string): string {
-  try {
-    return `${new URL(url).origin}/${REDACTED}`;
-  } catch {
-    return REDACTED;
-  }
-}
-
 /** True if a value under `key` should be dropped wholesale. */
 export function isSensitiveKey(key: string): boolean {
   // `credentialMode` says how to sign in, not with what.
@@ -167,12 +134,7 @@ export function redactValue(value: unknown, key?: string): unknown {
     return REDACTED;
   }
   if (typeof value === 'string') {
-    if (key !== undefined && WEBHOOK_KEY_RE.test(key)) {
-      return redactWebhook(value);
-    }
-    return redactString(
-      /^[a-z][a-z0-9+.-]*:\/\/\S+$/i.test(value) ? redactAddress(value) : value,
-    );
+    return redactString(value);
   }
   if (typeof value === 'number' || typeof value === 'boolean') {
     return value;
@@ -202,4 +164,70 @@ export function safeStringify(
 export function redactError(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err);
   return redactString(message);
+}
+
+/** Names of query parameters that carry a secret, beside the sensitive keys. */
+const SECRET_PARAM_RE = /^(?:key|token|sig|signature|code|auth)$/i;
+
+/** The path of a webhook URL is its secret (Slack, Discord, Teams). */
+const WEBHOOK_KEY_RE = /webhook[_-]?url$/i;
+
+function redactWebhook(url: string): string {
+  try {
+    return `${new URL(url).origin}/${REDACTED}`;
+  } catch {
+    return REDACTED;
+  }
+}
+
+/**
+ * An address without what signs in with it: everything before the `@`, and the
+ * values of secret parameters.
+ */
+function redactAddress(url: string): string {
+  let out = url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, `$1${REDACTED}@`);
+  if (out === url && (!/^https?:/i.test(url) || !URL.canParse(url))) {
+    // A password with a `/` in it: where it ends cannot be told.
+    out = url.replace(/^([a-z][a-z0-9+.-]*:\/\/).*@/i, `$1${REDACTED}@`);
+  }
+  return out.replace(
+    /([?&])([^=&#?]+)=([^&#]*)/g,
+    (whole, mark: string, name: string) =>
+      SECRET_PARAM_RE.test(name) || isSensitiveKey(name)
+        ? `${mark}${name}=${REDACTED}`
+        : whole,
+  );
+}
+
+/**
+ * Redact the settings, for `aipp config show` (Task 147). Beyond
+ * {@link redactValue} this hides what a setting can carry a secret in: addresses,
+ * webhook paths and header values. Not for prompts and answers, where the same
+ * text is ordinary and must stay as it is.
+ */
+export function redactSettings(value: unknown): unknown {
+  const walk = (v: unknown, key: string, inHeaders: boolean): unknown => {
+    if (Array.isArray(v)) {
+      return v.map((item) => walk(item, key, inHeaders));
+    }
+    if (v !== null && typeof v === 'object') {
+      return Object.fromEntries(
+        Object.entries(v).map(([k, item]) => [
+          k,
+          walk(item, k, inHeaders || /headers$/i.test(k)),
+        ]),
+      );
+    }
+    if (typeof v !== 'string') {
+      return v;
+    }
+    if (inHeaders) {
+      return REDACTED;
+    }
+    if (WEBHOOK_KEY_RE.test(key)) {
+      return redactWebhook(v);
+    }
+    return /^[a-z][a-z0-9+.-]*:\/\/\S+$/i.test(v) ? redactAddress(v) : v;
+  };
+  return redactValue(walk(value, '', false));
 }
