@@ -140,6 +140,7 @@ function readShadowDecisions(file: string): ShadowDecision[] {
           ...(typeof d.downshift === 'string'
             ? { downshift: d.downshift }
             : {}),
+          ...(d.perModel === true ? { perModel: true } : {}),
         });
       }
     } catch {

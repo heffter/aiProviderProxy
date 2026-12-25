@@ -5,6 +5,7 @@
  * Split out of `cli.ts` (Task 114); behaviour and output are unchanged.
  */
 
+import type { EvalReply } from '../../ops/replay/failed-call.js';
 import { join } from 'node:path';
 import { loadConfig, redactError } from '../../config/index.js';
 import { dataFile } from '../../ops/index.js';
@@ -156,10 +157,7 @@ function gatewayPoster(
   config: Config,
   projectFlag: string | undefined,
   deps: CliDeps,
-): (
-  path: string,
-  body: Record<string, unknown>,
-) => Promise<{ status: number; body: string; latencyMs: number }> {
+): (path: string, body: Record<string, unknown>) => Promise<EvalReply> {
   const bind = config.server.host;
   const host =
     isLoopbackHost(bind) || bind === '0.0.0.0' || bind === '::'
@@ -191,8 +189,15 @@ function gatewayPoster(
         body: await res.text(),
         latencyMs: Date.now() - started,
       };
-    } catch {
-      return { status: 0, body: '', latencyMs: Date.now() - started };
+    } catch (err) {
+      const { code } = ((err as Error).cause ?? {}) as { code?: string };
+      return {
+        status: 0,
+        body: '',
+        latencyMs: Date.now() - started,
+        // No gateway listens there: nothing was sent, nothing can be billed.
+        ...(code === 'ECONNREFUSED' ? { notSent: true as const } : {}),
+      };
     }
   };
 }

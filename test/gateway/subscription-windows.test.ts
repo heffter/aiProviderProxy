@@ -164,6 +164,37 @@ describe('subscription windows through the gateway', () => {
     expect(body.snapshots[0].windows[0].utilization).toBe(0.3);
   });
 
+  it('says when a plan is stopped by no window (Task 146)', async () => {
+    const { gateway, tracker } = setup({
+      status: 200,
+      body: okBody,
+      u5: '0.1',
+    });
+    const stopped = async (status: string): Promise<unknown> => {
+      tracker.observeSnapshot({
+        account: 'a',
+        provider: 'openai',
+        status,
+        observedAt: Date.now(),
+        windows: [
+          { window: '5h', utilization: 0.1, resetsAt: Date.now() + 3_600_000 },
+        ],
+      });
+      const res = await gateway.handle({
+        method: 'GET',
+        url: '/api/subscription-windows',
+        headers: {},
+        body: '',
+      });
+      const { snapshots } = JSON.parse(String(res.body)) as {
+        snapshots: Array<{ planStopped: boolean }>;
+      };
+      return snapshots[0].planStopped;
+    };
+    expect(await stopped('rejected')).toBe(true);
+    expect(await stopped('allowed')).toBe(false);
+  });
+
   it('serves a forecast with each snapshot (Task 116)', async () => {
     const { gateway, send } = setup({ status: 200, body: okBody, u5: '0.3' });
     await send({ authorization: `Bearer ${OAT}` });

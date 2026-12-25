@@ -344,8 +344,8 @@ rejected.
 
 ### `routing.dynamic`
 
-Dynamic cheapest-adequate routing (Task 68). `shadow` records, once per
-session, where it would route without moving traffic; `live` also moves a
+Dynamic cheapest-adequate routing (Task 68). `shadow` records, once per session and model
+asked for, where it would route without moving traffic; `live` also moves a
 canary share of new subscription sessions onto aipp's keys (Task 73, see
 [dynamic-routing.md](dynamic-routing.md#live-mode-overflow-task-73)). Prices come from the
 Tokemetry snapshot. `softLimit` must be below `hardLimit`.

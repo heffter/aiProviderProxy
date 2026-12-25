@@ -324,7 +324,7 @@ export async function cmdPolicyExplain(
     );
     const age = priceAgeNote(snapshot, new Date());
     if (age) {
-      io.err(age);
+      io.out(age);
     }
     return printReport(
       io,

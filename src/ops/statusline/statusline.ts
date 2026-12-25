@@ -7,7 +7,7 @@
  */
 
 import { durationText, forecastWindow } from '../subscription/forecast.js';
-import type { WindowSnapshot } from '../subscription/windows.js';
+import { planStopped, type WindowSnapshot } from '../subscription/windows.js';
 
 /** The newest request the gateway served. */
 export interface LastRequest {
@@ -106,6 +106,9 @@ export function statusLine(input: StatusLineInput): string {
   const snapshot = latestSnapshot(input.snapshots, input.provider);
   const windows = snapshot ? windowParts(snapshot, input.now) : [];
   parts.push(...(windows.length > 0 ? windows : ['windows: no reading']));
+  if (snapshot && planStopped(snapshot, input.now)) {
+    parts.push('plan stopped');
+  }
   const age = snapshot ? input.now - snapshot.observedAt : 0;
   if (windows.length > 0 && age >= OLD_READING_MS) {
     parts.push(`read ${durationText(age)} ago`);

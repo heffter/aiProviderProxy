@@ -20,7 +20,7 @@
  * real run needs an approved amount it stops before passing.
  */
 
-import { failedCallUsd } from '../replay/failed-call.js';
+import { failedCallUsd, type EvalReply } from '../replay/failed-call.js';
 import { createReadStream, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -368,17 +368,9 @@ export interface CouncilEvalReport {
 /** What the run needs from its host. */
 export interface CouncilEvalDeps {
   /** POST an Anthropic Messages body through the gateway. */
-  send: (body: Record<string, unknown>) => Promise<{
-    status: number;
-    body: string;
-    latencyMs: number;
-  }>;
+  send: (body: Record<string, unknown>) => Promise<EvalReply>;
   /** POST a council question to the gateway. */
-  council: (body: Record<string, unknown>) => Promise<{
-    status: number;
-    body: string;
-    latencyMs: number;
-  }>;
+  council: (body: Record<string, unknown>) => Promise<EvalReply>;
   price: (
     model: string,
     usage: Record<string, number | undefined>,
@@ -591,10 +583,7 @@ export function summarizeCouncilEval(
 }
 
 /** What a council run without an answer cost, as far as it says. */
-function failedCouncilCost(
-  reply: { status: number; body: string },
-  capUsd: number,
-): number {
+function failedCouncilCost(reply: EvalReply, capUsd: number): number {
   try {
     const { costUsd } = JSON.parse(reply.body) as { costUsd?: unknown };
     if (typeof costUsd === 'number' && Number.isFinite(costUsd)) {
@@ -603,7 +592,7 @@ function failedCouncilCost(
   } catch {
     // No JSON: judged by the status.
   }
-  return failedCallUsd(reply.status, capUsd);
+  return failedCallUsd(reply, capUsd);
 }
 
 /**
@@ -702,10 +691,15 @@ export async function runCouncilEval(
           entry.ok = false;
         }
       }
+      const expected = deps.estimate(
+        model,
+        tokensOf(q.text),
+        settings.maxTokens,
+      );
       spent +=
-        entry.costUsd ??
-        deps.estimate(model, tokensOf(q.text), settings.maxTokens) ??
-        0;
+        res.status === 200
+          ? (entry.costUsd ?? expected ?? 0)
+          : failedCallUsd(res, expected);
       result.baselines.push(entry);
       if (!entry.ok || !council.ok) {
         continue;
@@ -781,7 +775,7 @@ export async function runCouncilEval(
         }
       } else {
         const booked = failedCallUsd(
-          judged.status,
+          judged,
           deps.estimate(
             settings.judge,
             judgeInputTokens(q.text),

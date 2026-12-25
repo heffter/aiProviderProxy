@@ -288,7 +288,7 @@ async function refresh(){
           f.state === 'reset' ? 'has reset since this reading' : '';
         const bad = f.state !== 'reset' && (p >= warnAt || f.state === 'runs-out' || f.state === 'exhausted');
         return '<div class="card"><div class="n '+(bad?'bad':'ok')+'">'+p+'%</div><div class="l">'+esc(x.window)+' window, '+(f.state === 'reset' ? heading : left+(heading ? ', '+heading : ''))+'</div></div>';
-      }).join(''); }).join('');
+      }).join('') + (s.planStopped ? '<div class="card"><div class="n bad">stopped</div><div class="l">the plan refused the last request</div></div>' : ''); }).join('');
     // Task 118: the share of each session's prompt read from cache.
     const c = await j('/api/cache-health');
     const causes = { 'idle': 'a break longer than the cache lifetime', 'tools-changed': 'the tool list changed between turns', 'system-changed': 'the system prompt changed between turns', 'new-context': 'a new or compacted conversation', 'model-changed': 'the model changed' };

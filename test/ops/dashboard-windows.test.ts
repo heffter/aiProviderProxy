@@ -103,6 +103,16 @@ describe('dashboard: subscription window cards', () => {
     expect(page.windows.innerHTML).not.toContain('to reset');
   });
 
+  it('says when the plan itself is stopped (Task 146)', async () => {
+    const windows = [{ window: '5h', utilization: 0.1, resetsAt: now + H }];
+    const page = await render({
+      enabled: true,
+      thresholds: [80],
+      snapshots: [{ windows, planStopped: true }],
+    });
+    expect(page.windows.innerHTML).toContain('the plan refused the last');
+  });
+
   it('still renders readings that come without a forecast', async () => {
     const page = await render({
       enabled: true,

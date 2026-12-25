@@ -244,6 +244,17 @@ describe('aipp balance rows', () => {
     expect(text).not.toContain('$40.00 left');
   });
 
+  it('compares days, and knows when nothing is on record (Task 146)', async () => {
+    const sameDay = await row({
+      recordsSinceMs: Date.parse('2026-12-01T09:00:00Z'),
+    });
+    expect(sameDay).toContain('~$40.00 left');
+    expect(sameDay).not.toContain('at most');
+    expect(await row({ recordsSinceMs: undefined })).toContain(
+      'at most that: no call is on record yet',
+    );
+  });
+
   it('says when it can only be less than shown (Task 146)', async () => {
     const text = await row({
       spendSince: () => ({

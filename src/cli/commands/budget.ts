@@ -25,7 +25,6 @@ import {
 } from '../../ops/balance/balance.js';
 import type { Reservation, WindowTotals } from '../../ops/budget/ledger.js';
 import { envWithCredentials, providerKeyEnv } from '../../gateway/providers.js';
-import { MIN_RETENTION_DAYS } from '../../ops/budget/budget.js';
 import { defaultEgressFetch } from '../../net/egress.js';
 import { quotaReport } from '../operator.js';
 import {
@@ -203,12 +202,7 @@ export async function cmdBalance(
         recording: config.budget.enabled,
         // Neither older rows, which are compacted, nor the time before budgets
         // were first on are in the ledger.
-        recordsSinceMs: Math.max(
-          ledger?.oldestCall() ?? now.getTime(),
-          now.getTime() -
-            Math.max(config.budget.retentionDays, MIN_RETENTION_DAYS) *
-              86_400_000,
-        ),
+        recordsSinceMs: ledger?.oldestCall(),
         // The budget's month (Task 146), so that both name the same spend.
         monthStartMs: Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1),
         fetchFn,

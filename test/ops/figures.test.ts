@@ -23,6 +23,7 @@ import {
   claudeReadings,
 } from '../../src/ops/subscription/burn.js';
 import {
+  planStopped,
   windowReportLines,
   type WindowSnapshot,
 } from '../../src/ops/subscription/windows.js';
@@ -534,7 +535,11 @@ describe('a call of an evaluation that brings no answer', () => {
     [504, 0.5],
     [429, 0],
   ])('with status %i costs %d', (status, usd) => {
-    expect(failedCallUsd(status, 0.5)).toBe(usd);
+    expect(failedCallUsd({ status }, 0.5)).toBe(usd);
+  });
+
+  it('costs nothing when it never left', () => {
+    expect(failedCallUsd({ status: 0, notSent: true }, 0.5)).toBe(0);
   });
 
   it('counts against the approved amount, candidate and judge alike', async () => {
@@ -762,6 +767,41 @@ describe('the windows of a ChatGPT plan', () => {
     // Another limit, such as a workspace's credits: no window is used up.
     expect(read(10, 5, 'workspace_credits_depleted')).toEqual([]);
     expect(read(40, 40, '')).toEqual([]);
+  });
+});
+
+describe('a plan that is stopped by something else than a window', () => {
+  const now = Date.parse('2026-12-25T12:00:00Z');
+  const plan = (over: Partial<WindowSnapshot> = {}): WindowSnapshot => ({
+    account: 'a',
+    provider: 'openai',
+    status: 'rejected',
+    observedAt: now - 60_000,
+    windows: [{ window: '5h', utilization: 0.1, resetsAt: now + 7_200_000 }],
+    ...over,
+  });
+  const line = (s: WindowSnapshot, at = now) =>
+    statusLine({ now: at, provider: 'openai', snapshots: [s] });
+
+  it('is said, until a window has reset', () => {
+    expect(line(plan())).toContain('plan stopped');
+    expect(line(plan({ status: undefined }))).not.toContain('stopped');
+    expect(planStopped(plan(), now + 8_000_000)).toBe(false);
+  });
+
+  it('is not said of a window that is used up: that says so itself', () => {
+    const used = plan({
+      windows: [
+        {
+          window: '5h',
+          utilization: 1,
+          status: 'rejected',
+          resetsAt: now + 7_200_000,
+        },
+      ],
+    });
+    expect(line(used)).toContain('used up');
+    expect(line(used)).not.toContain('plan stopped');
   });
 });
 

@@ -21,7 +21,11 @@ import { delimiter, join, resolve } from 'node:path';
 import { restrictToUser } from '../../config/security.js';
 import { codexAccount } from '../../gateway/codex-passthrough.js';
 import { durationText } from '../subscription/forecast.js';
-import { untilReset, type WindowSnapshot } from '../subscription/windows.js';
+import {
+  planStopped,
+  untilReset,
+  type WindowSnapshot,
+} from '../subscription/windows.js';
 import {
   codexConfigWithoutAipp,
   ConnectError,
@@ -195,7 +199,10 @@ export function codexLoginLines(
             w.resetsAt !== undefined ? ` (${untilReset(w.resetsAt, now)})` : ''
           }`,
     );
-    return `${name}${windows.join(', ')}; read ${durationText(Math.max(0, now - reading.observedAt))} ago`;
+    const stopped = planStopped(reading, now)
+      ? '; the plan refused the last request'
+      : '';
+    return `${name}${windows.join(', ')}${stopped}; read ${durationText(Math.max(0, now - reading.observedAt))} ago`;
   });
 }
 

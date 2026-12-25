@@ -179,7 +179,10 @@ export interface BalanceRow {
   monthSpentUsd: number | undefined;
   /** Calls since the prepaid date whose cost is not known. */
   unpricedCalls?: number;
-  /** The day the records begin, when that is after the prepaid date. */
+  /**
+   * The day the records begin, when that is after the prepaid date; `none`
+   * without any call on record.
+   */
   recordsStart?: string;
 }
 
@@ -222,7 +225,11 @@ export function balanceReportLines(rows: BalanceRow[]): string[] {
       }
       if (row.recordsStart) {
         lines.push(
-          `${' '.repeat(width)}  at most that: the first call on record is of ${row.recordsStart}; what aipp spent before it is not in this sum`,
+          `${' '.repeat(width)}  at most that: ${
+            row.recordsStart === 'none'
+              ? 'no call is on record yet'
+              : `the first call on record is of ${row.recordsStart}`
+          }; anything aipp spent before that is not in this sum`,
         );
       }
     } else if (row.monthSpentUsd === undefined) {
@@ -261,8 +268,8 @@ export interface CollectInput {
   >;
   /** Whether spend is recorded at all: budgets are on. */
   recording: boolean;
-  /** How far back the records go, epoch ms. */
-  recordsSinceMs: number;
+  /** When the first call on record was made; undefined without any. */
+  recordsSinceMs: number | undefined;
   /** Start of the current UTC month, as the budget counts it, epoch ms. */
   monthStartMs: number;
   fetchFn: BalanceFetch;
@@ -303,10 +310,14 @@ export async function collectBalances(
         };
         row.estimate = estimateBalance(prepaid, spend);
         row.unpricedCalls = spend.unpricedCalls ?? 0;
-        if (since < input.recordsSinceMs) {
-          row.recordsStart = new Date(input.recordsSinceMs)
-            .toISOString()
-            .slice(0, 10);
+        // By day: the prepaid date has no time.
+        const day = (ms: number): string =>
+          new Date(ms).toISOString().slice(0, 10);
+        const first = input.recordsSinceMs;
+        if (first === undefined) {
+          row.recordsStart = 'none';
+        } else if (day(since) < day(first)) {
+          row.recordsStart = day(first);
         }
       }
       return row;

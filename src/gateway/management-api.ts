@@ -42,6 +42,7 @@ import { EstimateRateLimiter, estimateChat } from './openai-endpoints.js';
 import { chatErrorResponse, header, json, queryParam } from './request-util.js';
 import type { GatewayDeps, GatewayRequest, GatewayResponse } from './server.js';
 import { forecastSnapshot } from '../ops/subscription/forecast.js';
+import { planStopped } from '../ops/subscription/windows.js';
 
 /**
  * Content-Security-Policy for the dashboard page (Task 93). The page carries
@@ -363,6 +364,7 @@ export class ManagementApi {
         snapshots: (this.deps.subscriptionWindows?.snapshots() ?? []).map(
           (snapshot) => ({
             ...snapshot,
+            planStopped: planStopped(snapshot, this.deps.now?.() ?? Date.now()),
             forecast: forecastSnapshot(
               snapshot,
               this.deps.now?.() ?? Date.now(),

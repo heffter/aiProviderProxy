@@ -153,6 +153,25 @@ describe('aipp window-burn', () => {
 });
 
 describe('aipp savings', () => {
+  it('marks only the decisions logged for a first request (Task 146)', async () => {
+    put('config.json', {});
+    put('history.jsonl', []);
+    put('pricing-snapshot.json', prices());
+    const decision = (sessionId: string, perModel?: true) => ({
+      ts: new Date().toISOString(),
+      sessionId,
+      requested: 'anthropic/claude-opus-5-5',
+      choice: 'openai/gpt-5.5',
+      stay: true,
+      subscription: true,
+      ...(perModel ? { perModel } : {}),
+    });
+    put('dynamic-shadow.jsonl', [decision('a', true), decision('b', true)]);
+    expect(await run('savings')).not.toContain('logged before');
+    put('dynamic-shadow.jsonl', [decision('a', true), decision('old')]);
+    expect(await run('savings')).toContain('NOTE: 1 decision(s) were logged');
+  });
+
   it('says when its prices expired, in JSON too', async () => {
     put('config.json', {});
     put('history.jsonl', []);

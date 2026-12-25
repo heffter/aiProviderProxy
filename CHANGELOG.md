@@ -719,8 +719,10 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
   - `aipp policy replay` names the rules it cannot test; `policy explain` knows
     the monthly ceiling and says when `budget.unpriced` blocks a model.
   - `council-eval` recommends nothing on fewer than 20 judged answers, and books
-    a council that failed after it was paid for.
-  - Budget alerts cover the monthly ceiling, each threshold once a month. The dashboard says how many paid
+    a council that failed after it was paid for. A call that timed out or broke
+    counts at its estimate against the approved amount.
+  - Budget alerts cover the monthly ceiling, each threshold once a month; of several reached at once,
+    the highest is sent. The dashboard says how many paid
     requests have no price. A full ChatGPT window no longer marks the other one.
     The status line says when its reading is old.
 - Second review (2026-12-25, Task 145):

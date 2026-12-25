@@ -589,3 +589,19 @@ export function windowReportLines(
   }
   return lines;
 }
+
+/**
+ * Whether a plan refused its last request for a reason no window shows, such as
+ * used-up credits (Task 146). Not after one of its windows has reset: what the
+ * reading says may be over.
+ */
+export function planStopped(snapshot: WindowSnapshot, now: number): boolean {
+  return (
+    snapshot.status === 'rejected' &&
+    snapshot.windows.every(
+      (w) =>
+        w.status !== 'rejected' &&
+        forecastWindow(w, snapshot.observedAt, now).state !== 'reset',
+    )
+  );
+}

@@ -28,7 +28,7 @@
  * real run needs an approved amount it stops before passing.
  */
 
-import { failedCallUsd } from './failed-call.js';
+import { failedCallUsd, type EvalReply } from './failed-call.js';
 import { requestedCacheWrite } from '../budget/liability.js';
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -585,11 +585,7 @@ export function summarize(
 /** What the runner needs from its host. */
 export interface ReplayDeps {
   /** POST an Anthropic Messages body through the gateway. */
-  send: (body: Record<string, unknown>) => Promise<{
-    status: number;
-    body: string;
-    latencyMs: number;
-  }>;
+  send: (body: Record<string, unknown>) => Promise<EvalReply>;
   /** USD of a usage record, or undefined when unpriced. */
   price: (
     model: string,
@@ -782,7 +778,7 @@ export async function runReplay(
           status: res.status,
           toolProblems: [],
         });
-        spent += failedCallUsd(res.status, answerEstimate());
+        spent += failedCallUsd(res, answerEstimate());
         deps.progress?.(`${model} ${turn.id}: HTTP ${res.status}`);
         continue;
       }
@@ -875,7 +871,7 @@ export async function runReplay(
         }
       } else {
         spent += failedCallUsd(
-          judged.status,
+          judged,
           deps.estimate(
             settings.judge,
             JUDGE_INPUT_TOKENS,
