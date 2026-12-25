@@ -15,6 +15,13 @@
  * than aborting a stream that is otherwise fine.
  */
 
+/**
+ * The id of the tool call open at each index of one stream. Providers repeat
+ * a call's id and name on its later chunks, or send them empty; only a new id
+ * opens another call (Task 141).
+ */
+export type OpenToolCalls = Map<number, string>;
+
 import type { StreamEvent } from '../../providers/types.js';
 import type { CanonicalChatUsage } from './response.js';
 
@@ -29,6 +36,8 @@ export type ChatUpstreamEvent =
   | { type: 'tool_args_delta'; index: number; delta: string }
   | { type: 'finish'; reason?: string }
   | { type: 'usage'; usage: CanonicalChatUsage }
+  /** The provider reported a failure inside the stream (Task 141). */
+  | { type: 'error'; message: string }
   /** The terminal `data: [DONE]` record. */
   | { type: 'done' };
 
@@ -74,11 +83,15 @@ function decodeUsage(usage: unknown): CanonicalChatUsage | undefined {
 /**
  * Decode the `delta.tool_calls` array of one chunk.
  *
- * A fragment that names the call opens it; a fragment carrying only arguments
- * extends the call already open at that index. `index` is the upstream's own
- * tool-call index and is passed through unchanged.
+ * A fragment that names the call opens it; a fragment carrying only arguments,
+ * or the id of the call already open at that index, extends that call.
+ * `index` is the upstream's own tool-call index and is passed through
+ * unchanged. Gemini and Ollama send every call at index 0, each with its id.
  */
-function decodeToolCalls(toolCalls: unknown): ChatUpstreamEvent[] {
+function decodeToolCalls(
+  toolCalls: unknown,
+  open: OpenToolCalls,
+): ChatUpstreamEvent[] {
   if (!Array.isArray(toolCalls)) {
     return [];
   }
@@ -86,9 +99,15 @@ function decodeToolCalls(toolCalls: unknown): ChatUpstreamEvent[] {
   for (const entry of toolCalls) {
     const index = num(entry, 'index') ?? 0;
     const fn = prop(entry, 'function');
-    const name = str(fn, 'name');
-    const id = str(entry, 'id');
-    if (name !== undefined || id !== undefined) {
+    const name = str(fn, 'name') || undefined;
+    const id = str(entry, 'id') || undefined;
+    const current = open.get(index);
+    const opens =
+      current === undefined
+        ? name !== undefined || id !== undefined
+        : id !== undefined && id !== current;
+    if (opens) {
+      open.set(index, id ?? '');
       events.push({
         type: 'tool_call_start',
         index,
@@ -108,10 +127,15 @@ function decodeToolCalls(toolCalls: unknown): ChatUpstreamEvent[] {
  * Decode one parsed upstream SSE event into normalized chat events.
  *
  * @param event An event produced by `ProviderAdapter.parseStreamEvent`.
+ * @param open The stream's open tool calls; pass the same map for every event
+ *   of one stream.
  * @returns The normalized events it implies, in order; empty when the record
  *   carries nothing the client surfaces need.
  */
-export function decodeChatStreamEvent(event: StreamEvent): ChatUpstreamEvent[] {
+export function decodeChatStreamEvent(
+  event: StreamEvent,
+  open: OpenToolCalls = new Map(),
+): ChatUpstreamEvent[] {
   if (event.event === 'done' || event.data === '[DONE]') {
     return [{ type: 'done' }];
   }
@@ -123,6 +147,20 @@ export function decodeChatStreamEvent(event: StreamEvent): ChatUpstreamEvent[] {
   const choices = prop(data, 'choices');
   const choice = Array.isArray(choices) ? choices[0] : undefined;
   const delta = prop(choice, 'delta');
+  const error = prop(data, 'error') ?? prop(choice, 'error');
+  if (
+    (error !== undefined && error !== null) ||
+    str(choice, 'finish_reason') === 'error'
+  ) {
+    return [
+      {
+        type: 'error',
+        message:
+          str(error, 'message') ??
+          (typeof error === 'string' ? error : 'unknown error'),
+      },
+    ];
+  }
 
   // The role marks the opening chunk; ids come from the same record.
   if (str(delta, 'role') !== undefined) {
@@ -141,7 +179,7 @@ export function decodeChatStreamEvent(event: StreamEvent): ChatUpstreamEvent[] {
   if (content !== undefined && content.length > 0) {
     events.push({ type: 'text_delta', text: content });
   }
-  events.push(...decodeToolCalls(prop(delta, 'tool_calls')));
+  events.push(...decodeToolCalls(prop(delta, 'tool_calls'), open));
 
   const finish = str(choice, 'finish_reason');
   if (finish !== undefined) {

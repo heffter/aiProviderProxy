@@ -179,10 +179,13 @@ function errorContentType(
  * gateway envelope. The body passes through the central secret redaction: a
  * provider may echo the credential it was sent, and on a configured-key route
  * that is the operator's key, which the client must never see.
+ *
+ * @param secrets The credentials this hop sent, redacted by exact value.
  */
 export function relayUpstreamError(
   upstream: { status: number; headers: Record<string, string>; body: string },
   transforms: readonly string[],
+  secrets: readonly string[] = [],
 ): { status: number; headers: Record<string, string>; body: string } {
   const headers: Record<string, string> = {
     ...relayedHeaders(upstream.headers),
@@ -192,7 +195,7 @@ export function relayUpstreamError(
   return {
     status: upstream.status,
     headers,
-    body: redactString(upstream.body),
+    body: redactString(upstream.body, secrets),
   };
 }
 
@@ -207,12 +210,13 @@ const TRANSLATED_ERROR_MESSAGE_MAX = 500;
  * redacted, as on the native relay: a provider may echo the key it was sent.
  *
  * @param upstream The upstream status and raw body.
+ * @param secrets The credentials this hop sent, redacted by exact value.
  * @returns `Upstream error <status>`, plus the provider's message if any.
  */
-export function translatedUpstreamErrorMessage(upstream: {
-  status: number;
-  body: string;
-}): string {
+export function translatedUpstreamErrorMessage(
+  upstream: { status: number; body: string },
+  secrets: readonly string[] = [],
+): string {
   const base = `Upstream error ${upstream.status}`;
   let message: unknown;
   try {
@@ -230,5 +234,5 @@ export function translatedUpstreamErrorMessage(upstream: {
   if (typeof message !== 'string' || message.trim().length === 0) {
     return base;
   }
-  return `${base}: ${redactString(message.trim()).slice(0, TRANSLATED_ERROR_MESSAGE_MAX)}`;
+  return `${base}: ${redactString(message.trim(), secrets).slice(0, TRANSLATED_ERROR_MESSAGE_MAX)}`;
 }

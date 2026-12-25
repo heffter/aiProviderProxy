@@ -174,6 +174,9 @@ export class ChatToAnthropicTranslator {
       case 'usage':
         this.usage = event.usage;
         return [];
+      case 'error':
+        // The stream pipeline throws before a failure gets here.
+        return [];
       case 'done':
         return this.finish();
     }

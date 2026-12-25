@@ -45,6 +45,7 @@ import {
   classifyClientCredential,
   type HopRoute,
   headersForHop,
+  planReplacement,
 } from './credential-policy.js';
 import { type Complexity, type RequestSignals } from '../routing/complexity.js';
 import {
@@ -70,6 +71,7 @@ import { lacksCapability } from '../routing/engine.js';
 import { modelAliasNotice, type ResolvedModel } from '../models/aliases.js';
 import type { CapabilityName } from '../models/capabilities.js';
 import type { Config } from '../config/index.js';
+import { isLoopbackHost } from '../config/loader.js';
 import { type ModelRegistry } from '../models/registry.js';
 import {
   type OverflowDecision,
@@ -125,6 +127,9 @@ import { credentialFingerprint } from '../ops/cache/index.js';
 
 /** An issuer no hop matches: the bound state is incompatible everywhere. */
 const UNKNOWN_ISSUER = '(unknown issuer)';
+
+/** Where a Claude subscription token may go. */
+const ANTHROPIC_ORIGIN = 'https://api.anthropic.com';
 
 /**
  * The account a subscription response belongs to (Task 67): a one-way
@@ -798,13 +803,60 @@ export class RoutePlanner {
 
   /** `providers.<id>.credentialMode`, or the default (Task 33). */
   private credentialMode(provider: string): CredentialMode {
-    const entry = (
+    // Task 141: an adapter that never forwards a client's key sends the
+    // configured one, whatever the client put in its headers.
+    if (
+      this.deps.registry.has(provider) &&
+      !this.deps.registry.get(provider).authModes.includes('header_passthrough')
+    ) {
+      return 'configured';
+    }
+    return this.explicitCredentialMode(provider) ?? DEFAULT_CREDENTIAL_MODE;
+  }
+
+  /** The `credentialMode` the configuration sets, if it sets one. */
+  private explicitCredentialMode(provider: string): CredentialMode | undefined {
+    return (
       this.deps.config.providers as Record<
         string,
         { credentialMode?: CredentialMode } | undefined
       >
-    )[provider];
-    return entry?.credentialMode ?? DEFAULT_CREDENTIAL_MODE;
+    )[provider]?.credentialMode;
+  }
+
+  /**
+   * Whether a provider's base URL is Anthropic's own or on this machine
+   * (Task 141): the only places a subscription token may go.
+   */
+  private vendorOrigin(provider: string): boolean {
+    const baseUrl = (
+      this.deps.config.providers as Record<
+        string,
+        { baseUrl?: string } | undefined
+      >
+    )[provider]?.baseUrl;
+    if (provider !== 'anthropic' || !baseUrl) {
+      return true;
+    }
+    const url = new URL(baseUrl);
+    return (
+      url.origin === ANTHROPIC_ORIGIN ||
+      isLoopbackHost(url.hostname.replace(/^\[|\]$/g, ''))
+    );
+  }
+
+  /** Why this hop may not stand in for the client's plan (Task 141). */
+  planReplacement(
+    kind: ClientCredentialKind,
+    credentialClass: CredentialClass,
+    hop: { provider: string; fallbackTrigger?: string },
+  ): string | undefined {
+    return planReplacement(
+      kind,
+      credentialClass,
+      hop,
+      this.explicitCredentialMode(hop.provider),
+    );
   }
 
   /**
@@ -813,7 +865,9 @@ export class RoutePlanner {
    * not whose key the client holds (Task 54.2).
    */
   requestedProvider(route: RoutingDecision): string | undefined {
-    return resolveModel(route.requestedModel, {
+    // Task 141: the body's model, not the one an `x-aipp-model` header put
+    // in its place. The key belongs to the vendor the body names.
+    return resolveModel(route.clientModel ?? route.requestedModel, {
       providers: this.customProviders,
     })?.provider;
   }
@@ -848,7 +902,12 @@ export class RoutePlanner {
     kind: ClientCredentialKind,
     hop: HopRoute,
   ): ReturnType<typeof headersForHop> {
-    return headersForHop(headers, kind, hop, this.credentialMode(hop.provider));
+    return headersForHop(
+      headers,
+      kind,
+      { ...hop, vendorOrigin: this.vendorOrigin(hop.provider) },
+      this.credentialMode(hop.provider),
+    );
   }
 
   /**
@@ -920,6 +979,7 @@ export class RoutePlanner {
     // the body, and routing does not rewrite it.
     const asked = headers ? this.overrides.get(headers) : undefined;
     const named = asked?.model !== undefined;
+    const clientModel = requestedModel;
     if (asked?.model !== undefined) {
       requestedModel = asked.model;
     }
@@ -967,6 +1027,7 @@ export class RoutePlanner {
       },
     );
     if (decision && named) {
+      decision.clientModel = clientModel;
       decision.override = true;
       decision.policy = 'override';
       decision.reason = `named in ${OVERRIDE_HEADERS.model}`;

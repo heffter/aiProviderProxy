@@ -18,22 +18,32 @@ hold:
 2. The route is native: the client and the upstream speak the same protocol,
    with no translation. Examples: Anthropic Messages to Anthropic, Chat
    Completions forwarded verbatim, Responses to OpenAI.
-3. The hop is the primary hop. It is never forwarded on a retry, account
-   rotation, budget downgrade or fallback.
+3. The hop is the primary hop, or a retry of it after a dropped connection
+   (Task 141). It is never forwarded on an account rotation, budget downgrade
+   or fallback.
 4. The credential belongs to that provider:
    - Anthropic tokens (`sk-ant-...`) go to Anthropic only.
-   - ChatGPT-login credentials (marked by `chatgpt-account-id`) go to
-     first-party OpenAI only.
+   - A ChatGPT login (marked by `chatgpt-account-id`, or by the issuer of its
+     token) goes to no provider API. Only the Codex pass-through carries it, to
+     chatgpt.com (`aipp connect codex`).
+   - A Claude subscription token goes only to `https://api.anthropic.com`, or to
+     a `baseUrl` on this machine.
    - Any other key, whose vendor its shape does not tell, goes only to the
      provider of the model the client named, looked up in the built-in
      catalogue. When a routing mode, a policy rule or a model override sends
      the request to another vendor, the key stays behind (Task 54.2). Before,
-     an OpenAI key could reach DeepSeek or Groq this way. Bedrock never takes a
-     client key.
+     an OpenAI key could reach DeepSeek or Groq this way. The model counts as
+     the body names it, also when `x-aipp-model` replaces it. Bedrock never
+     takes a client key.
+5. The credential is in the header the provider reads: `authorization`, and for
+   Anthropic also `x-api-key`. The provider's adapter must take client keys at
+   all; Groq, xAI, DeepSeek, Mistral, Together, Fireworks and Perplexity do not.
 
 In every other case the credential headers (`authorization`, `x-api-key`,
 `x-goog-api-key`, `api-key`, `chatgpt-account-id`) are removed and the
-provider's configured key is used. Client credentials are never stored, logged
+provider's configured key is used. The request then counts as `configured` for
+every rule (eligibility, content use, limits), and the response says so with
+`x-aipp-credential: configured` (Task 141). Client credentials are never stored, logged
 or exported. The response cache keys only on a salted SHA-256 fingerprint of
 the credential, and the cache is off by default.
 
@@ -61,8 +71,11 @@ default when unset for this personal deployment:
   the request is routed normally with configured keys.
 - On `/v1/responses` and `/v1/chat/completions` the token is never
   forwarded: it travels only on `/v1/messages`, unchanged, to Anthropic. A
-  request that carries it there is served with configured keys, which is
-  API spend.
+  request for a Claude model that carries it there is refused (403), and so is
+  a request for an OpenAI model with a ChatGPT login. aipp does not replace a
+  plan by a key that is billed per token (Task 141). To allow that, set
+  `providers.anthropic.credentialMode` (or `providers.openai.credentialMode`)
+  to `configured`.
 - The tool policy (`tools`) still applies.
 
 When it is `false`, `/v1/messages` and `/v1/messages/count_tokens` refuse such

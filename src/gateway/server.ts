@@ -13,6 +13,7 @@
  */
 
 import { redactString } from '../config/redact.js';
+import { failedAnswerStatus } from './answer-check.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Config } from '../config/index.js';
 import { DEFAULT_RESPONSES_MODELS } from '../config/schema.js';
@@ -223,6 +224,7 @@ import {
 } from './native-fidelity.js';
 import {
   classifyClientCredential,
+  credentialValues,
   type ClientCredentialKind,
 } from './credential-policy.js';
 
@@ -508,7 +510,7 @@ function applySseHeaders(headers: Record<string, string>): void {
  */
 function cacheScopeFor(
   headers: Record<string, string>,
-  hop: { provider: string; accountLabel?: string },
+  hop: { provider: string; model: string; accountLabel?: string },
 ): CacheScope {
   const clientCredential =
     header(headers, 'authorization') ?? header(headers, 'x-api-key');
@@ -520,6 +522,9 @@ function cacheScopeFor(
     ),
     anthropicBeta: header(headers, 'anthropic-beta'),
     anthropicVersion: header(headers, 'anthropic-version'),
+    // Task 141: a header, a downgrade or a routing rule may send the same
+    // body to another model.
+    servedBy: `${hop.provider}/${hop.model}`,
   };
 }
 
@@ -574,6 +579,17 @@ function withHeader(
   value: string,
 ): GatewayResponse {
   return { ...response, headers: { ...response.headers, [name]: value } };
+}
+
+/** Names the credential used when it is not the one the client sent. */
+const CREDENTIAL_HEADER = 'x-aipp-credential';
+
+/** Whether a hop goes to the model the response cache was asked about. */
+function sameTarget(
+  a: { provider: string; model: string },
+  b: { provider: string; model: string },
+): boolean {
+  return a.provider === b.provider && a.model === b.model;
 }
 
 /** A copy of a header map with lower-case names. */
@@ -1274,6 +1290,14 @@ export class Gateway {
         c.model,
         headers,
       );
+      const replaced = this.routes.planReplacement(
+        kind,
+        auth.credentialClass,
+        hop,
+      );
+      if (replaced !== undefined) {
+        eligibility = { status: 'disallowed', reason: replaced };
+      }
       // Task 120: as the request path does it.
       const secretAct = this.routes.secretScanAction(
         route,
@@ -1734,8 +1758,8 @@ export class Gateway {
         fallbackFrom: hop.model,
         fallbackTrigger: 'reliability',
       };
-      // A retry is sent with the configured key, never the client's, so it
-      // must still be able to carry the request's bound state (Task 56).
+      // The retry must still be able to carry the request's bound state
+      // (Task 56).
       if (!admissible || admissible(retry)) {
         await this.sleep(
           backoffDelayMs(retryCount, policy, this.deps.random ?? Math.random),
@@ -2031,11 +2055,15 @@ export class Gateway {
     while (queue.length > 0) {
       const hop = queue.shift() as RoutingHop;
       // Only the original hop may carry the client's credential: never a
-      // retry, rotation, downgrade or fallback (Task 33).
+      // rotation, downgrade or fallback (Task 33). A retry of that hop
+      // carries it again: the operator's key would bill the operator for a
+      // connection that dropped (Task 141).
       const hopAuth = this.routes.hopHeaders(request.headers, credentialKind, {
         provider: hop.provider,
         native: codec.nativeFor(hop),
-        primary: firstHop && !hop.fallbackFrom,
+        primary:
+          (firstHop && !hop.fallbackFrom) ||
+          (hop.clientCredential === true && (hop.retryCount ?? 0) > 0),
         requestedProvider: this.routes.requestedProvider(route),
       });
       firstHop = false;
@@ -2064,6 +2092,17 @@ export class Gateway {
         hop.model,
         request.headers,
       );
+      // Task 141: a plan is not replaced by a paid key, here or on a
+      // fallback behind this hop.
+      const replaced = this.routes.planReplacement(
+        credentialKind,
+        hopAuth.credentialClass,
+        hop,
+      );
+      if (replaced !== undefined) {
+        eligibility = { status: 'disallowed', reason: replaced };
+        queue.length = 0;
+      }
       // Task 120: a request that leaves for another provider is looked
       // over for key-shaped text first. `refuse` makes the hop
       // ineligible, like a data region that is not allowed.
@@ -2102,7 +2141,11 @@ export class Gateway {
         // as an auth failure would. Not a pinned subscription request: on any
         // other account its token is stripped and the operator's key would
         // serve it (D-012; Task 59).
-        if (hop.accountLabel !== undefined && !pinned) {
+        if (
+          hop.accountLabel !== undefined &&
+          !pinned &&
+          replaced === undefined
+        ) {
           this.queueNextAccount(queue, hop, accountCursor, admissible);
         }
         if (queue.length > 0) {
@@ -2337,6 +2380,21 @@ export class Gateway {
         return failure;
       }
 
+      if (
+        !transportResponse.stream &&
+        !transportResponse.bytes &&
+        transportResponse.status >= 200 &&
+        transportResponse.status < 300
+      ) {
+        // Task 141: an error sent with a success status fails like any other.
+        const status = failedAnswerStatus(
+          transportResponse.body,
+          built.relayErrors,
+        );
+        if (status !== undefined) {
+          transportResponse = { ...transportResponse, status };
+        }
+      }
       const parsedResponse = adapter.parseResponse(transportResponse);
       // Task 67: a refusal (429) carries the window readings too, and is the
       // reading that matters most, so this runs before the status check.
@@ -2364,12 +2422,13 @@ export class Gateway {
           transportResponse.status,
           { headers: transportResponse.headers },
         );
+        const sentSecrets = credentialValues(serialized.headers);
         const failure = built.relayErrors
-          ? relayUpstreamError(transportResponse, transforms)
+          ? relayUpstreamError(transportResponse, transforms, sentSecrets)
           : this.withUpstreamRetryAfter(
               codec.failure(
                 category,
-                translatedUpstreamErrorMessage(transportResponse),
+                translatedUpstreamErrorMessage(transportResponse, sentSecrets),
               ),
               transportResponse.headers,
             );
@@ -2445,7 +2504,7 @@ export class Gateway {
           usage,
         });
       };
-      return built.render({
+      const answer = await built.render({
         transportResponse,
         parsedResponse,
         attempt,
@@ -2453,6 +2512,11 @@ export class Gateway {
         captureResponse,
         settle,
       });
+      // Task 141: the client sent a key and another one was used; it is told.
+      return credentialKind !== 'none' &&
+        hopAuth.credentialClass === 'configured'
+        ? withHeader(answer, CREDENTIAL_HEADER, 'configured')
+        : answer;
     }
     return codec.exhausted();
   }
@@ -3056,7 +3120,7 @@ export class Gateway {
               applyDowngradeHeaders(outHeaders, downgrade);
               applyOverflowHeaders(outHeaders, hop);
               // Populate the response cache for a deterministic request (miss path).
-              if (this.deps.cache && cacheKey) {
+              if (this.deps.cache && cacheKey && sameTarget(hop, primaryHop)) {
                 this.deps.cache.set(cacheKey, hop.model, responseBody);
               }
               // A streaming client on a translated upstream: re-synthesize the message
@@ -3213,7 +3277,12 @@ export class Gateway {
     return {
       status: transportResponse.status,
       headers: outHeaders,
-      body: ok ? transportResponse.body : redactString(transportResponse.body),
+      body: ok
+        ? transportResponse.body
+        : redactString(
+            transportResponse.body,
+            credentialValues(serialized.headers),
+          ),
     };
   }
 
@@ -3737,7 +3806,12 @@ export class Gateway {
               applyDowngradeHeaders(outHeaders, downgrade);
               // Populate the response cache from a complete answer.
               const remember = (answer: unknown): void => {
-                if (this.deps.cache && cacheKey && !transportResponse.stream) {
+                if (
+                  this.deps.cache &&
+                  cacheKey &&
+                  !transportResponse.stream &&
+                  sameTarget(resolved, primaryHop)
+                ) {
                   this.deps.cache.set(cacheKey, resolved.model, answer);
                 }
               };
@@ -4261,7 +4335,11 @@ export class Gateway {
               }
               // Populate the response cache from a complete chat.completion.
               const remember = (answer: unknown): void => {
-                if (this.deps.cache && cacheKey) {
+                if (
+                  this.deps.cache &&
+                  cacheKey &&
+                  sameTarget(resolved, primaryHop)
+                ) {
                   this.deps.cache.set(cacheKey, resolved.model, answer);
                 }
               };

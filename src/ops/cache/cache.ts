@@ -45,6 +45,8 @@ export interface CacheScope {
    * Messages so that keys stored before this field existed still match.
    */
   surface?: string;
+  /** The `provider/model` that answers (Task 141); not always the body's. */
+  servedBy?: string;
 }
 
 /** A one-way, non-reversible fingerprint of a credential for cache scoping. */
@@ -78,6 +80,7 @@ export function computeCacheKey(
       anthropicVersion: scope.anthropicVersion ?? null,
       toolsDenied: scope.toolsDenied ?? null,
       ...(scope.surface ? { surface: scope.surface } : {}),
+      ...(scope.servedBy ? { servedBy: scope.servedBy } : {}),
     },
   };
   return createHash('sha256').update(JSON.stringify(scoped)).digest('hex');

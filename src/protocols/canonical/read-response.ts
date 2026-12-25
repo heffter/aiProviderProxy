@@ -82,6 +82,11 @@ export function readChatResponse(body: unknown): CanonResponse {
   if (content !== undefined) {
     parts.push({ type: 'text', text: content });
   }
+  // Task 141: a refusal is the model's answer, in a field of its own.
+  const refusal = text(message.refusal) || undefined;
+  if (refusal !== undefined) {
+    parts.push({ type: 'text', text: refusal });
+  }
   for (const call of list(message.tool_calls)) {
     const fn = object(call.function);
     parts.push({
@@ -92,10 +97,20 @@ export function readChatResponse(body: unknown): CanonResponse {
     });
   }
   const usage = readChatUsage(b.usage);
+  const finish = readChatFinish(choice.finish_reason);
   return {
     ...idOf(b),
     parts,
-    stop: readChatFinish(choice.finish_reason),
+    // Some providers finish a tool turn with `stop`; an agent would then not
+    // run the tool. The stream translators settle it the same way.
+    stop:
+      finish !== 'end'
+        ? finish
+        : parts.some((part) => part.type === 'tool_call')
+          ? 'tool_calls'
+          : refusal !== undefined
+            ? 'filtered'
+            : 'end',
     ...(usage ? { usage } : {}),
   };
 }
@@ -157,11 +172,18 @@ export function readMessagesResponse(body: unknown): CanonResponse {
 export function readResponsesResponse(body: unknown): CanonResponse {
   const b = object(body);
   const parts: CanonAnswerPart[] = [];
+  let refused = false;
   for (const item of list(b.output)) {
     if (item.type === 'message') {
       for (const part of list(item.content)) {
         if (part.type === 'output_text' && typeof part.text === 'string') {
           parts.push({ type: 'text', text: part.text });
+        } else if (
+          part.type === 'refusal' &&
+          typeof part.refusal === 'string'
+        ) {
+          parts.push({ type: 'text', text: part.refusal });
+          refused = true;
         }
       }
     } else if (item.type === 'function_call') {
@@ -173,17 +195,23 @@ export function readResponsesResponse(body: unknown): CanonResponse {
       });
     }
   }
-  const cut =
-    b.status !== 'incomplete'
-      ? 'end'
-      : object(b.incomplete_details).reason === 'content_filter'
+  // Cut off first (Task 141): the last call of an answer that hit the token
+  // limit is half a call, and a client told `tool_calls` would run it.
+  const stop: CanonStop =
+    b.status === 'incomplete'
+      ? object(b.incomplete_details).reason === 'content_filter'
         ? 'filtered'
-        : 'length';
+        : 'length'
+      : parts.some((part) => part.type === 'tool_call')
+        ? 'tool_calls'
+        : refused
+          ? 'filtered'
+          : 'end';
   const u = b.usage === null ? undefined : (b.usage as Json | undefined);
   return {
     ...idOf(b),
     parts,
-    stop: parts.some((part) => part.type === 'tool_call') ? 'tool_calls' : cut,
+    stop,
     ...(typeof u === 'object'
       ? {
           usage: usageOf({

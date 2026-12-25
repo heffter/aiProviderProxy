@@ -66,6 +66,7 @@ interface Run {
   body: string;
   sent: TransportRequest[];
   events: CanonicalUsageEvent[];
+  headers: Record<string, string>;
 }
 
 /** Drive one request through a gateway whose transport records every call. */
@@ -76,6 +77,7 @@ async function run(options: {
   configure?: (config: Config) => void;
   /** Throw a connection reset on the first N upstream calls. */
   failFirst?: number;
+  env?: NodeJS.ProcessEnv;
 }): Promise<Run> {
   const config = attestNoTraining(allowChinaHosted(defaultConfig()));
   config.routing.retry.baseDelayMs = 0;
@@ -111,7 +113,7 @@ async function run(options: {
   const gateway = createGateway({
     config,
     registry: buildProviderRegistry({
-      env,
+      env: options.env ?? env,
       providers: config.providers as Record<string, never>,
     }),
     transport,
@@ -124,7 +126,13 @@ async function run(options: {
     headers: { 'content-type': 'application/json', ...options.headers },
     body: JSON.stringify(options.body),
   });
-  return { status: res.status, body: String(res.body), sent, events };
+  return {
+    status: res.status,
+    body: String(res.body),
+    sent,
+    events,
+    headers: res.headers,
+  };
 }
 
 const messages = (model: string) => ({
@@ -213,11 +221,23 @@ describe('Anthropic subscription credential (OD-2)', () => {
     expect(r.events[0].routing.credentialClass).toBe('configured');
   });
 
-  it('is not used when Chat Completions is translated to Anthropic', async () => {
+  it('is not replaced by the paid key when Chat Completions is translated to Anthropic (Task 141)', async () => {
     const r = await run({
       path: '/v1/chat/completions',
       body: chat('claude-sonnet-4-5'),
       headers: { authorization: `Bearer ${OAT}` },
+    });
+    expect(r.sent).toHaveLength(0);
+    expect(r.status).toBe(403);
+    expect(r.body).toMatch(/billed per token/);
+  });
+
+  it('is replaced there when the operator chose the configured key', async () => {
+    const r = await run({
+      path: '/v1/chat/completions',
+      body: chat('claude-sonnet-4-5'),
+      headers: { authorization: `Bearer ${OAT}` },
+      configure: (c) => setMode(c, 'anthropic', 'configured'),
     });
     expect(r.sent[0].url).toContain('api.anthropic.com');
     expect(r.sent[0].headers['x-api-key']).toBe('sk-ant-api03-configured');
@@ -295,11 +315,12 @@ describe('client API keys', () => {
       headers: { 'x-api-key': ANT_KEY },
       failFirst: 1,
     });
-    // First attempt (primary) uses the client key; the retry does not.
+    // The retry uses the client's key again: the operator does not pay for
+    // the client's dropped connection (Task 141).
     expect(r.sent.length).toBeGreaterThanOrEqual(2);
     expect(r.sent[0].headers['x-api-key']).toBe(ANT_KEY);
-    expect(r.sent[1].headers['x-api-key']).toBe('sk-ant-api03-configured');
-    expect(r.events[0].routing.credentialClass).toBe('configured');
+    expect(r.sent[1].headers['x-api-key']).toBe(ANT_KEY);
+    expect(r.events[0].routing.credentialClass).toBe('client');
   });
 
   it('never sends an Anthropic key to another provider', async () => {
@@ -377,14 +398,15 @@ describe('ChatGPT-login credential (Codex)', () => {
     'chatgpt-account-id': 'acct_1',
   };
 
-  it('reaches first-party OpenAI on the native Responses route', async () => {
+  it('goes to no provider API and is not replaced by the paid key (Task 141)', async () => {
     const r = await run({
       path: '/v1/responses',
       body: { model: 'gpt-4o', input: 'hi' },
       headers: codex,
     });
-    expect(r.sent[0].url).toContain('api.openai.com');
-    expect(r.sent[0].headers.authorization).toBe(codex.authorization);
+    expect(r.sent).toHaveLength(0);
+    expect(r.status).toBe(403);
+    expect(r.body).toMatch(/aipp connect codex/);
   });
 
   it('is never sent to a non-OpenAI provider', async () => {
@@ -395,5 +417,108 @@ describe('ChatGPT-login credential (Codex)', () => {
     });
     expect(allHeaderValues(r.sent)).not.toContain('eyJhbGciOiJSUzI1NiJ9');
     expect(allHeaderValues(r.sent)).not.toContain('acct_1');
+  });
+});
+
+describe('whose key is really sent (Task 141)', () => {
+  /** What a hop would have been allowed to send, by record. */
+  const noRecordFor = (provider: string) => (c: Config) => {
+    c.routing.contentUse = c.routing.contentUse.filter(
+      (r) => r.provider !== provider && r.provider !== '*',
+    );
+  };
+
+  it('does not let a placeholder key skip the content-use rule', async () => {
+    const r = await run({
+      path: '/v1/chat/completions',
+      body: chat('groq/llama-3.3-70b'),
+      headers: { authorization: 'Bearer dummy' },
+      env: { ...env, GROQ_API_KEY: 'groq-configured' },
+      configure: noRecordFor('groq'),
+    });
+    expect(r.status).toBe(403);
+    expect(r.sent).toHaveLength(0);
+  });
+
+  it('counts a key in a header the provider does not read as absent', async () => {
+    const r = await run({
+      path: '/v1/chat/completions',
+      body: chat('gpt-4o'),
+      headers: { 'x-api-key': 'dummy-key' },
+    });
+    expect(r.sent[0].headers.authorization).toBe('Bearer sk-openai-configured');
+    expect(r.events[0].routing.credentialClass).toBe('configured');
+    expect(r.headers['x-aipp-credential']).toBe('configured');
+  });
+
+  it('says nothing when the key the client sent was used, or none was sent', async () => {
+    const own = await run({
+      path: '/v1/chat/completions',
+      body: chat('gpt-4o'),
+      headers: { authorization: `Bearer ${OTHER}` },
+    });
+    const none = await run({
+      path: '/v1/chat/completions',
+      body: chat('gpt-4o'),
+      headers: {},
+    });
+    expect(own.headers['x-aipp-credential']).toBeUndefined();
+    expect(none.headers['x-aipp-credential']).toBeUndefined();
+  });
+
+  it('keeps a key with the vendor of the body when a header names another model', async () => {
+    const r = await run({
+      path: '/v1/chat/completions',
+      body: chat('gpt-4o'),
+      headers: { authorization: `Bearer ${OTHER}`, 'x-aipp-model': 'glm-4.7' },
+    });
+    expect(r.events[0].provider).toBe('zai');
+    expect(allHeaderValues(r.sent)).not.toContain(OTHER);
+  });
+
+  it('sends Anthropic only the header that holds an Anthropic key', async () => {
+    const r = await run({
+      path: '/v1/messages',
+      body: messages('claude-sonnet-4-5'),
+      headers: { 'x-api-key': ANT_KEY, authorization: `Bearer ${OTHER}` },
+    });
+    expect(r.sent[0].headers['x-api-key']).toBe(ANT_KEY);
+    expect(allHeaderValues(r.sent)).not.toContain(OTHER);
+  });
+
+  it('knows a ChatGPT login by its issuer', () => {
+    const token = (claims: object) =>
+      `eyJhbGciOiJSUzI1NiJ9.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.sig`;
+    const kind = (claims: object) =>
+      classifyClientCredential({ authorization: `Bearer ${token(claims)}` });
+    expect(kind({ iss: 'https://auth.openai.com' })).toBe('chatgpt');
+    expect(kind({ iss: 'https://login.example.com' })).toBe('other');
+  });
+
+  it.each([
+    ['https://llm-proxy.example.com/v1', 0],
+    ['http://127.0.0.1:9999/v1', 1],
+    ['https://api.anthropic.com/v1', 1],
+  ])('sends a subscription token to %s: %i time(s)', async (baseUrl, times) => {
+    const r = await run({
+      path: '/v1/messages',
+      body: messages('claude-sonnet-4-5'),
+      headers: { authorization: `Bearer ${OAT}` },
+      configure: (c) => {
+        (c.providers as Record<string, unknown>).anthropic = {
+          enabled: true,
+          allowPrivateNetwork: true,
+          baseUrl,
+        };
+      },
+    });
+    expect(r.sent).toHaveLength(times);
+    expect(r.status).toBe(times === 0 ? 403 : 200);
+  });
+
+  it('refuses a subscription token configured as a key', () => {
+    expect(() =>
+      buildProviderRegistry({ env: { ANTHROPIC_API_KEY: OAT }, providers: {} }),
+    ).toThrow(/subscription token/);
   });
 });

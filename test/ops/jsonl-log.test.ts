@@ -55,6 +55,37 @@ describe('JsonlLog', () => {
     expect(lines(file)[6]).toEqual({ i: 6 });
   });
 
+  it('prunes beside a running and a queued write without locking up (Task 141)', async () => {
+    const file = join(dir, 'log.jsonl');
+    const log = new JsonlLog({ file, flushIntervalMs: 60_000 });
+    log.append({ i: 0 });
+    const running = log.flush();
+    log.append({ i: 1 });
+    const queued = log.flush();
+    const pruned = log.prune({ retentionDays: 1, maxBytes: 1_000_000 });
+    log.append({ i: 2 });
+    const ended = await Promise.race([
+      Promise.all([running, queued, pruned]).then(() => 'ended'),
+      sleep(2_000).then(() => 'locked'),
+    ]);
+    expect(ended).toBe('ended');
+    await log.flush();
+    expect(lines(file)).toEqual([{ i: 0 }, { i: 1 }, { i: 2 }]);
+  });
+
+  it('goes on writing after a prune that failed (Task 141)', async () => {
+    const file = join(dir, 'as-directory');
+    mkdirSync(file);
+    const log = new JsonlLog({ file, flushIntervalMs: 60_000 });
+    await expect(
+      log.prune({ retentionDays: 1, maxBytes: 1 }),
+    ).rejects.toThrow();
+    rmSync(file, { recursive: true });
+    log.append({ i: 1 });
+    await log.flush();
+    expect(lines(file)).toEqual([{ i: 1 }]);
+  });
+
   it('writes by itself after the flush interval', async () => {
     const file = join(dir, 'log.jsonl');
     const log = new JsonlLog({ file, flushIntervalMs: 5 });

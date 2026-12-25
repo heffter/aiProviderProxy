@@ -99,7 +99,9 @@ export function forwardHeaders(
     if (
       value !== undefined &&
       !HOP_BY_HOP.has(lower) &&
-      !lower.startsWith('x-aipp-')
+      !lower.startsWith('x-aipp-') &&
+      // Nor is an Anthropic credential for chatgpt.com (Task 141).
+      !String(value).includes('sk-ant-')
     ) {
       out[name] = value;
     }

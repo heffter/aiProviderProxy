@@ -21,22 +21,40 @@ export const REDACTED_SECRET = '<redacted:secret>';
 
 /** Prefix-anchored credential patterns. */
 const SECRET_PATTERNS: readonly RegExp[] = [
-  /sk-(?:ant|or|proj|live|test|svcacct)-[A-Za-z0-9_-]{8,}/g,
+  /sk-(?:ant|or|proj|live|test|svcacct|None)-[A-Za-z0-9_-]{8,}/g,
   /sk-[A-Za-z0-9]{16,}/g,
-  /Bearer\s+[A-Za-z0-9._~+/-]{8,}=*/g,
+  /Bearer\s+[A-Za-z0-9._~+/-]{8,}=*/gi,
   /AIza[0-9A-Za-z_-]{35}/g,
   /xai-[A-Za-z0-9]{16,}/g,
   /gsk_[A-Za-z0-9]{20,}/g,
-  /AKIA[0-9A-Z]{16}/g,
+  /A[KS]IA[0-9A-Z]{16}/g,
+  /pplx-[A-Za-z0-9]{16,}/g,
+  /ya29\.[A-Za-z0-9._-]{16,}/g,
 ];
+
+/** A shorter value is a placeholder, and would match ordinary text. */
+const MIN_EXACT_SECRET_CHARS = 8;
 
 /** Keys whose values are dropped regardless of content. */
 const SENSITIVE_KEY_RE =
   /(?:access[_-]?token|api[_-]?key|secret|password|passwd|authorization|cookie|bearer|credentials?|private[_-]?key|session[_-]?token|x-api-key)/i;
 
-/** Replace every credential-shaped substring in `input`. */
-export function redactString(input: string): string {
+/**
+ * Replace every credential-shaped substring in `input`.
+ *
+ * @param secrets Known secrets, replaced by exact value whatever their shape
+ *   (Task 141): several providers' keys have no recognizable prefix.
+ */
+export function redactString(
+  input: string,
+  secrets: readonly string[] = [],
+): string {
   let out = input;
+  for (const secret of secrets) {
+    if (secret.length >= MIN_EXACT_SECRET_CHARS) {
+      out = out.replaceAll(secret, REDACTED_SECRET);
+    }
+  }
   for (const pattern of SECRET_PATTERNS) {
     out = out.replace(pattern, REDACTED_SECRET);
   }

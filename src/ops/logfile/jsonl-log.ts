@@ -119,19 +119,21 @@ export class JsonlLog {
     if (this.pruning) {
       return this.pruning;
     }
-    // A write already running finishes first; later ones wait for the prune.
-    const before = this.writing;
-    const run = (async () => {
-      await before;
-      try {
-        return await pruneHistory(this.file, policy, now, options);
-      } finally {
-        this.pruning = undefined;
-        if (this.buffer.length > 0) {
-          void this.flush();
-        }
+    // The prune is one link of the chain of writes: those queued before it
+    // finish first and those queued after it wait. It used to stand beside
+    // the chain and wait for it, while a queued write waited for the prune,
+    // so that neither ever ended (Task 141).
+    const run = this.writing.then(() =>
+      pruneHistory(this.file, policy, now, options),
+    );
+    const settled = (): void => {
+      this.pruning = undefined;
+      if (this.buffer.length > 0) {
+        void this.flush();
       }
-    })();
+    };
+    // The caller gets the prune's error; the chain of writes goes on.
+    this.writing = run.then(settled, settled);
     this.pruning = run;
     return run;
   }
@@ -159,13 +161,6 @@ export class JsonlLog {
   }
 
   private async writeOut(): Promise<void> {
-    if (this.pruning) {
-      try {
-        await this.pruning;
-      } catch {
-        // The prune's caller gets its error; the lines are still written.
-      }
-    }
     if (this.buffer.length === 0) {
       return;
     }

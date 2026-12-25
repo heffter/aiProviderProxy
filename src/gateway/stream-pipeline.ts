@@ -39,6 +39,7 @@ import {
   ChatChunkEncoder,
   AnthropicToChatTranslator,
   decodeChatStreamEvent,
+  type OpenToolCalls,
   type ChatStreamEncoderDeps,
   type ChatUpstreamEvent,
 } from '../protocols/openai-chat/index.js';
@@ -48,7 +49,10 @@ import {
   type ResponsesStreamEncoderDeps,
 } from '../protocols/openai-responses/index.js';
 import { sseFrames, SseFrameSplitter } from './sse.js';
-import { UpstreamTruncatedError } from './stream-failure.js';
+import {
+  UpstreamReportedError,
+  UpstreamTruncatedError,
+} from './stream-failure.js';
 import { extractAnthropicUsage } from '../providers/anthropic/adapter.js';
 import type { SubInferenceUsage } from '../lifecycle/usage-event.js';
 
@@ -224,9 +228,15 @@ async function* chatEvents(
   chunks: AsyncIterable<string>,
   adapter: ProviderAdapter,
 ) {
+  const open: OpenToolCalls = new Map();
   for await (const frame of sseFrames(chunks)) {
     for (const raw of adapter.parseStreamEvent(frame)) {
-      yield* decodeChatStreamEvent(raw);
+      for (const event of decodeChatStreamEvent(raw, open)) {
+        if (event.type === 'error') {
+          throw new UpstreamReportedError(event.message);
+        }
+        yield event;
+      }
     }
   }
 }
@@ -600,9 +610,15 @@ function chatUsageAccumulator(): StreamObserver {
   const total: StreamUsage = {};
   const captured = new ResponseAccumulator();
   let terminal = false;
+  let failed = false;
+  const open: OpenToolCalls = new Map();
   return {
     observe(event) {
-      for (const decoded of decodeChatStreamEvent(event)) {
+      for (const decoded of decodeChatStreamEvent(event, open)) {
+        if (decoded.type === 'error') {
+          failed = true;
+          continue;
+        }
         // `[DONE]`, or a finish reason: some OpenAI-compatible providers
         // end their stream without the `[DONE]` record.
         if (decoded.type === 'done' || decoded.type === 'finish') {
@@ -633,7 +649,7 @@ function chatUsageAccumulator(): StreamObserver {
     usage: () => total,
     response: () => captured.result(),
     relayedChars: () => captured.relayedChars(),
-    sawError: () => false,
+    sawError: () => failed,
     sawTerminal: () => terminal,
   };
 }

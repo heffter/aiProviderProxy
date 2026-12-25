@@ -165,6 +165,22 @@ export function createHttpTransport(egressFetch: EgressFetch): Transport {
 export const httpTransport: Transport = (request, options) =>
   createHttpTransport(defaultEgressFetch())(request, options);
 
+/** One JSON object per line: how Ollama streams. */
+const NDJSON = 'application/x-ndjson';
+
+/**
+ * End every line of an NDJSON stream with a blank line, so that the SSE
+ * framing the pipelines share hands each one to the adapter as it arrives
+ * (Task 141). A line break never occurs inside a JSON line.
+ */
+async function* linesAsFrames(
+  chunks: AsyncIterable<string>,
+): AsyncIterable<string> {
+  for await (const chunk of chunks) {
+    yield chunk.replaceAll('\n', '\n\n');
+  }
+}
+
 /** Convert a fetch response into a transport response. */
 async function readResponse(
   response: Response,
@@ -175,17 +191,20 @@ async function readResponse(
   response.headers.forEach((value, key) => {
     headers[key] = value;
   });
+  const contentType = headers['content-type'] ?? '';
+  const lines = contentType.includes(NDJSON);
   const streamable =
     wantStream &&
     response.ok &&
     response.body !== null &&
-    (headers['content-type'] ?? '').includes(EVENT_STREAM);
+    (contentType.includes(EVENT_STREAM) || lines);
   if (streamable) {
+    const text = decodeTextChunks(response.body as ReadableStream<Uint8Array>);
     return {
       status: response.status,
       headers,
       body: '',
-      stream: decodeTextChunks(response.body as ReadableStream<Uint8Array>),
+      stream: lines ? linesAsFrames(text) : text,
     };
   }
   if (

@@ -43,12 +43,26 @@ export class UpstreamTruncatedError extends Error {
   }
 }
 
+/** The provider sent an error inside a stream it had started (Task 141). */
+export class UpstreamReportedError extends Error {
+  readonly code = 'AIPP_UPSTREAM_REPORTED_ERROR';
+
+  constructor(message: string) {
+    super(`upstream reported an error in the stream: ${message}`);
+    this.name = 'UpstreamReportedError';
+  }
+}
+
 /** What went wrong, as far as a client may know. */
-type FailureKind = 'timeout' | 'truncated' | 'oversized' | 'failed';
+type FailureKind =
+  'timeout' | 'truncated' | 'oversized' | 'reported' | 'failed';
 
 function kindOf(cause: unknown): FailureKind {
   if (cause instanceof UpstreamTruncatedError) {
     return 'truncated';
+  }
+  if (cause instanceof UpstreamReportedError) {
+    return 'reported';
   }
   if (cause instanceof SseFrameTooLargeError) {
     return 'oversized';
@@ -65,6 +79,8 @@ const MESSAGES: Readonly<Record<FailureKind, string>> = {
     'The upstream provider closed the stream before the response was complete.',
   oversized:
     'The upstream provider sent a stream event too large to relay. The answer is incomplete.',
+  reported:
+    'The upstream provider reported an error mid-response. The answer is incomplete.',
   failed:
     'The connection to the upstream provider failed mid-response. The answer is incomplete.',
 };

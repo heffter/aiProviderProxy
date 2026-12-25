@@ -66,6 +66,11 @@ export interface RoutingRequest {
 /** The routing decision: an ordered candidate list plus a decision record. */
 export interface RoutingDecision {
   requestedModel: string;
+  /**
+   * The body's model when a request override header replaced it (Task 141):
+   * the client's key belongs to the vendor this one names.
+   */
+  clientModel?: string;
   /** The selected candidate (attempt 0). */
   primary: RoutingCandidate;
   /** Ordered fallback candidates (capability-filtered); may be empty. */

@@ -209,12 +209,13 @@ function finishReason(response: Json): string {
   const output = (
     Array.isArray(response.output) ? response.output : []
   ) as Json[];
-  if (output.some((o) => o.type === 'function_call')) {
-    return 'tool_calls';
-  }
+  // Before the calls (Task 141): one cut off by the limit is not finished.
   if (response.status === 'incomplete') {
     const reason = (response.incomplete_details as Json | undefined)?.reason;
     return reason === 'content_filter' ? 'content_filter' : 'length';
+  }
+  if (output.some((o) => o.type === 'function_call')) {
+    return 'tool_calls';
   }
   return 'stop';
 }
@@ -289,7 +290,9 @@ export async function* responsesSseToChatSse(
         yield chunk(meta, { delta: { role: 'assistant', content: '' } });
         break;
       }
+      // A refusal is the model's answer in words (Task 141).
       case 'response.output_text.delta':
+      case 'response.refusal.delta':
         if (typeof event.delta === 'string' && event.delta.length > 0) {
           yield chunk(meta, { delta: { content: event.delta } });
         }

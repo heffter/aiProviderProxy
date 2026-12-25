@@ -12,9 +12,14 @@
  *
  * - the provider's `credentialMode` is `client-passthrough`;
  * - the hop is native (client and upstream speak the same protocol, no
- *   translation) and primary (not a retry, rotation, downgrade or fallback);
+ *   translation) and primary (not a rotation, downgrade or fallback; a retry
+ *   of the same hop keeps the credential it started with, Task 141);
  * - the credential belongs to that provider's family: Anthropic tokens go to
- *   Anthropic only, ChatGPT-login credentials to OpenAI only.
+ *   Anthropic only. A ChatGPT login goes nowhere from here: only the Codex
+ *   pass-through carries it, to chatgpt.com;
+ * - it is in the header this provider reads (Task 141). A key in any other
+ *   header is never sent, so the hop must not count as the client's: the
+ *   adapter would use the operator's key under the client's exemptions.
  *
  * Otherwise the credential headers are removed and the adapter uses its
  * configured key. The gateway's own access token is stripped earlier
@@ -28,7 +33,10 @@ export type ClientCredentialKind =
   | 'anthropic-subscription'
   /** Anthropic API key (`sk-ant-...`). */
   | 'anthropic-key'
-  /** ChatGPT-login credential (Codex), marked by `chatgpt-account-id`. */
+  /**
+   * ChatGPT-login credential (Codex), marked by `chatgpt-account-id` or by
+   * the issuer of its token.
+   */
   | 'chatgpt'
   /** Any other key; its owner cannot be told from its shape. */
   | 'other';
@@ -70,6 +78,12 @@ export interface HopRoute {
    * Undefined when the name is not a catalogue model: such a key then stays.
    */
   requestedProvider?: string;
+  /**
+   * The provider is reached at its vendor's own address, or on this
+   * machine. False keeps a subscription token off any other host an
+   * operator set as base URL (Task 141). Unset means true.
+   */
+  vendorOrigin?: boolean;
 }
 
 function lower(headers: Record<string, string>): Map<string, string> {
@@ -78,6 +92,56 @@ function lower(headers: Record<string, string>): Map<string, string> {
     out.set(k.toLowerCase(), v);
   }
   return out;
+}
+
+/** A header's credential without its scheme. */
+function bare(value: string | undefined): string {
+  return (value ?? '').replace(/^Bearer(\s+|$)/i, '').trim();
+}
+
+/** Whether a token is a JWT that OpenAI's login service issued. */
+function isChatGptToken(token: string): boolean {
+  const payload = token.split('.')[1];
+  if (!token.startsWith('eyJ') || !payload) {
+    return false;
+  }
+  try {
+    const claims = JSON.parse(
+      Buffer.from(payload, 'base64url').toString('utf8'),
+    ) as Record<string, unknown> | null;
+    return (
+      String(claims?.iss ?? '').replace(/\/$/, '') === CHATGPT_ISSUER ||
+      claims?.[CHATGPT_CLAIM] !== undefined
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Who signs a ChatGPT login, and the claim its access token carries. */
+const CHATGPT_ISSUER = 'https://auth.openai.com';
+const CHATGPT_CLAIM = 'https://api.openai.com/auth';
+
+/**
+ * The one header whose credential would travel to a provider: the header the
+ * provider reads, and for an Anthropic credential the one that holds it.
+ * Undefined when the client put its key anywhere else.
+ */
+function carrier(
+  headers: Record<string, string>,
+  kind: ClientCredentialKind,
+  provider: string,
+): string | undefined {
+  const h = lower(headers);
+  const read =
+    provider === 'anthropic'
+      ? ['authorization', 'x-api-key']
+      : ['authorization'];
+  const anthropicOnly = kind.startsWith('anthropic-');
+  return read.find((name) => {
+    const token = bare(h.get(name));
+    return anthropicOnly ? token.startsWith('sk-ant-') : token.length > 0;
+  });
 }
 
 /**
@@ -90,15 +154,15 @@ export function classifyClientCredential(
 ): ClientCredentialKind {
   const h = lower(headers);
   const tokens = [h.get('authorization'), h.get('x-api-key')]
-    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    .map((v) => v.replace(/^Bearer\s+/i, '').trim());
+    .map(bare)
+    .filter((token) => token.length > 0);
   if (tokens.some((t) => t.startsWith('sk-ant-oat'))) {
     return 'anthropic-subscription';
   }
   if (tokens.some((t) => t.startsWith('sk-ant-'))) {
     return 'anthropic-key';
   }
-  if (h.has('chatgpt-account-id')) {
+  if (h.has('chatgpt-account-id') || tokens.some(isChatGptToken)) {
     return 'chatgpt';
   }
   const other =
@@ -122,10 +186,13 @@ export function mayForwardClientCredential(
   }
   switch (kind) {
     case 'anthropic-subscription':
+      return hop.provider === 'anthropic' && hop.vendorOrigin !== false;
     case 'anthropic-key':
       return hop.provider === 'anthropic';
     case 'chatgpt':
-      return hop.provider === 'openai';
+      // Task 141: api.openai.com does not serve a ChatGPT plan. The login
+      // travels only through the Codex pass-through.
+      return false;
     default:
       // Bedrock takes only the configured Bedrock API key: a client's OpenAI
       // or gateway credential must never travel to AWS (Task 39).
@@ -153,21 +220,70 @@ export function headersForHop(
   hop: HopRoute,
   mode: CredentialMode,
 ): { headers: Record<string, string>; credentialClass: CredentialClass } {
-  if (mayForwardClientCredential(kind, hop, mode)) {
-    return {
-      headers,
-      credentialClass:
-        kind === 'anthropic-subscription' ? 'subscription' : 'client',
-    };
-  }
-  if (kind === 'none') {
-    return { headers, credentialClass: 'configured' };
-  }
-  const stripped: Record<string, string> = {};
+  const kept = mayForwardClientCredential(kind, hop, mode)
+    ? carrier(headers, kind, hop.provider)
+    : undefined;
+  const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(headers)) {
-    if (!CREDENTIAL_HEADERS.has(k.toLowerCase())) {
-      stripped[k] = v;
+    const name = k.toLowerCase();
+    if (!CREDENTIAL_HEADERS.has(name) || name === kept) {
+      out[k] = v;
     }
   }
-  return { headers: stripped, credentialClass: 'configured' };
+  return {
+    headers: out,
+    credentialClass:
+      kept === undefined
+        ? 'configured'
+        : kind === 'anthropic-subscription'
+          ? 'subscription'
+          : 'client',
+  };
+}
+
+/** The provider whose plan a login belongs to. */
+const PLAN_PROVIDER: Partial<Record<ClientCredentialKind, string>> = {
+  'anthropic-subscription': 'anthropic',
+  chatgpt: 'openai',
+};
+
+/**
+ * Why a hop is refused that would replace the client's plan by the
+ * operator's paid key (Task 141), or undefined. A client that sends a login
+ * believes it uses its plan; being billed per token instead must be a
+ * decision: `credentialMode: configured` on the provider, or an overflow
+ * hop. A model of another vendor is no plan's, and is served as before.
+ *
+ * @param explicit The provider's own `credentialMode`, undefined when unset.
+ */
+export function planReplacement(
+  kind: ClientCredentialKind,
+  credentialClass: CredentialClass,
+  hop: { provider: string; fallbackTrigger?: string },
+  explicit: CredentialMode | undefined,
+): string | undefined {
+  if (
+    credentialClass !== 'configured' ||
+    PLAN_PROVIDER[kind] !== hop.provider ||
+    explicit === 'configured' ||
+    hop.fallbackTrigger === 'overflow'
+  ) {
+    return undefined;
+  }
+  const how =
+    kind === 'chatgpt'
+      ? 'a ChatGPT login works only through the Codex pass-through (aipp connect codex)'
+      : 'a Claude subscription works only on /v1/messages with a Claude model';
+  return (
+    `${hop.provider}: ${how}, and aipp does not replace it by the configured ` +
+    `API key, which is billed per token. Send an API key, or set ` +
+    `providers.${hop.provider}.credentialMode to "configured" to allow it`
+  );
+}
+
+/** The credential values a request carries, for exact redaction. */
+export function credentialValues(headers: Record<string, string>): string[] {
+  return Object.entries(headers)
+    .filter(([name]) => CREDENTIAL_HEADERS.has(name.toLowerCase()))
+    .map(([, value]) => bare(value));
 }
