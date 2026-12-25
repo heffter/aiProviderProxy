@@ -7,6 +7,7 @@
  * an error in the gateway.
  */
 
+import { newCallId } from '../openai-chat/call-id.js';
 import type {
   CanonAnswerPart,
   CanonResponse,
@@ -91,7 +92,8 @@ export function readChatResponse(body: unknown): CanonResponse {
     const fn = object(call.function);
     parts.push({
       type: 'tool_call',
-      id: String(call.id ?? ''),
+      // The client answers a call by its id, so it needs one.
+      id: text(call.id) || newCallId(),
       name: String(fn.name ?? ''),
       argumentsText: typeof fn.arguments === 'string' ? fn.arguments : '',
     });

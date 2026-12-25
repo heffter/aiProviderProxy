@@ -164,7 +164,14 @@ describe('readers', () => {
     expect(
       readChatResponse({ choices: [{ message: { tool_calls: [null] } }] })
         .parts,
-    ).toEqual([{ type: 'tool_call', id: '', name: '', argumentsText: '' }]);
+    ).toEqual([
+      {
+        type: 'tool_call',
+        id: expect.stringMatching(/^call_/) as string,
+        name: '',
+        argumentsText: '',
+      },
+    ]);
   });
 });
 

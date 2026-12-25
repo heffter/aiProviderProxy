@@ -34,7 +34,7 @@ interface OpenToolCall {
  */
 export type OpenToolCalls = Map<number, OpenToolCall>;
 
-import { randomUUID } from 'node:crypto';
+import { newCallId } from './call-id.js';
 import type { StreamEvent } from '../../providers/types.js';
 import { JsonEnd } from './json-end.js';
 import type { CanonicalChatUsage } from './response.js';
@@ -108,7 +108,7 @@ function isOtherCall(
   }
   if (name === undefined || current.name === undefined) {
     // An id or a name that comes late completes the call.
-    return id !== undefined && current.end.reached;
+    return id !== undefined && current.end.reached && hasArguments;
   }
   return (
     name !== current.name ||
@@ -127,7 +127,7 @@ function announce(index: number, call: OpenToolCall): ChatUpstreamEvent[] {
       index,
       // The client answers by id, so a call without one gets one. It comes
       // back in the next request, on the call and on its result alike.
-      id: call.id ?? `call_${randomUUID().replace(/-/g, '')}`,
+      id: call.id ?? newCallId(),
       name: call.name ?? '',
     },
     ...early.map((delta): ChatUpstreamEvent => ({

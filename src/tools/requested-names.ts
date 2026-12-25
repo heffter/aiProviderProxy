@@ -39,12 +39,12 @@ const PLAIN_TYPES: ReadonlySet<unknown> = new Set([
 function hiddenType(tool: Json): string | undefined {
   const type = named(tool.type);
   const name = named(tool.name);
-  if (type === undefined || name === undefined || PLAIN_TYPES.has(type)) {
+  if (type === undefined || PLAIN_TYPES.has(type)) {
     return undefined;
   }
   const kind = type.replace(/_\d{8}$/, '');
   return kind === name ||
-    (kind === 'text_editor' && name.startsWith('str_replace_'))
+    (kind === 'text_editor' && name?.startsWith('str_replace_'))
     ? undefined
     : type;
 }

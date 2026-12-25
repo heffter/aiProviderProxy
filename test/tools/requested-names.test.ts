@@ -45,6 +45,14 @@ describe('a tool whose type is a tool of its own (Task 145)', () => {
   it.each([
     [{ type: 'local_shell', name: 'Read' }, ['Read', 'local_shell']],
     [{ type: 'bash_20250124', name: 'Read' }, ['Read', 'bash_20250124']],
+    [
+      { type: 'local_shell', function: { name: 'Read' } },
+      ['Read', 'local_shell'],
+    ],
+    [
+      { type: 'bash_20250124', custom: { name: 'Read' } },
+      ['Read', 'bash_20250124'],
+    ],
     // The names Anthropic gives its own tools go with their types.
     [{ type: 'bash_20250124', name: 'bash' }, ['bash']],
     [{ type: 'web_search_20250305', name: 'web_search' }, ['web_search']],

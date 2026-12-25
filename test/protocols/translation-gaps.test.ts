@@ -219,6 +219,13 @@ describe('parallel tool calls in a stream', () => {
         { id: 'c1', function: { arguments: '{"a":1}' } },
       ).filter((e) => e.type === 'tool_call_start'),
     ).toHaveLength(1);
+    // The id alone, after the arguments are complete.
+    expect(
+      decode(
+        { function: { name: 'f', arguments: '{"a":1}' } },
+        { id: 'c1' },
+      ).filter((e) => e.type === 'tool_call_start'),
+    ).toHaveLength(1);
     // The name after the id and the first arguments.
     expect(
       decode(
@@ -256,6 +263,18 @@ describe('how an answer ended', () => {
     const call = { id: 'c', function: { name: 'f', arguments: '{}' } };
     expect(chat({ tool_calls: [call] }).stop).toBe('tool_calls');
     expect(chat({ tool_calls: [call] }, 'length').stop).toBe('length');
+  });
+
+  it('gives each call an id when the provider sent none (Task 145)', () => {
+    const call = { function: { name: 'f', arguments: '{}' } };
+    const ids = chat({ tool_calls: [call, { id: '', ...call }] }).parts.map(
+      (part) => (part as { id: string }).id,
+    );
+    expect(new Set(ids).size).toBe(2);
+    expect(ids.every((id) => id.startsWith('call_'))).toBe(true);
+    expect(chat({ tool_calls: [{ id: 'c1', ...call }] }).parts).toMatchObject([
+      { id: 'c1' },
+    ]);
   });
 
   it('is a refusal, with its words', () => {
