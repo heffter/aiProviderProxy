@@ -23,7 +23,9 @@ export const REDACTED_SECRET = '<redacted:secret>';
 const SECRET_PATTERNS: readonly RegExp[] = [
   /sk-(?:ant|or|proj|live|test|svcacct|None)-[A-Za-z0-9_-]{8,}/g,
   /sk-[A-Za-z0-9]{16,}/g,
-  /Bearer\s+[A-Za-z0-9._~+/-]{8,}=*/gi,
+  /Bearer\s+[A-Za-z0-9._~+/-]{8,}=*/g,
+  // In lower case it is also an English word: "bearer authentication".
+  /bearer\s+(?=\S*\d)[A-Za-z0-9._~+/-]{16,}=*/gi,
   /AIza[0-9A-Za-z_-]{35}/g,
   /xai-[A-Za-z0-9]{16,}/g,
   /gsk_[A-Za-z0-9]{20,}/g,
@@ -62,6 +64,15 @@ export function redactString(
 }
 
 /**
+ * Whether a key can be told from ordinary text (Task 145). A local server's
+ * key is often a word, such as `lm-studio` or `not-needed`; taking that out of
+ * an answer would change the answer.
+ */
+function looksRandom(secret: string): boolean {
+  return secret.length >= 16 && /\d/.test(secret) && /[a-z]/i.test(secret);
+}
+
+/**
  * A text stream without the given secrets (Task 141). A stream that is relayed
  * as it comes can hold an error in which the provider repeats the key it was
  * sent. Text is held back only while it may be the start of a secret, so an
@@ -71,7 +82,7 @@ export async function* redactStream(
   chunks: AsyncIterable<string>,
   secrets: readonly string[],
 ): AsyncIterable<string> {
-  const known = secrets.filter((s) => s.length >= MIN_EXACT_SECRET_CHARS);
+  const known = secrets.filter(looksRandom);
   let held = '';
   for await (const chunk of chunks) {
     let text = held + chunk;

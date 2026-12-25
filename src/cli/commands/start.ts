@@ -15,13 +15,15 @@ import {
 } from '../../config/index.js';
 import { createGatewayRuntime } from '../../runtime/index.js';
 import {
-  LOCK_WAIT_MS,
+  lockWaitMs,
   acquireInstanceLock,
 } from '../../runtime/instance-lock.js';
 import { contentLogDisclosure } from '../../ops/index.js';
 import type { Config } from '../../config/index.js';
 import { existsSync } from 'node:fs';
+import { readControlFile } from '../../runtime/control.js';
 import { type CliIO, type CliDeps } from '../shared.js';
+import { callHost } from './stop.js';
 
 /**
  * On first run, print the privacy disclosure so operators know content may be
@@ -45,6 +47,29 @@ export function contentLogStartup(
   }
 }
 
+/** How long the gateway already there may take to answer, ms. */
+const HEALTH_TIMEOUT_MS = 2000;
+
+/**
+ * Whether the gateway of the control file takes requests. One that is stopping
+ * has closed its port.
+ */
+async function gatewayAnswers(home: string): Promise<boolean> {
+  const record = readControlFile(home);
+  if (!record) {
+    return false;
+  }
+  try {
+    const res = await fetch(
+      `http://${callHost(record.host)}:${record.port}/health`,
+      { signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) },
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Default gateway boot: load config, compose the full runtime (sinks, Tokemetry
  * export, budget/cache/mesh) via {@link createGatewayRuntime}, and listen. On
@@ -57,25 +82,34 @@ async function defaultStartGateway(
 ): Promise<number> {
   const path = configFile ?? configPath();
   const firstRun = !existsSync(path);
-  const { config, warnings } = loadConfig(configFile);
-  for (const w of warnings) {
-    io.err(`warning: ${w}`);
-  }
-  contentLogStartup(io, config, configHome(), firstRun);
-  // Restrict every local state file to the owner (best-effort; NFR-SEC-002).
-  secureStateFiles(configHome());
+  const home = configHome();
   // Before any store is opened (Task 143): two gateways on one state
   // directory overwrite each other's records.
-  const release = await acquireInstanceLock(configHome(), LOCK_WAIT_MS, () =>
-    io.err('another gateway uses this state directory; waiting for it to stop'),
+  const release = await acquireInstanceLock(
+    home,
+    lockWaitMs(loadConfig(configFile).config.server.shutdownGraceSeconds),
+    {
+      onWait: () =>
+        io.err(
+          'another gateway uses this state directory; waiting for it to stop',
+        ),
+      staying: () => gatewayAnswers(home),
+    },
   );
   if (!release) {
-    io.err(
-      `error: another gateway still uses ${configHome()}; stop it with aipp stop`,
-    );
+    io.err(`error: another gateway still uses ${home}; stop it with aipp stop`);
     return 1;
   }
   try {
+    // Read here, after the wait (Task 145): a change made meanwhile counts, and
+    // from now on the running gateway watches the file itself.
+    const { config, warnings } = loadConfig(configFile);
+    for (const w of warnings) {
+      io.err(`warning: ${w}`);
+    }
+    contentLogStartup(io, config, home, firstRun);
+    // Restrict every local state file to the owner (best-effort; NFR-SEC-002).
+    secureStateFiles(home);
     const runtime = createGatewayRuntime(config, {
       warn: (message) => io.err(message),
       // Task 115: the running gateway takes valid changes from this file.

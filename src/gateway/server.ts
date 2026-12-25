@@ -131,7 +131,7 @@ import {
   decideToolEnforcement,
   requestedToolNames,
   stripDenied,
-  toolPolicyName,
+  toolAllowed,
 } from '../tools/index.js';
 import type { BudgetManager } from '../ops/budget/index.js';
 import { LedgerBusyError } from '../ops/budget/ledger.js';
@@ -595,13 +595,40 @@ function withHeader(
 }
 
 /**
+ * Whether a hop repeats one that carried the client's own key, which then
+ * carries it again (Task 141).
+ */
+function isClientRetry(hop: RoutingHop): boolean {
+  return hop.clientCredential === true && (hop.retryCount ?? 0) > 0;
+}
+
+/**
  * OpenRouter's own routing fields (Task 142): with them the provider would
  * choose among models, or hosts, that no rule here has seen.
  */
 function uncheckedChoice(
   raw: unknown,
 ): { param: string; message: string } | undefined {
-  const body = raw as { models?: unknown; provider?: unknown };
+  const body = raw as {
+    model?: unknown;
+    models?: unknown;
+    preset?: unknown;
+    provider?: unknown;
+  };
+  const preset =
+    body.preset !== undefined && body.preset !== null
+      ? 'preset'
+      : String(body.model).includes('@preset/')
+        ? 'model'
+        : undefined;
+  if (preset) {
+    return {
+      param: preset,
+      message:
+        `${preset}: an OpenRouter preset is not supported, as it can name ` +
+        'models and hosts that aipp could not check',
+    };
+  }
   if (Array.isArray(body.models)) {
     return {
       param: 'models',
@@ -941,6 +968,18 @@ export class Gateway {
     // Task 143: held before anything is awaited, so that two requests cannot
     // both take the last room under a provider's or a key's budget.
     const { attemptId } = attempt;
+    if (client) {
+      // Here and not only when the request came in (Task 145): a hop on the
+      // client's plan costs nothing and is not asked.
+      const refusal = this.deps.localKeys?.budgetRefusal(client);
+      if (refusal) {
+        return {
+          kind: 'blocked',
+          outcome: 'budget_exceeded',
+          message: refusal.message,
+        };
+      }
+    }
     const limits = this.deps.providerLimits?.budgeted(hop.provider)
       ? this.deps.providerLimits
       : undefined;
@@ -971,18 +1010,24 @@ export class Gateway {
         };
       }
     }
-    const refusal = await this.admitToBudget(
-      attempt,
-      logicalRequestId,
-      hop,
-      signal,
-    );
-    if (refusal) {
-      overflow?.release(attemptId);
-      limits?.release(attemptId);
-      this.deps.localKeys?.release(attemptId);
+    let admitted = false;
+    try {
+      const refusal = await this.admitToBudget(
+        attempt,
+        logicalRequestId,
+        hop,
+        signal,
+      );
+      admitted = refusal === undefined;
+      return refusal;
+    } finally {
+      // Not sent after all, also when the ledger failed (Task 145).
+      if (!admitted) {
+        overflow?.release(attemptId);
+        limits?.release(attemptId);
+        this.deps.localKeys?.release(attemptId);
+      }
     }
-    return refusal;
   }
 
   /** The spend ledger's part of {@link admitHop}; nothing without a budget. */
@@ -1691,12 +1736,22 @@ export class Gateway {
     if (!request.client || !this.deps.localKeys) {
       return undefined;
     }
+    // A request on the client's plan is not held to a budget here: it may cost
+    // nothing. A paid hop of it is, when it is sent (Task 145). Counting tokens
+    // is free as well.
+    const kind = classifyClientCredential(request.headers);
+    const free =
+      kind === 'anthropic-subscription' ||
+      kind === 'chatgpt' ||
+      path === '/v1/messages/count_tokens';
     // The override in force, from the header or kept for the session.
     const override = this.routes.overridesFor(request.headers)?.model;
-    const refusal = this.deps.localKeys.refusal(
-      request.client,
-      override ? [model, override] : [model],
-    );
+    const refusal =
+      this.deps.localKeys.modelRefusal(
+        request.client,
+        override ? [model, override] : [model],
+      ) ??
+      (free ? undefined : this.deps.localKeys.budgetRefusal(request.client));
     return refusal ? keyRefusalResponse(path, refusal) : undefined;
   }
 
@@ -2112,9 +2167,7 @@ export class Gateway {
       const hopAuth = this.routes.hopHeaders(request.headers, credentialKind, {
         provider: hop.provider,
         native: codec.nativeFor(hop),
-        primary:
-          (firstHop && !hop.fallbackFrom) ||
-          (hop.clientCredential === true && (hop.retryCount ?? 0) > 0),
+        primary: (firstHop && !hop.fallbackFrom) || isClientRetry(hop),
         requestedProvider: this.routes.requestedProvider(route),
       });
       firstHop = false;
@@ -2143,8 +2196,10 @@ export class Gateway {
         hop.model,
         request.headers,
       );
-      // Task 141: a plan is not replaced by a paid key, here or on a
-      // fallback behind this hop.
+      // Task 141: a plan is not replaced by a paid key. When that is the
+      // model the client asked for, the request ends here; a fallback the
+      // operator configured is passed over like any other that may not serve
+      // it, and those behind it get their turn (Task 145).
       const replaced = this.routes.planReplacement(
         credentialKind,
         hopAuth.credentialClass,
@@ -2152,7 +2207,9 @@ export class Gateway {
       );
       if (replaced !== undefined) {
         eligibility = { status: 'disallowed', reason: replaced };
-        queue.length = 0;
+        if (hop.fallbackFrom === undefined) {
+          queue.length = 0;
+        }
       }
       // Task 120: a request that leaves for another provider is looked
       // over for key-shaped text first. `refuse` makes the hop
@@ -2743,8 +2800,8 @@ export class Gateway {
     // Hops skipped by eligibility (Task 34) or the continuation guard
     // (Task 38), carried on every later attempt.
     const exclusions: string[] = [];
-    // The credential class a hop would be sent with (Task 56): retries,
-    // rotations and fallbacks are never the primary.
+    // The credential class a hop would be sent with (Task 56): rotations and
+    // fallbacks are never the primary.
     const credentialOf = (h: RoutingHop, primary: boolean): CredentialClass =>
       this.routes.hopHeaders(request.headers, credentialKind, {
         provider: h.provider,
@@ -2772,7 +2829,7 @@ export class Gateway {
         guard,
         h,
         speaksAnthropicMessages(h.provider, h.model),
-        credentialOf(h, false),
+        credentialOf(h, isClientRetry(h)),
       );
       if (d.action === 'reject') {
         exclusions.push(d.reason);
@@ -2872,7 +2929,7 @@ export class Gateway {
         const allowed = new Set(decision.result.allowed);
         stripDenied(parsed.request.raw, allowed);
         parsed.request.tools = parsed.request.tools?.filter((t) =>
-          allowed.has(toolPolicyName(t)),
+          toolAllowed(t, allowed),
         );
         toolsDeniedHeader = decision.result.deniedHeader;
       }
@@ -3554,7 +3611,7 @@ export class Gateway {
         guard,
         h,
         nativeFor(h.provider),
-        credentialOf(h, false),
+        credentialOf(h, isClientRetry(h)),
       );
       if (d.action === 'reject') {
         exclusions.push(d.reason);
@@ -4149,7 +4206,7 @@ export class Gateway {
         const allowed = new Set(decision.result.allowed);
         stripDenied(parsed.request.raw, allowed);
         parsed.request.tools = parsed.request.tools?.filter((t) =>
-          allowed.has(toolPolicyName(t)),
+          toolAllowed(t, allowed),
         );
         toolsDeniedHeader = decision.result.deniedHeader;
       }

@@ -345,8 +345,9 @@ What happens after the stop depends on how the gateway was started:
 To stop a Windows install for good, run `aipp service uninstall` first
 (the supervisor ends within a minute of it) and then `aipp stop`.
 
-One gateway runs per state directory (Task 143). `aipp start` waits up to 45
-seconds for one that is stopping, then gives up with a message. The Windows
+One gateway runs per state directory (Task 143). `aipp start` waits
+for one that is stopping, up to its grace period and three minutes, and gives up
+at once when the other gateway is at work (Task 145). The Windows
 supervisor keeps the output of the run before as `gateway.log.previous` and
 `gateway.err.log.previous`, and probes the port the running gateway wrote down.
 

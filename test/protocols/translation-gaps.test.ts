@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest';
 import {
   ToolCallOrder,
   anthropicStopToChatFinish,
+  decodeChatStreamEvent,
   parseChatRequest,
   AnthropicToChatTranslator,
   type ChatUpstreamEvent,
@@ -96,6 +97,95 @@ describe('parallel tool calls in a stream', () => {
     expect(
       collected([start(0, 'a'), { type: 'finish', reason: 'tool_calls' }]),
     ).toEqual({ a: '{}' });
+  });
+
+  it('cost no more the longer they are (Task 145)', () => {
+    const order = new ToolCallOrder();
+    order.push(start(0, 'a'));
+    order.push(start(1, 'b'));
+    const began = performance.now();
+    order.push(args(0, '{"x":"'));
+    for (let i = 0; i < 40_000; i += 1) {
+      order.push(args(0, 'abcde'));
+    }
+    order.push(args(0, '"}'));
+    // 200k characters; parsing them again with each piece took 19 seconds.
+    expect(performance.now() - began).toBeLessThan(1_000);
+  });
+
+  it('are not cut by text in the middle of their arguments (Task 145)', () => {
+    const text = (t: string): ChatUpstreamEvent => ({
+      type: 'text_delta',
+      text: t,
+    });
+    const order = new ToolCallOrder();
+    const out = [
+      text('before'),
+      start(0, 'a'),
+      args(0, '{"x":'),
+      text('aside'),
+      args(0, '1}'),
+      text('after'),
+      { type: 'finish', reason: 'tool_calls' } as ChatUpstreamEvent,
+    ].flatMap((e) => order.push(e));
+    expect(out).toEqual([
+      text('before'),
+      start(0, 'a'),
+      args(0, '{"x":'),
+      args(0, '1}'),
+      text('aside'),
+      text('after'),
+      { type: 'finish', reason: 'tool_calls' },
+    ]);
+  });
+
+  it('keep every character, however the pieces are cut', () => {
+    const a = JSON.stringify({
+      code: 'if (x) { y["\\"}]"] }',
+      n: [1, { z: '\\\\' }],
+    });
+    const b = JSON.stringify({ q: '}' });
+    for (let size = 1; size < 9; size += 1) {
+      const pieces = (index: number, s: string) =>
+        (s.match(new RegExp(`[^]{1,${size}}`, 'g')) ?? []).map((p) =>
+          args(index, p),
+        );
+      const pa = pieces(0, a);
+      const pb = pieces(1, b);
+      const mixed = pa.flatMap((p, i) => (pb[i] ? [pb[i], p] : [p]));
+      expect(
+        collected([start(0, 'a'), start(1, 'b'), ...mixed, { type: 'done' }]),
+      ).toEqual({ a, b });
+    }
+  });
+
+  it('are told apart without ids once the one before is complete (Task 145)', () => {
+    const open = new Map();
+    const chunk = (name: string | undefined, a: string) => ({
+      event: 'chunk',
+      data: {
+        choices: [
+          {
+            delta: {
+              tool_calls: [{ index: 0, function: { name, arguments: a } }],
+            },
+          },
+        ],
+      },
+    });
+    const starts = (...events: object[]) => {
+      open.clear();
+      return events
+        .flatMap((e) => decodeChatStreamEvent(e as never, open))
+        .filter((e) => e.type === 'tool_call_start').length;
+    };
+    expect(starts(chunk('f', '{"a":1}'), chunk('g', '{"b":2}'))).toBe(2);
+    expect(starts(chunk('f', '{"a":1}'), chunk('f', '{"a":2}'))).toBe(2);
+    // The same call going on, with its name repeated.
+    expect(starts(chunk('f', '{"a":'), chunk('f', '1}'), chunk('f', ''))).toBe(
+      1,
+    );
+    expect(starts(chunk('f', '{"a":'), chunk(undefined, '1}'))).toBe(1);
   });
 
   it('have one from Anthropic too', () => {

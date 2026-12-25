@@ -13,13 +13,26 @@
  */
 
 import { createHash } from 'node:crypto';
-import { rmSync } from 'node:fs';
+import { mkdirSync, rmSync, rmdirSync, statSync } from 'node:fs';
 import { connect, createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+/**
+ * How long a stop may take after its grace period, ms: cutting requests,
+ * pruning the logs and the last export (see `shutDown` in composition.ts).
+ */
+const STOP_AFTER_GRACE_MS = 180_000;
+
 /** How long a start waits for the gateway before it to be gone, ms. */
-export const LOCK_WAIT_MS = 45_000;
+export const lockWaitMs = (shutdownGraceSeconds: number): number =>
+  shutdownGraceSeconds * 1000 + STOP_AFTER_GRACE_MS;
+
+/** The longest path a local socket may have on every system, in bytes. */
+const MAX_SOCKET_PATH = 100;
+
+/** After this long a guard directory belongs to a process that died, ms. */
+const GUARD_STALE_MS = 10_000;
 
 const RETRY_MS = 500;
 
@@ -34,8 +47,14 @@ export function lockAddress(
     .update(platform === 'win32' ? full.toLowerCase() : full)
     .digest('hex')
     .slice(0, 24);
-  return platform === 'win32'
-    ? `\\\\.\\pipe\\aipp-${id}`
+  if (platform === 'win32') {
+    return `\\\\.\\pipe\\aipp-${id}`;
+  }
+  // In the directory itself (Task 145): a service and a shell can have
+  // different temporary directories, and would not see each other there.
+  const inside = join(full, 'gateway.lock.sock');
+  return Buffer.byteLength(inside) <= MAX_SOCKET_PATH
+    ? inside
     : join(tmpdir(), `aipp-${id}.sock`);
 }
 
@@ -67,6 +86,36 @@ function held(address: string): Promise<boolean> {
   });
 }
 
+/**
+ * Take over the socket file a crash left behind. One process at a time: of two
+ * that both find it dead, the second would otherwise remove the live socket of
+ * the first (Task 145).
+ */
+async function takeOver(address: string): Promise<Server | undefined> {
+  const guard = `${address}.guard`;
+  try {
+    mkdirSync(guard);
+  } catch {
+    try {
+      if (Date.now() - statSync(guard).mtimeMs > GUARD_STALE_MS) {
+        rmdirSync(guard);
+      }
+    } catch {
+      // Gone in the meantime: the next round sees.
+    }
+    return undefined;
+  }
+  try {
+    if (await held(address)) {
+      return undefined;
+    }
+    rmSync(address, { force: true });
+    return await tryListen(address);
+  } finally {
+    rmdirSync(guard);
+  }
+}
+
 /** Whether a gateway holds the lock of a state directory now. */
 export function isLocked(home: string): Promise<boolean> {
   return held(lockAddress(home));
@@ -74,32 +123,38 @@ export function isLocked(home: string): Promise<boolean> {
 
 /**
  * Take the lock, waiting up to `waitMs` for its holder to go.
+ * @param options.staying Whether the holder is a gateway at work, not one that
+ *   is stopping; then there is nothing to wait for.
  * @returns A function that releases it, or undefined when it stays taken.
  */
 export async function acquireInstanceLock(
   home: string,
-  waitMs: number = LOCK_WAIT_MS,
-  onWait: () => void = () => undefined,
+  waitMs: number,
+  options: { onWait?: () => void; staying?: () => Promise<boolean> } = {},
 ): Promise<(() => void) | undefined> {
+  if (process.platform !== 'win32') {
+    // The socket is a file in it.
+    mkdirSync(home, { recursive: true });
+  }
   const address = lockAddress(home);
   const deadline = Date.now() + waitMs;
   let told = false;
   for (;;) {
-    const server = await tryListen(address);
+    // A named pipe goes with its process; a socket file outlives a crash.
+    const server =
+      (await tryListen(address)) ??
+      (process.platform !== 'win32' && !(await held(address))
+        ? await takeOver(address)
+        : undefined);
     if (server) {
       return () => server.close();
     }
-    if (process.platform !== 'win32' && !(await held(address))) {
-      // A socket file outlives a crash; nobody listens on this one.
-      rmSync(address, { force: true });
-      continue;
-    }
-    if (Date.now() >= deadline) {
+    if (Date.now() >= deadline || (await options.staying?.())) {
       return undefined;
     }
     if (!told) {
       told = true;
-      onWait();
+      options.onWait?.();
     }
     await new Promise((r) => setTimeout(r, RETRY_MS));
   }

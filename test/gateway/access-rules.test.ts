@@ -19,6 +19,7 @@ import {
   createLocalKey,
   modelMatches,
 } from '../../src/clients/local-keys.js';
+import { LocalKeySpend } from '../../src/clients/key-spend.js';
 import { ToolAuthorizer } from '../../src/tools/index.js';
 import { cmdBalance } from '../../src/cli/commands/budget.js';
 import { contentKey } from '../../src/runtime/control.js';
@@ -33,7 +34,10 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const CONTROL = 'c'.repeat(64);
 
-function gatewayFor(configure: (c: Config) => void = () => undefined) {
+function gatewayFor(
+  configure: (c: Config) => void = () => undefined,
+  localKeys = new LocalKeyGate(dir),
+) {
   const config = attestNoTraining(defaultConfig());
   configure(config);
   const sent: TransportRequest[] = [];
@@ -77,7 +81,7 @@ function gatewayFor(configure: (c: Config) => void = () => undefined) {
     }),
     transport,
     dataDir: dir,
-    localKeys: new LocalKeyGate(dir),
+    localKeys,
     toolAuthorizer: new ToolAuthorizer(config.tools),
     control: { token: CONTROL, stop: () => undefined } as never,
   });
@@ -201,6 +205,119 @@ describe('a key limited to some models', () => {
   });
 });
 
+describe('a key with a budget (Task 145)', () => {
+  const plan = { authorization: 'Bearer sk-ant-oat01-plan' };
+  const budgeted = () => createLocalKey(dir, 'agent', { dailyUsd: 1 });
+
+  it('does not stop requests on the client plan, which cost nothing', async () => {
+    const { key, record } = budgeted();
+    const spend = new LocalKeySpend(dir);
+    spend.record('agent', { usd: 5, subscription: false }, Date.now());
+    const { post, sent } = gatewayFor(undefined, new LocalKeyGate(dir, spend));
+    const ok = await post('/v1/messages', ask('claude-sonnet-4-6'), {
+      ...plan,
+      'x-aipp-key': key,
+    });
+    expect(ok.status).toBe(200);
+    // The same plan login asking for a model that is paid for is stopped.
+    const paid = await post('/v1/messages', ask('gpt-5.5'), {
+      ...plan,
+      'x-aipp-key': key,
+    });
+    expect(paid.status).toBe(429);
+    expect(paid.body).toContain('daily budget');
+    expect(sent).toHaveLength(1);
+    expect(record.label).toBe('agent');
+    spend.close();
+  });
+
+  it('nor for a missing price, and not when tokens are counted', async () => {
+    const { key } = budgeted();
+    const { post } = gatewayFor(
+      undefined,
+      new LocalKeyGate(dir, new LocalKeySpend(dir), { canPrice: () => false }),
+    );
+    const with_ = { ...plan, 'x-aipp-key': key };
+    expect(
+      (await post('/v1/messages', ask('claude-sonnet-4-6'), with_)).status,
+    ).toBe(200);
+    expect(
+      (
+        await post('/v1/messages/count_tokens', ask('claude-sonnet-4-6'), {
+          'x-aipp-key': key,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await post('/v1/messages', ask('claude-sonnet-4-6'), {
+          'x-aipp-key': key,
+        })
+      ).status,
+    ).toBe(429);
+  });
+
+  it('says what is spent and what is only reserved', () => {
+    const { record } = budgeted();
+    const spend = new LocalKeySpend(dir);
+    const gate = new LocalKeyGate(dir, spend);
+    gate.reserve(record, 'a', 2);
+    expect(gate.budgetRefusal(record)?.message).toContain(
+      '$0.00 spent and $2.00 reserved for running requests, of $1.00',
+    );
+    gate.release('a');
+    expect(gate.budgetRefusal(record)).toBeUndefined();
+    spend.close();
+  });
+});
+
+describe('a plan login on a route with fallbacks (Task 145)', () => {
+  it('passes over the plan model and goes on to the next', async () => {
+    const hosts: string[] = [];
+    const config = attestNoTraining(defaultConfig());
+    config.routing.mode = 'cascade';
+    (config.routing.cascade as Record<string, unknown>).models = [
+      'gpt-4o',
+      'claude-sonnet-4-6',
+      'openrouter/meta-llama/llama-3',
+    ];
+    config.routing.retry.maxRetries = 0;
+    const gateway = createGateway({
+      config,
+      registry: buildProviderRegistry({
+        env: {
+          OPENAI_API_KEY: 'a',
+          ANTHROPIC_API_KEY: 'b',
+          OPENROUTER_API_KEY: 'c',
+        },
+        providers: {},
+      }),
+      dataDir: dir,
+      transport: async (req) => {
+        hosts.push(new URL(req.url).host);
+        return req.url.includes('openai.com')
+          ? { status: 529, headers: {}, body: '{}' }
+          : {
+              status: 200,
+              headers: {},
+              body: '{"choices":[{"message":{"content":"x"},"finish_reason":"stop"}]}',
+            };
+      },
+    });
+    const res = await gateway.handle({
+      method: 'POST',
+      url: '/v1/chat/completions',
+      headers: {
+        'content-type': 'application/json',
+        authorization: 'Bearer sk-ant-oat01-plan',
+      },
+      body: JSON.stringify(ask('gpt-4o')),
+    });
+    expect(res.status).toBe(200);
+    expect(hosts).toEqual(['api.openai.com', 'openrouter.ai']);
+  });
+});
+
 describe('modelMatches', () => {
   it.each([
     ['gpt-5.5', 'gpt-5.5', true],
@@ -241,6 +358,8 @@ describe('the data region', () => {
     { models: ['deepseek/deepseek-chat'] },
     { provider: { only: ['deepseek'] } },
     { provider: { order: ['deepseek'] } },
+    { preset: 'mine' },
+    { model: 'openrouter/openai/gpt-4o@preset/mine' },
   ])('refuses a choice it cannot check: %j', async (extra) => {
     const { post, sent } = gatewayFor();
     const r = await post(
@@ -426,6 +545,19 @@ describe('logged prompts', () => {
     const kept = buffer.take('r');
     expect(JSON.stringify(kept)).not.toContain(token);
     expect(kept?.response).toBe('fine');
+  });
+});
+
+describe('the content log after a reload (Task 145)', () => {
+  it('follows the generic rule of the secret scan', () => {
+    const rule = { enabled: false, minEntropy: 3.5, minLength: 20 };
+    const buffer = new ContentBuffer({ generic: () => rule });
+    const body = { text: 'password = "Zk39xQ7vLm2Rt8Wp4Ny6"' };
+    buffer.record('a', body, '');
+    expect(JSON.stringify(buffer.take('a'))).toContain('Zk39');
+    rule.enabled = true;
+    buffer.record('b', body, '');
+    expect(JSON.stringify(buffer.take('b'))).not.toContain('Zk39');
   });
 });
 

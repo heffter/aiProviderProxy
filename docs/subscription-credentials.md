@@ -72,7 +72,8 @@ default when unset for this personal deployment:
 - On `/v1/responses` and `/v1/chat/completions` the token is never
   forwarded: it travels only on `/v1/messages`, unchanged, to Anthropic. A
   request for a Claude model that carries it there is refused (403), and so is
-  a request for an OpenAI model with a ChatGPT login. aipp does not replace a
+  a request for an OpenAI model with a ChatGPT login. As a fallback behind
+  another model such a hop is passed over and the next one gets its turn. aipp does not replace a
   plan by a key that is billed per token (Task 141). To allow that, set
   `providers.anthropic.credentialMode` (or `providers.openai.credentialMode`)
   to `configured`.

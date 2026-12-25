@@ -35,8 +35,11 @@ export interface ContentBufferOptions {
   maxEntries?: number;
   /** Size / JSON-depth bounds for a stored value; gateway defaults when omitted. */
   limits?: LimitPolicy;
-  /** The generic rule of the secret scan; off when omitted. */
-  generic?: SecretScanSettings['generic'];
+  /**
+   * The generic rule of the secret scan, asked for each time: a reload may
+   * change it (Task 145). Off when omitted.
+   */
+  generic?: () => SecretScanSettings['generic'];
 }
 
 /** The secret scan's named rules only. */
@@ -55,12 +58,12 @@ export class ContentBuffer {
   private readonly store = new Map<string, HistoryContent>();
   private readonly maxEntries: number;
   private readonly limits: LimitPolicy;
-  private readonly generic: SecretScanSettings['generic'];
+  private readonly generic: () => SecretScanSettings['generic'];
 
   constructor(options: ContentBufferOptions = {}) {
     this.maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
     this.limits = options.limits ?? {};
-    this.generic = options.generic ?? NO_GENERIC_RULE;
+    this.generic = options.generic ?? (() => NO_GENERIC_RULE);
   }
 
   /**
@@ -129,7 +132,7 @@ export class ContentBuffer {
     }
     // Task 142: what the secret scan knows as a key is not kept on disk
     // either. It works on JSON text and leaves it valid.
-    const scanned = redactSecrets(json, { generic: this.generic });
+    const scanned = redactSecrets(json, { generic: this.generic() });
     return scanned.findings.length > 0
       ? (JSON.parse(scanned.text) as unknown)
       : value;

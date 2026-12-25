@@ -652,7 +652,8 @@ Built-in packs:
 | `file-ops`  | `read_file`, `write_file`, `list_directory`; names `delete_file` as denied.                                                                                                                                                                  |
 
 Every tool gets a name the policy is asked about (Task 142): its own name, also
-for custom tools and the older `functions` field; `mcp:<server>` for an MCP
+for custom tools and the older `functions` field, and every name when it carries
+more than one; `mcp:<server>` for an MCP
 server the provider connects to; else its type, such as `local_shell`. The tools
 OpenAI hosts are ruled by `protocols.openaiResponses.allowedHostedTools`.
 

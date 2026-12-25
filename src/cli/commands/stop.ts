@@ -49,7 +49,7 @@ export interface StopDeps {
 }
 
 /** The address to call for a bind address. */
-function callHost(host: string): string {
+export function callHost(host: string): string {
   if (host === '0.0.0.0' || host === '') {
     return '127.0.0.1';
   }

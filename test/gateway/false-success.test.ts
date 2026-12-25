@@ -10,7 +10,8 @@ import type { AddressInfo } from 'node:net';
 import { createGateway } from '../../src/gateway/server.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { createHttpTransport } from '../../src/gateway/transport.js';
-import { redactStream } from '../../src/config/redact.js';
+import { failedAnswerStatus } from '../../src/gateway/answer-check.js';
+import { redactStream, redactString } from '../../src/config/redact.js';
 import { defaultConfig } from '../../src/config/index.js';
 import Database from 'better-sqlite3';
 import { ResponseCache } from '../../src/ops/cache/index.js';
@@ -30,6 +31,9 @@ beforeAll(async () => {
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
 afterAll(() => new Promise((r) => server.close(r)));
+
+/** Shaped like a real key: long, with letters and digits. */
+const ROUTER_KEY = 'key-router-4f9a8c7b6d5e';
 
 const memoryCache = () =>
   new ResponseCache(
@@ -80,7 +84,7 @@ async function ask(
   const gateway = createGateway({
     config,
     registry: buildProviderRegistry({
-      env: { OPENAI_API_KEY: 'key-openai', OPENROUTER_API_KEY: 'key-router' },
+      env: { OPENAI_API_KEY: 'key-openai', OPENROUTER_API_KEY: ROUTER_KEY },
       providers: config.providers as Record<string, never>,
     }),
     transport: createHttpTransport((url, init) =>
@@ -321,7 +325,7 @@ describe('answers and errors that belong to one model or key', () => {
   it('never shows the key a provider repeats in its error', async () => {
     answer = (res) => {
       res.statusCode = 401;
-      json({ error: { message: 'bad key key-router' } })(res);
+      json({ error: { message: `bad key ${ROUTER_KEY}` } })(res);
     };
     for (const [path, b] of [
       ['/v1/chat/completions', body],
@@ -377,8 +381,11 @@ describe('what a second look found', () => {
   it('takes a repeated key out of a relayed stream, also when it is split', async () => {
     answer = (res) => {
       res.setHeader('content-type', 'text/event-stream');
-      res.write('data: {"error":{"message":"bad key key-ro');
-      setTimeout(() => res.end('uter!"}}\n\ndata: [DONE]\n\n'), 30);
+      res.write(`data: {"error":{"message":"bad key ${ROUTER_KEY.slice(0, 6)}`);
+      setTimeout(
+        () => res.end(`${ROUTER_KEY.slice(6)}!"}}\n\ndata: [DONE]\n\n`),
+        30,
+      );
     };
     const r = await ask('/v1/chat/completions', {
       model: ROUTER,
@@ -414,7 +421,10 @@ describe('redactStream', () => {
     const source = (async function* () {
       yield* chunks;
     })();
-    for await (const c of redactStream(source, ['secret-value'])) {
+    for await (const c of redactStream(source, [
+      'secret-value-0123',
+      'lm-studio',
+    ])) {
       out.push(c);
     }
     return out;
@@ -430,6 +440,56 @@ describe('redactStream', () => {
 
   it('gives back what only looked like the start of a secret', async () => {
     expect((await run(['a secret-', 'ary'])).join('')).toBe('a secret-ary');
+    expect((await run(['a secret-va', 'lue-0123!'])).join('')).toBe(
+      'a <redacted:secret>!',
+    );
     expect((await run(['a secr'])).join('')).toBe('a secr');
+  });
+
+  it('leaves a key that is an ordinary word in the text (Task 145)', async () => {
+    expect((await run(['run lm-studio ', 'first'])).join('')).toBe(
+      'run lm-studio first',
+    );
+  });
+});
+
+describe('an answer that is fine (Task 145)', () => {
+  it('may carry an empty error field, streamed or not', async () => {
+    answer = sse(
+      {
+        error: '',
+        choices: [{ delta: { role: 'assistant', content: 'fine' } }],
+      },
+      { error: '', choices: [{ delta: {}, finish_reason: 'stop' }] },
+      '[DONE]',
+    );
+    const s = await ask('/v1/messages', messages(ROUTER, { stream: true }));
+    expect(s.text).toContain('fine');
+    expect(s.text).toContain('end_turn');
+    answer = json({
+      error: '',
+      choices: [{ message: { content: 'fine' }, finish_reason: 'stop' }],
+    });
+    expect((await ask('/v1/messages', messages(ROUTER))).status).toBe(200);
+  });
+
+  it.each([
+    [{ error: '', message: { content: 'x' } }, undefined],
+    [{ error: null, data: [] }, undefined],
+    [{ error: 'overloaded' }, 502],
+    [{ error: { code: 429 } }, 429],
+    [{ error: {} }, 502],
+  ])('is judged by what the field holds: %j', (body, status) => {
+    expect(failedAnswerStatus(JSON.stringify(body), false)).toBe(status);
+  });
+
+  it('keeps the words around "bearer" in an error', () => {
+    expect(redactString('Missing bearer authentication in header')).toBe(
+      'Missing bearer authentication in header',
+    );
+    expect(redactString('got bearer abcDEF1234567890xyz')).not.toContain(
+      'abcDEF',
+    );
+    expect(redactString('got Bearer abcdefgh')).not.toContain('abcdefgh');
   });
 });

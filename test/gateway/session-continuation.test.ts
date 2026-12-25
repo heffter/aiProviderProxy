@@ -614,9 +614,9 @@ describe('encrypted reasoning stays with the key that issued it (Task 56)', () =
     const { gateway, sent } = harness(resetOnSecond);
     expect((await gateway.handle(clientTurn('hi'))).status).toBe(200);
     const res = await gateway.handle(clientTurn(reasoningInput));
-    expect(res.status).toBeGreaterThanOrEqual(500);
-    // Turn 1, then turn 2 once: no retry carrying the client's reasoning.
-    expect(sent).toHaveLength(2);
+    // Task 145: the retry runs on the key that issued the reasoning.
+    expect(res.status).toBe(200);
+    expect(sent).toHaveLength(3);
     for (const s of sent) {
       expect(s.headers.authorization).toContain('sk-proj-client-own-key');
     }

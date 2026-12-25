@@ -63,8 +63,8 @@ nothing would be worse than a refused request.
   requests with the same key, and a model the key may not use is not kept
   (Task 142).
 - **OpenRouter's own routing fields are refused** with HTTP 400 on
-  `/v1/chat/completions`: `models`, `provider.only` and `provider.order`. aipp
-  could not check the models or the hosts they name. Configure fallbacks in aipp
+  `/v1/chat/completions`: `models`, `preset`, `provider.only` and
+  `provider.order`. aipp could not check the models or the hosts they name. Configure fallbacks in aipp
   instead (Task 142).
 - **The headers are never sent upstream.** They are removed when the
   request arrives. The Codex pass-through drops every `x-aipp-` header as

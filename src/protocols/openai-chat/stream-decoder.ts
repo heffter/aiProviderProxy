@@ -16,13 +16,18 @@
  */
 
 /**
- * The id of the tool call open at each index of one stream. Providers repeat
- * a call's id and name on its later chunks, or send them empty; only a new id
- * opens another call (Task 141).
+ * The tool call open at each index of one stream. Providers repeat a call's id
+ * and name on its later chunks, or send them empty; only a new id opens another
+ * call (Task 141). Some send no ids at all: there a name opens another call
+ * when the arguments of the one before are complete (Task 145).
  */
-export type OpenToolCalls = Map<number, string>;
+export type OpenToolCalls = Map<
+  number,
+  { id: string | undefined; name: string | undefined; end: JsonEnd }
+>;
 
 import type { StreamEvent } from '../../providers/types.js';
+import { JsonEnd } from './json-end.js';
 import type { CanonicalChatUsage } from './response.js';
 
 /** A decoded chat upstream stream event. */
@@ -103,13 +108,19 @@ function decodeToolCalls(
     const fn = prop(entry, 'function');
     const name = str(fn, 'name') || undefined;
     const id = str(entry, 'id') || undefined;
+    const args = str(fn, 'arguments');
     const current = open.get(index);
     const opens =
       current === undefined
         ? name !== undefined || id !== undefined
-        : id !== undefined && id !== current;
+        : id !== undefined
+          ? id !== current.id
+          : name !== undefined &&
+            current.end.reached &&
+            // The name repeated beside nothing is the call before, ending.
+            (name !== current.name || !!args);
     if (opens) {
-      open.set(index, id ?? '');
+      open.set(index, { id, name, end: new JsonEnd() });
       events.push({
         type: 'tool_call_start',
         index,
@@ -117,8 +128,8 @@ function decodeToolCalls(
         name: name ?? '',
       });
     }
-    const args = str(fn, 'arguments');
     if (args !== undefined && args.length > 0) {
+      open.get(index)?.end.push(args);
       events.push({ type: 'tool_args_delta', index, delta: args });
     }
   }
@@ -149,11 +160,9 @@ export function decodeChatStreamEvent(
   const choices = prop(data, 'choices');
   const choice = Array.isArray(choices) ? choices[0] : undefined;
   const delta = prop(choice, 'delta');
-  const error = prop(data, 'error') ?? prop(choice, 'error');
-  if (
-    (error !== undefined && error !== null) ||
-    str(choice, 'finish_reason') === 'error'
-  ) {
+  // Some providers send the field empty beside every answer (Task 145).
+  const error = prop(data, 'error') || prop(choice, 'error');
+  if (!!error || str(choice, 'finish_reason') === 'error') {
     return [
       {
         type: 'error',

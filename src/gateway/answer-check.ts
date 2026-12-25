@@ -53,13 +53,14 @@ export function failedAnswerStatus(
   const choice = Array.isArray(body.choices)
     ? record(body.choices[0])
     : undefined;
+  // An empty field is no error (Task 145), hence `||`.
   const error =
-    choice?.error ??
+    choice?.error ||
     // An answer may carry `error: null`, or a warning beside its content.
     (choice || body.content !== undefined || body.output !== undefined
       ? undefined
       : body.error);
-  if (error === undefined || error === null) {
+  if (!error) {
     return choice?.finish_reason === 'error' ? DEFAULT_ERROR_STATUS : undefined;
   }
   const code = record(error)?.code;

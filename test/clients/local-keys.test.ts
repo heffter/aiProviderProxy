@@ -406,11 +406,20 @@ describe('what a key spent', () => {
     // Last month, and another label.
     spend.record('a', { usd: 7, subscription: false }, T0 - 30 * DAY);
     spend.record('b', { usd: 3, subscription: false }, T0);
-    expect(spend.spent('a', T0)).toEqual({ dailyUsd: 0.75, monthlyUsd: 1.75 });
-    expect(spend.spent('b', T0)).toEqual({ dailyUsd: 3, monthlyUsd: 3 });
-    expect(spend.spent('nobody', T0)).toEqual({ dailyUsd: 0, monthlyUsd: 0 });
+    expect(spend.spent('a', T0)).toMatchObject({
+      dailyUsd: 0.75,
+      monthlyUsd: 1.75,
+    });
+    expect(spend.spent('b', T0)).toMatchObject({
+      dailyUsd: 3,
+      monthlyUsd: 3,
+    });
+    expect(spend.spent('nobody', T0)).toMatchObject({
+      dailyUsd: 0,
+      monthlyUsd: 0,
+    });
     // The next day starts at zero; the month goes on.
-    expect(spend.spent('a', T0 + DAY)).toEqual({
+    expect(spend.spent('a', T0 + DAY)).toMatchObject({
       dailyUsd: 0,
       monthlyUsd: 1.75,
     });
@@ -552,7 +561,10 @@ describe('what a key spent', () => {
     );
     // Without a key nothing is priced; a subscription attempt has no price.
     expect(priced).toEqual(['one', 'unknown']);
-    expect(spend.spent('a', T0)).toEqual({ dailyUsd: 0.4, monthlyUsd: 0.4 });
+    expect(spend.spent('a', T0)).toMatchObject({
+      dailyUsd: 0.4,
+      monthlyUsd: 0.4,
+    });
     void sink.flush();
     expect(keyUse(readKeySpend(home), 'a', T0).today).toEqual({
       requests: 3,

@@ -24,28 +24,40 @@ const named = (value: unknown): string | undefined =>
 const mcpName = (name: unknown): string => `mcp:${named(name) ?? UNNAMED_TOOL}`;
 
 /**
- * The policy name of one tool: its own name, `mcp:<server>` for the tools of
- * an MCP server, else its type (`local_shell`).
+ * The policy names of one tool: every name it carries, `mcp:<server>` for the
+ * tools of an MCP server, else its type (`local_shell`).
+ *
+ * All of them, not the one its surface reads (Task 145): the formats keep the
+ * name in different places, and a tool that is `Bash` in one and `Read` in
+ * another would be ruled on as the harmless one and offered as the other. An
+ * ordinary tool has a single name.
  */
-export function toolPolicyName(tool: unknown): string {
+export function toolPolicyNames(tool: unknown): string[] {
   const t = object(tool);
-  if (t.type === 'mcp_toolset') {
-    return mcpName(t.mcp_server_name);
-  }
-  return (
-    named(object(t.function).name) ??
-    named(object(t.custom).name) ??
-    named(t.name) ??
-    named(t.type) ??
-    UNNAMED_TOOL
-  );
+  const names = [
+    t.type === 'mcp_toolset' ? mcpName(t.mcp_server_name) : undefined,
+    named(object(t.function).name),
+    named(object(t.custom).name),
+    named(t.name),
+  ].filter((name) => name !== undefined);
+  return names.length > 0
+    ? [...new Set(names)]
+    : [named(t.type) ?? UNNAMED_TOOL];
+}
+
+/** Whether the policy allowed a tool under every name it carries. */
+export function toolAllowed(
+  tool: unknown,
+  allowed: ReadonlySet<string>,
+): boolean {
+  return toolPolicyNames(tool).every((name) => allowed.has(name));
 }
 
 /** The request fields that offer tools, and how their entries are named. */
-const FIELDS: ReadonlyArray<[string, (entry: unknown) => string]> = [
-  ['tools', toolPolicyName],
-  ['functions', toolPolicyName],
-  ['mcp_servers', (server) => mcpName(object(server).name)],
+const FIELDS: ReadonlyArray<[string, (entry: unknown) => string[]]> = [
+  ['tools', toolPolicyNames],
+  ['functions', toolPolicyNames],
+  ['mcp_servers', (server) => [mcpName(object(server).name)]],
 ];
 
 /**
@@ -62,11 +74,11 @@ function isHosted(entry: unknown, responses: boolean): boolean {
 /** Every policy name in a request body, each once. */
 export function requestedToolNames(raw: unknown, responses = false): string[] {
   const names = new Set<string>();
-  for (const [field, nameOf] of FIELDS) {
+  for (const [field, namesOf] of FIELDS) {
     const entries = object(raw)[field];
     for (const entry of Array.isArray(entries) ? entries : []) {
       if (!isHosted(entry, responses)) {
-        names.add(nameOf(entry));
+        namesOf(entry).forEach((name) => names.add(name));
       }
     }
   }
@@ -80,11 +92,13 @@ export function stripDenied(
   responses = false,
 ): void {
   const body = object(raw);
-  for (const [field, nameOf] of FIELDS) {
+  for (const [field, namesOf] of FIELDS) {
     const entries = body[field];
     if (Array.isArray(entries)) {
       body[field] = entries.filter(
-        (entry) => isHosted(entry, responses) || allowed.has(nameOf(entry)),
+        (entry) =>
+          isHosted(entry, responses) ||
+          namesOf(entry).every((name) => allowed.has(name)),
       );
     }
   }

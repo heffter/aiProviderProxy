@@ -178,3 +178,117 @@ describe('proxy drain', () => {
     expect(p.activeRequests()).toBe(0);
   });
 });
+
+describe('an answer that breaks off (Task 145)', () => {
+  /** A gateway that sends `body` and then drops the connection. */
+  async function startCut(body: string) {
+    const s = await start();
+    gateway!.removeAllListeners('request');
+    gateway!.on('request', (req, res) => {
+      req.resume().on('end', () => {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write(body, () => setTimeout(() => res.destroy(), 50));
+      });
+    });
+    return s;
+  }
+
+  it('is told to the client, after everything that had come', async () => {
+    const body = `event: a\ndata: ${'x'.repeat(300_000)}\n\nevent: error\ndata: why\n\n`;
+    const { port, proxy: p } = await startCut(body);
+    const { status, socket } = await connect(port);
+    expect(status).toContain('200');
+    const seen = await new Promise<{ text: string; complete: boolean }>(
+      (resolve, reject) => {
+        const req = https.request(
+          {
+            host: HOST,
+            method: 'POST',
+            path: '/v1/messages',
+            createConnection: () =>
+              tls.connect({
+                socket: socket!,
+                servername: HOST,
+                ca: authority.certPem,
+              }),
+          },
+          (res) => {
+            let text = '';
+            res.on('data', (c: Buffer) => (text += c.toString()));
+            res.on('error', () => undefined);
+            res.on('close', () => resolve({ text, complete: res.complete }));
+          },
+        );
+        req.on('error', reject);
+        req.end('{}');
+      },
+    );
+    expect(seen.text).toBe(body);
+    expect(seen.complete).toBe(false);
+    await p.whenIdle();
+    expect(p.activeRequests()).toBe(0);
+  });
+});
+
+describe('connections that ask for nothing (Task 145)', () => {
+  it('do not hold up a stop', async () => {
+    const { port, proxy: p } = await start();
+    const silent = net.connect(port, '127.0.0.1');
+    silent.on('error', () => undefined);
+    await new Promise((r) => silent.once('connect', r));
+    const began = Date.now();
+    await p.close();
+    expect(Date.now() - began).toBeLessThan(2_000);
+    silent.destroy();
+  });
+
+  it('are let go after a refusal, which still reaches them', async () => {
+    const { port } = await start();
+    const client = net.connect({
+      port,
+      host: '127.0.0.1',
+      allowHalfOpen: true,
+    });
+    let text = '';
+    client.on('data', (d) => (text += d.toString()));
+    client.on('error', () => undefined);
+    client.write('CONNECT x:443 HTTP/1.1\r\nHost: x:443\r\n\r\n');
+    await new Promise((r) => client.once('end', r));
+    expect(text).toMatch(/^HTTP\/1.1 407/);
+    // The client keeps its side open and goes on writing; the proxy has let
+    // the connection go, so that ends in an error.
+    const gone = new Promise((r) => client.once('close', r));
+    const writer = setInterval(() => client.write('x'), 100);
+    await gone;
+    clearInterval(writer);
+    client.destroy();
+  });
+});
+
+describe('an open tunnel (Task 145)', () => {
+  it('gets no HTTP answer written into it when the other side resets', async () => {
+    const far = net.createServer((s) => {
+      s.on('error', () => undefined);
+      s.once('data', () => {
+        s.write('hello', () => s.resetAndDestroy());
+      });
+    });
+    await new Promise<void>((r) => far.listen(0, '127.0.0.1', () => r()));
+    const farPort = (far.address() as AddressInfo).port;
+    const { port } = await start();
+    const client = net.connect(port, '127.0.0.1');
+    let text = '';
+    client.on('data', (d) => (text += d.toString()));
+    client.on('error', () => undefined);
+    const closed = new Promise((r) => client.once('close', r));
+    client.write(
+      `CONNECT 127.0.0.1:${farPort} HTTP/1.1\r\nHost: x\r\nProxy-Authorization: ${proxyAuthorization(TOKEN)}\r\n\r\n`,
+    );
+    await new Promise((r) => setTimeout(r, 100));
+    client.write('hi');
+    await closed;
+    expect(text).toContain('200 Connection Established');
+    expect(text).not.toContain('502');
+    far.close();
+  });
+});

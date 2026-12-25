@@ -203,13 +203,15 @@ export class LocalKeySpend implements KeySpendView {
     }
   }
 
-  spent(label: string, now: number): { dailyUsd: number; monthlyUsd: number } {
+  spent(
+    label: string,
+    now: number,
+  ): { dailyUsd: number; monthlyUsd: number; reservedUsd: number } {
     const use = keyUse(this.days, label, now);
-    // With what its requests in flight are expected to cost (Task 143).
-    const held = this.reservations.held(label);
     return {
-      dailyUsd: use.today.usd + held,
-      monthlyUsd: use.month.usd + held,
+      dailyUsd: use.today.usd,
+      monthlyUsd: use.month.usd,
+      reservedUsd: this.reservations.held(label),
     };
   }
 

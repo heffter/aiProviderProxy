@@ -313,7 +313,15 @@ export type KeyReading =
 /** What a key has spent, as the gateway needs it for the limits. */
 export interface KeySpendView {
   /** API spend of a label in the UTC day and month of `now`, USD. */
-  spent(label: string, now: number): { dailyUsd: number; monthlyUsd: number };
+  spent(
+    label: string,
+    now: number,
+  ): {
+    dailyUsd: number;
+    monthlyUsd: number;
+    /** What running requests are expected to cost, not in the others. */
+    reservedUsd?: number;
+  };
   /** Hold the estimated cost of a hop about to be sent (Task 143). */
   reserve?(attemptId: string, label: string, usd: number | undefined): void;
   /** Drop it again: the hop was not sent, or has ended. */
@@ -481,12 +489,16 @@ export class LocalKeyGate {
   /**
    * Whether a key's request for these models may go on: every model must
    * be on the key's list, and the key must have budget left.
-   *
-   * The budget is checked against what the key's finished requests cost.
-   * Requests that run when the limit is reached are not counted yet, so a
-   * key can pass its limit by what those cost.
    */
   refusal(record: LocalKeyRecord, models: string[]): KeyRefusal | undefined {
+    return this.modelRefusal(record, models) ?? this.budgetRefusal(record);
+  }
+
+  /** The refusal of a key that may not use one of these models. */
+  modelRefusal(
+    record: LocalKeyRecord,
+    models: string[],
+  ): KeyRefusal | undefined {
     for (const model of models) {
       if (!keyAllowsModel(record, model)) {
         return {
@@ -498,6 +510,15 @@ export class LocalKeyGate {
         };
       }
     }
+    return undefined;
+  }
+
+  /**
+   * The refusal of a key without budget left for a paid request. Counted are
+   * what its finished requests cost and the estimated cost of those that are
+   * running (Task 143). A soft limit: the request that crosses it is sent.
+   */
+  budgetRefusal(record: LocalKeyRecord): KeyRefusal | undefined {
     if (!this.spend || !isBudgeted(record)) {
       return undefined;
     }
@@ -515,18 +536,23 @@ export class LocalKeyGate {
       };
     }
     const spent = this.spend.spent(record.label, this.now());
+    const reserved = spent.reservedUsd ?? 0;
     const over = (
       used: number,
       limit: number | undefined,
       period: string,
     ): KeyRefusal | undefined =>
-      limit !== undefined && used >= limit
+      limit !== undefined && used + reserved >= limit
         ? {
             status: 429,
             kind: 'budget',
             message:
-              `the key "${record.label}" has reached its ${period} budget: ` +
-              `$${used.toFixed(2)} of $${limit.toFixed(2)}`,
+              used >= limit
+                ? `the key "${record.label}" has reached its ${period} budget: ` +
+                  `$${used.toFixed(2)} of $${limit.toFixed(2)}`
+                : `the key "${record.label}" has no room in its ${period} budget ` +
+                  `right now: $${used.toFixed(2)} spent and $${reserved.toFixed(2)} ` +
+                  `reserved for running requests, of $${limit.toFixed(2)}`,
           }
         : undefined;
     return (

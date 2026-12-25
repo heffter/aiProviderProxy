@@ -6,7 +6,9 @@ the measured [translation matrix](translation-matrix.md). Added by the review of
 
 - **Parallel tool calls** in a chat stream may arrive mixed. They reach a
   Messages or Responses client one after another, each with its own arguments;
-  a call without arguments has `{}`.
+  a call without arguments has `{}`. Text that comes in the middle of a call's
+  arguments waits until the calls are complete (Task 145). Of calls without ids,
+  a new name begins another one when the arguments before are complete.
 - **An error** that a provider sends inside a stream, or with a success status,
   is an error for the client (Task 141), never an answer that ended normally.
 - **A call cut off** by the token limit ends with `max_tokens` or `length`, not

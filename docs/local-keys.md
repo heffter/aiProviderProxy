@@ -153,6 +153,11 @@ prices them (see [budget.md](budget.md)):
   finished and the estimated cost of those that are running (Task 143). Like the
   gateway's budget it is a soft limit: the request that crosses it is sent, the
   next one is not.
+- A request on the client's own plan costs nothing, so a budget never stops it
+  (Task 145). When such a client asks for a model that is paid for, the budget
+  counts. Counting tokens is free as well.
+- When running requests leave no room, the message says what is spent and what is
+  only reserved for them.
 - A key with a budget needs prices. When aipp has none at all, the key is
   refused with a message that says so, instead of spending without a limit. That
   happens when the first such key is made while the gateway runs: restart it.

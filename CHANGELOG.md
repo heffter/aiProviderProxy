@@ -700,6 +700,22 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Second review (2026-12-25, Task 145):
+  - An idle connection to the Claude Code proxy no longer keeps the gateway from
+    stopping. The proxy bounds its connections (`server.maxConnections`).
+  - An answer that breaks off reaches Claude Code as a broken connection. Through
+    the proxy it was not told, and waited.
+  - The tool policy rules on every name a tool carries. A second name could hide
+    the first since the change of the same day.
+  - Mixed tool calls in a stream no longer cost time that grows with the square
+    of their length, and text between them no longer cuts them off.
+  - A key's budget no longer stops requests on the client's own plan. Fallbacks
+    behind a refused plan login are tried. A retry with the client's own key also
+    happens when the conversation holds signed thinking.
+  - A streamed answer keeps a word that happens to be the key of a local server.
+    An empty `error` field is no error.
+  - `aipp start` waits long enough for a gateway that is stopping, and not at all
+    for one that is at work. It reads the configuration after the wait.
 - `aipp service install` wrote a path that does not exist into the startup
   script, so a service installed since the CLI was split up (Task 114) could not
   start the gateway. Install again if you did so in between.

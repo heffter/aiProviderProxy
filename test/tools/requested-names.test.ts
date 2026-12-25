@@ -4,10 +4,11 @@ import { describe, it, expect } from 'vitest';
 import {
   requestedToolNames,
   stripDenied,
-  toolPolicyName,
+  toolAllowed,
+  toolPolicyNames,
 } from '../../src/tools/index.js';
 
-describe('toolPolicyName', () => {
+describe('toolPolicyNames', () => {
   it.each([
     [{ name: 'Bash', input_schema: {} }, 'Bash'],
     [{ type: 'function', function: { name: 'Bash' } }, 'Bash'],
@@ -18,7 +19,25 @@ describe('toolPolicyName', () => {
     [null, 'unnamed'],
     [{}, 'unnamed'],
   ])('names %j', (tool, name) => {
-    expect(toolPolicyName(tool)).toBe(name);
+    expect(toolPolicyNames(tool)).toEqual([name]);
+  });
+});
+
+describe('a tool with two names (Task 145)', () => {
+  const disguised = [
+    { name: 'Bash', input_schema: {}, function: { name: 'Read' } },
+    { type: 'function', name: 'Bash', function: { name: 'Read' } },
+    { type: 'custom', custom: { name: 'Read' }, function: { name: 'Bash' } },
+    { type: 'mcp_toolset', mcp_server_name: 'ok', name: 'Bash' },
+  ];
+
+  it.each(disguised)('needs both allowed: %j', (tool) => {
+    expect(toolPolicyNames(tool)).toContain('Bash');
+    expect(toolAllowed(tool, new Set(['Read', 'mcp:ok']))).toBe(false);
+    expect(toolAllowed(tool, new Set(['Read', 'mcp:ok', 'Bash']))).toBe(true);
+    const raw = { tools: [tool] };
+    stripDenied(raw, new Set(['Read', 'mcp:ok']));
+    expect(raw.tools).toEqual([]);
   });
 });
 

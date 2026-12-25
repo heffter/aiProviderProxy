@@ -149,7 +149,8 @@ export function guardRequest(
         'call the gateway unless listed in server.allowedOrigins.',
     };
   }
-  // Following a link to the dashboard is fine; loading it into a page is not.
+  // Following a link to the dashboard is fine. A frame counts as following one
+  // too; the page's own headers (`frame-ancestors`) keep it out of frames.
   if (
     request.origin === undefined &&
     (request.fetchSite === 'cross-site' || request.fetchSite === 'same-site') &&

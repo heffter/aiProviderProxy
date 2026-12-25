@@ -364,7 +364,7 @@ export function createGatewayRuntime(
   // a canonical usage event, so it cannot reach the Tokemetry export (Task 16).
   const contentBuffer = new ContentBuffer({
     maxEntries: config.contentLog.maxEntries,
-    generic: config.routing.secretScan.generic,
+    generic: () => running.routing.secretScan.generic,
   });
   // Task 113: the local logs are written by buffered asynchronous writers.
   const logWriter = {
@@ -1303,6 +1303,7 @@ export function createGatewayRuntime(
       // Off loopback the proxy must not lend remote callers this machine's
       // view of the local network (Task 94).
       refusePrivateTunnels: !isLoopbackHost(config.proxy.host),
+      maxConnections: config.server.maxConnections,
     });
     proxyState.certPem = state.authority.certPem;
     try {
@@ -1439,7 +1440,7 @@ export function createGatewayRuntime(
       gateway.closeConnections();
     }
     proxyState.listening = false;
-    await proxy?.close();
+    await within(SHUTDOWN_SETTLE_MS, proxy?.close());
     // A cut request still has to notice, estimate its usage and emit its
     // event. That takes milliseconds; the bound only stops a stuck handler
     // from holding the process open.

@@ -51,6 +51,8 @@ export const PROXY_USER = 'aipp';
 
 /** Settings for {@link createClaudeProxy}. */
 export interface ClaudeProxyOptions {
+  /** Connections open at once; a further one is closed (Task 145). */
+  maxConnections?: number;
   host: string;
   port: number;
   /** The proxy password. */
@@ -127,6 +129,24 @@ function anthropicHeaders(
 /**
  * Create the proxy. It does not listen until {@link ClaudeProxy.listen}.
  */
+/** Connections open at once when the options name no bound. */
+const DEFAULT_MAX_CONNECTIONS = 1000;
+
+/** How long a refused client may take to read the answer, ms. */
+const REFUSED_LINGER_MS = 1000;
+
+/** How long bytes already accepted may take to reach the client, ms. */
+const FLUSH_MS = 5000;
+
+/** Close a connection once what was written to it is out. */
+function closeAfterFlush(socket: net.Socket | null): void {
+  if (!socket || socket.destroyed) {
+    return;
+  }
+  socket.destroySoon();
+  setTimeout(() => socket.destroy(), FLUSH_MS).unref();
+}
+
 export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
   const log = options.log ?? (() => undefined);
   const expected = proxyAuthorization(options.token);
@@ -210,6 +230,16 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
         `${toGateway ? 'gateway' : host} ${req.method} ${path} -> ${up.statusCode}`,
       );
       res.writeHead(up.statusCode ?? 502, up.rawHeaders);
+      // An answer that breaks off (Task 145). `pipe` says nothing about it,
+      // so the client waited for ever. It must see a broken connection, not a
+      // clean end, but only after what had already come: the gateway's last
+      // frame says why its answer ends here.
+      up.on('error', () => undefined);
+      up.on('close', () => {
+        if (!up.complete) {
+          closeAfterFlush(res.socket);
+        }
+      });
       up.pipe(res);
     };
     const onError = (err: NodeJS.ErrnoException) => {
@@ -335,11 +365,19 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
   }
 
   const tunnels = new Set<net.Socket>();
+  /** Answer a CONNECT that is not served, and let the connection go. */
+  const refuse = (client: net.Socket, status: string, extra = ''): void => {
+    client.end(`HTTP/1.1 ${status}\r\n${extra}Content-Length: 0\r\n\r\n`);
+    // A client that keeps its side open would hold the socket (Task 145).
+    // Not at once: closing on unread bytes can cost it the answer.
+    setTimeout(() => client.destroy(), REFUSED_LINGER_MS).unref();
+  };
   const outer = http.createServer((_req, res) => {
     // Plain-HTTP proxying is not offered; Claude Code only uses CONNECT.
     res.writeHead(405, { 'content-type': 'text/plain' });
     res.end('aipp proxy: only CONNECT is supported\n');
   });
+  outer.maxConnections = options.maxConnections ?? DEFAULT_MAX_CONNECTIONS;
   outer.on('clientError', (_err, socket) => socket.destroy());
   outer.on('connect', (req, client: net.Socket, head: Buffer) => {
     client.on('error', () => client.destroy());
@@ -352,11 +390,11 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
       // `Connection: close` matters: libcurl (git, curl) first probes
       // without credentials, and without this header it retries the
       // CONNECT on the socket we are closing ("Proxy CONNECT aborted").
-      client.end(
-        'HTTP/1.1 407 Proxy Authentication Required\r\n' +
-          'Proxy-Authenticate: Basic realm="aipp"\r\n' +
-          'Connection: close\r\nProxy-Connection: close\r\n' +
-          'Content-Length: 0\r\n\r\n',
+      refuse(
+        client,
+        '407 Proxy Authentication Required',
+        'Proxy-Authenticate: Basic realm="aipp"\r\n' +
+          'Connection: close\r\nProxy-Connection: close\r\n',
       );
       return;
     }
@@ -364,7 +402,7 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
     const host = sep > 0 ? target.slice(0, sep) : target;
     const port = Number(sep > 0 ? target.slice(sep + 1) : 443);
     if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
-      client.end('HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n');
+      refuse(client, '400 Bad Request');
       return;
     }
     const server = port === 443 ? inner.get(host) : undefined;
@@ -385,9 +423,10 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
     }
     if (options.refusePrivateTunnels && isBlockedAddress(host)) {
       log(`CONNECT ${host}:${port} refused 403 (private address)`);
-      client.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
+      refuse(client, '403 Forbidden');
       return;
     }
+    let spliced = false;
     const upstream = net.connect(
       {
         port,
@@ -398,6 +437,7 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
           : {}),
       },
       () => {
+        spliced = true;
         client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
         if (head.length > 0) {
           upstream.write(head);
@@ -413,12 +453,12 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
           ? `CONNECT ${host}:${port} refused 403 (private address)`
           : `CONNECT ${host}:${port} failed ${err.code ?? 'error'}`,
       );
-      if (client.writable) {
-        client.end(
-          refused
-            ? 'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n'
-            : 'HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n',
-        );
+      if (spliced) {
+        // The bytes are the client's own conversation now (Task 145): an HTTP
+        // answer written into it would corrupt it.
+        closeAfterFlush(client);
+      } else if (client.writable) {
+        refuse(client, refused ? '403 Forbidden' : '502 Bad Gateway');
       }
     });
     client.on('close', () => upstream.destroy());
@@ -448,6 +488,9 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
         for (const s of tunnels) {
           s.destroy();
         }
+        // And those that never asked for anything (Task 145): one silent
+        // connection kept the listener, and so the whole stop, waiting.
+        outer.closeAllConnections();
         for (const s of inner.values()) {
           s.close();
         }
