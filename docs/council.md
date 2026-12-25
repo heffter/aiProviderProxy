@@ -40,7 +40,9 @@ the worst case is estimated: prompt characters over
 `budget.admission.charsPerToken`, plus `maxTokens` of output. A stage that
 could pass `council.maxCostUsd` is skipped, and the best answer so far is
 returned, marked `stoppedBy: cap`. If the proposals alone could pass the
-cap, nothing runs.
+cap, nothing runs. A call that broke or timed out counts at its estimate, as it
+may have been billed; one that was refused counts nothing. When the caller leaves,
+no further call is made (Task 143).
 
 **Through the gateway.** Every stage is an ordinary `POST /v1/messages`
 through the gateway. It is routed, checked against the project's data

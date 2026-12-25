@@ -235,3 +235,13 @@ otherwise grow the buffer until the process ran out of memory; past the limit
 the stream fails as described above. The reframer searches only the text that
 just arrived, so a large frame delivered in many chunks costs time in
 proportion to its size.
+
+## Order of tool calls (Task 144)
+
+A chat provider may open several tool calls and send their arguments mixed. A
+Messages or Responses stream has one open block at a time, so `ToolCallOrder`
+(`src/protocols/openai-chat/tool-call-order.ts`) stands between the decoder and
+the translators. The first call passes through as it arrives. What belongs to a
+later call waits until the arguments before it are complete JSON, which for calls
+that arrive in order is at once. Ollama's line-by-line stream is given the same
+framing as server-sent events in the transport (Task 141).

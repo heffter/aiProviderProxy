@@ -80,7 +80,7 @@ records on every hop, so a refused region is an exclusion like any other:
   means no project, and the `default` list applies. The header is never
   forwarded upstream.
 - **Regions.** Built in:
-  - `us`: anthropic, openai, google, bedrock, xai, openrouter, groq,
+  - `us`: anthropic, openai, google, bedrock, xai, groq,
     together, fireworks, perplexity;
   - `eu`: mistral;
   - `cn`: deepseek, zai, moonshot, minimax, dashscope;
@@ -93,6 +93,12 @@ records on every hop, so a refused region is an exclusion like any other:
   - Bedrock `global.` inference profiles are `global`, meaning any commercial
     AWS Region.
 
+- **OpenRouter** has no region of its own (Task 142). Models of the vendors aipp
+  knows are `us` or `cn`; any other vendor, and `openrouter/auto`, is unknown and
+  refused. Give one a region with a `models` entry.
+- **Bedrock** has the region of its inference profile (`us.`, `eu.`, `apac.`,
+  `jp.`, `au.`, `ca.`), else that of the AWS Region it is called in:
+  `eu-central-1` is `eu` (Task 142).
 - **Unknown region.** A provider with no known region is refused. Give a
   custom provider its region in `providers`.
 - **Scope of the guard.** The project name is chosen on your own machine. The

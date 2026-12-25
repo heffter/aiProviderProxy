@@ -16,6 +16,8 @@ Each line is one of three kinds:
 - **Live.** The provider reported the balance itself, read with the
   configured key from the provider's own API host. Two providers offer this
   to an ordinary key: DeepSeek (`/user/balance`) and OpenRouter (`/credits`).
+  With another `baseUrl` for the provider the key belongs to that server, so it is
+  not sent to the vendor and the line is an estimate or unknown (Task 142).
 - **Estimate (`~`).** You entered what was on the account and when. aipp
   subtracts the spend it recorded for that provider since then, counting a
   call of unknown cost at its full reserved amount. Spend made with the same

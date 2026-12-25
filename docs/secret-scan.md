@@ -201,3 +201,9 @@ generic rule is about five times slower.
 A change takes effect without a restart.
 
 A routing preset cannot change these settings.
+
+## In the content log
+
+The named rules also run over what the content log stores, whatever the action
+for the provider is, so a key the scan knows is not kept on disk (Task 142). The
+generic rule takes part when it is enabled.

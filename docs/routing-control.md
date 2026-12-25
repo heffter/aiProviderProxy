@@ -57,6 +57,14 @@ nothing would be worse than a refused request.
 - **Every other check still applies** to the named model: eligibility,
   content use, data region, provider limits, the budget, and the guard on
   provider-bound conversation state.
+- **The client's key stays with the vendor of the model in the body** (Task 141).
+  When the header names a model of another vendor, the configured key is used.
+- **A local key keeps its own overrides.** Those kept for a session apply only to
+  requests with the same key, and a model the key may not use is not kept
+  (Task 142).
+- **OpenRouter's `models` list is refused** with HTTP 400 on
+  `/v1/chat/completions`: aipp could not check those models. Configure fallbacks
+  in aipp instead (Task 142).
 - **The headers are never sent upstream.** They are removed when the
   request arrives. The Codex pass-through drops every `x-aipp-` header as
   well.

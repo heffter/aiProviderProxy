@@ -45,6 +45,8 @@ Hard policies are checked on every request, pinned or not:
   the pin. A pin is never taken from a policy-selected model.
 - **Eligibility.** Records are checked for every hop, as before.
 - **Disabled providers.** A pin to a disabled provider is ignored.
+- **Capabilities.** A turn that needs something the pinned model cannot do, such
+  as an image, is routed afresh. The pin stays for the turns after it (Task 144).
 - **Configuration changes.** Changing the routing configuration, model
   overrides or the policy file discards existing pins at the session's next
   turn.

@@ -64,6 +64,7 @@ fallback models are switched off for these requests.
 ```sh
 aipp conformance run                     # the plan and its estimate; sends nothing
 aipp conformance run --approve-usd 0.01  # run, if the estimate is within $0.01
+# where local keys are required, the command sends the one in AIPP_KEY (Task 142)
 aipp conformance status                  # the last run; reads a local file
 ```
 

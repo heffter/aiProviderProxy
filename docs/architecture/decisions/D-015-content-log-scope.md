@@ -19,3 +19,13 @@ D-006 keeps local content logging on by default. PRD v2.3 adds LAN exposure, whe
 ## Consequences
 
 - Permissions and retention already exist (`src/ops/content-log/retention.ts`). The loopback warning is a new subtask of task 26.
+
+## Amendment 2026-12-25: content on the dashboard API (Task 142)
+
+The log file is readable by its owner only, but on a loopback bind the dashboard
+API gave its content to every user and program of the machine. It now asks for the
+content key: a one-way value made from the control token of the running gateway,
+which is in a file only the owner can read. Considered and not chosen: turning
+content off on the dashboard, which would remove a view the owner uses, and an
+access token on loopback, which every client would then need. The key does not
+protect against programs that run as the owner; they can read the file itself.

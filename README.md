@@ -215,7 +215,8 @@ See [docs/architecture/threat-model.md](docs/architecture/threat-model.md).
 
 When content logging is **on** (the default), full prompt and response content
 is written to a local `history.jsonl` (owner-only, pruned to a retention
-window). It never leaves your machine. Turn it off with `aipp content-log off`.
+window). The dashboard shows it only with the key `aipp content-log key` prints.
+It never leaves your machine. Turn it off with `aipp content-log off`.
 When the gateway binds a non-loopback host with content logging on, startup
 prints a warning: the log then holds content from every client on the network
 (decision D-015). See [docs/content-logging.md](docs/content-logging.md).
@@ -242,6 +243,8 @@ definition for a manual install.
   [Codex](docs/integrations/codex.md), [OpenAI](docs/integrations/openai.md), [Z.ai / GLM](docs/integrations/zai.md),
   [Amazon Bedrock / Ergo](docs/integrations/bedrock.md),
   [Tokemetry](docs/integrations/tokemetry.md)
+- [Translation rules](docs/translation-rules.md) and the measured
+  [translation matrix](docs/translation-matrix.md)
 - [API providers](docs/providers.md): keys, model names, content use, proof
 - [Configuration reference](docs/configuration.md),
   [operator commands and HTTP routes](docs/operator.md),

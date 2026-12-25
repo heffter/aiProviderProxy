@@ -47,6 +47,11 @@ and only when the API returns it, which it does only while
 and the dead letters never carry content, whatever the setting. With
 content logging off the request view says that none was recorded.
 
+It is locked at first (Task 142). Run `aipp content-log key` and paste the key
+into the field; the page keeps it until the tab is closed. The key changes when
+the gateway restarts. Why it is needed:
+[content-logging.md](content-logging.md#who-can-read-the-content).
+
 ## The one action
 
 Everything on the page is read-only except **Put them back in the queue**

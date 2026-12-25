@@ -23,6 +23,10 @@ are sent. If they differ for any reason, the serialized body is sent and the
 route counts as transformed. A rewrite nobody declared cannot slip through as
 byte-preserving.
 
+One exception: a body that names a top-level field twice is always sent in its
+serialized form (Task 142). aipp checks the last value, and a provider that read
+the first would act on one that was never checked.
+
 ## The `x-aipp-transform` header
 
 Every transformed route sets `x-aipp-transform` on the response. It lists the
@@ -142,8 +146,12 @@ own envelope, for example turning an Anthropic 500 into a 529
 
 - The body goes through aipp's central secret redaction first. A provider may
   echo the key it was sent, and on a configured-key route that is the
-  operator's key. Credential-shaped strings are replaced with
-  `<redacted:secret>`; everything else is unchanged.
+  operator's key. The credential that was sent (by its exact value, Task 141) and
+  credential-shaped strings are replaced with `<redacted:secret>`; everything else
+  is unchanged.
+- An answer with a success status that holds only an error gets an error status:
+  the code it names, else 502 (Task 141). A Responses object with
+  `status: "failed"` is relayed as it is.
 - The content type is `application/json` when the body is JSON.
 - An event-stream label is never relayed, because an error is always
   returned whole.

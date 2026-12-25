@@ -43,8 +43,9 @@ Prompts and responses are never included. Export is **off by default**.
   after it has failed for `retry.maxAgeDays` (7 days): a Tokemetry outage of
   hours or days loses nothing, and the backlog is sent when the ingest is
   back. An outage, a rate limit, an expired token and an unknown error are
-  all retried this way. Only an event the server rejects as invalid on its
-  own (poison) is dead-lettered at once; a rejected batch is split so that
+  all retried this way, and so is a 404 or 405, which comes from a proxy or a
+  server being redeployed (Task 143). Only an event the server rejects as invalid
+  on its own (poison: 400, 413 or 422) is dead-lettered at once; a rejected batch is split so that
   the valid events still go out. Before Task 103 an event was dead-lettered
   after five attempts, about half a minute of outage.
 - **Dead events are kept, and can be sent again.** `aipp tokemetry redrive`

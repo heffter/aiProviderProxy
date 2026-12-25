@@ -643,6 +643,21 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Changed
 
+- **A plan login is not replaced by a paid key** (Task 141). A Claude
+  subscription or ChatGPT login on a route that cannot use it is refused with an
+  explanation. Set the provider's `credentialMode` to `configured` to allow it.
+  When another credential than the client's was used, the response says so in
+  `x-aipp-credential`. A retry after a dropped connection keeps the client's key.
+- **OpenRouter models of unknown vendors, and `openrouter/auto`, are refused**:
+  their data region is not known. Allow one with `routing.dataRegion.models`. A
+  chat request with OpenRouter's own `models` list is refused too. Bedrock's
+  region follows the AWS Region and the inference profile (Task 142).
+- A local key with a budget is refused while aipp has no prices (Task 143).
+- `aipp replay-eval` and `council-eval` leave out turns of a project that has
+  its own data regions, unless `--project` names it (Task 142).
+- `GET /api/runs` never contains request or response content (Task 142).
+- Rows of the sessions, traces and mesh episode databases are removed after
+  `logs.retentionDays` (Task 143).
 - The Codex pass-through no longer forwards `x-aipp-` request headers to
   the provider (Task 119). They are for the gateway.
 - The gateway's request loop exists once (Task 108). `/v1/messages`,
@@ -684,6 +699,38 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- `aipp service install` wrote a path that does not exist into the startup
+  script, so a service installed since the CLI was split up (Task 114) could not
+  start the gateway. Install again if you did so in between.
+- Review: errors that a provider sends inside a stream or with a success status
+  reach the client as errors, are not cached, and can fall back. Before, they
+  looked like short or empty answers that had ended well (Task 141).
+- Review: a gpt-6 tool call cut off by the token limit is reported as cut off,
+  not as a finished call with empty input (Task 141).
+- Review: streamed Messages and Responses answers from Ollama are no longer
+  empty (Task 141).
+- Review: pruning a log beside a queued write could stop that log for good and
+  keep the gateway from stopping (Task 141).
+- Review: the response cache keeps the answers of different models apart
+  (Task 141).
+- Review: provider, key and overflow limits count requests in flight, and book
+  an answer that ended without usage at its estimated cost (Task 143).
+- Review: Claude on Vertex and Bedrock was under-priced when the prompt cache
+  was used. An empty price list no longer replaces good prices (Task 143).
+- Review: two gateways can no longer share a state directory; a port in use is
+  a clean error; a stop waits a bounded time for exports, probes and pruning
+  (Task 143).
+- Review: Tokemetry events are given up at once only for the answers 400, 413
+  and 422, no longer for a 404 (Task 143).
+- Review: `aipp disconnect codex` after a reconnect restores the original
+  setting, also after a change of login (Task 143).
+- Review: a cache, outbox or token-count error no longer fails a request that
+  was answered. Damaged spend files are kept aside and reported (Task 143).
+- Review: mixed parallel tool calls keep their own arguments; refusals, cut-off
+  answers, `null` fields and Claude on Bedrock for chat clients are translated
+  correctly. See `docs/translation-rules.md` (Task 144).
+- Review: a pinned session sends a turn with an image to a model that can see
+  it (Task 144).
 - `integrations.tokemetry.batchMaxBytes` and `queueMaxBytes` were
   documented and did nothing (Task 127). Both are enforced now. An
   export is split into requests of at most `batchMaxBytes`. The outbox
@@ -985,6 +1032,31 @@ redrive` puts dead events back in the queue. The outbox no longer only
 
 ### Security
 
+- **A review of the whole code base** (2026-12-25, Tasks 141 to 144) found the
+  points below and those marked "review" under Fixed and Changed.
+- A placeholder API key from a client no longer exempts a request from the
+  content-use and eligibility rules. The key counts only when it is in the
+  header the provider reads and is really sent (Task 141).
+- `x-aipp-model` no longer sends a client's key to the vendor of the other
+  model. Of two credentials in one request only the matching one is sent. A
+  subscription token goes only to Anthropic's own address or to this machine,
+  and is refused as a configured key (Task 141).
+- A key that a provider repeats in an error is removed whatever its format
+  (Task 141).
+- The tool policy also rules on MCP servers, custom tools, shell tools and the
+  older `functions` field (Task 142).
+- A local key's model list holds for `count_tokens`, for a conformance run and
+  for policy rules a client selects by a header. A refused session override is
+  not kept, and overrides are kept per key (Task 142).
+- Logged prompts and answers on the dashboard API need the content key, which
+  only the owner can read: `aipp content-log key` (Task 142).
+- Other sites cannot load from the gateway (`Sec-Fetch-Site`), malformed `Host`
+  values are refused, and off loopback a caller without the access token is
+  refused before its body is read (Task 142).
+- A body that names a field twice is sent on as it was checked. A long model
+  name cannot stall the gateway through a key's pattern. A Google model name
+  cannot change the address. Unstreamed answers are limited to 64 MiB (Task 142).
+- The content log leaves out what the secret scan knows as a key (Task 142).
 - A subscription-pinned request whose account is not eligible is refused
   instead of being rotated to another account, where the operator's
   configured key would have served it (Task 59, review L3).

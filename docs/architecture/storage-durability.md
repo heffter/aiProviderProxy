@@ -92,3 +92,22 @@ SQLite's `user_version`: the number of steps applied.
 
 To change a schema, append a step to the owner's list. Never edit or
 reorder a step that has shipped.
+
+## Spend files, and one gateway at a time (Task 143)
+
+`overflow-spend.json`, `provider-limits.json` and `local-key-spend.json` are held
+in memory and written whole, by a temporary file and a rename. Two rules protect
+them:
+
+- **One gateway per state directory.** `aipp start` takes a lock before it opens
+  anything (`src/runtime/instance-lock.ts`): a named pipe on Windows, a local
+  socket elsewhere, named after the directory. The system releases it when the
+  process ends, also after a crash, which a lock file with a process id does not
+  give. Without it a supervisor started a second gateway while the first was still
+  finishing its requests, and each erased the other's spending.
+- **A file that cannot be read** is moved to `<name>.damaged-<time>` and reported.
+  Its cap starts from $0, but the evidence stays.
+
+Money for requests in flight is reserved in memory
+(`src/ops/budget/reservations.ts`) and ends with the process. The spend ledger in
+`budget.db` is the one that keeps such liability across a restart.

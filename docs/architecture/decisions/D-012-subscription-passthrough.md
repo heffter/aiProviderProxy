@@ -50,6 +50,22 @@ PRD v2.3 section 7.2 defaults subscription gateway dispatch to disabled. Anthrop
   on the subscription and moved sessions are refused, never moved back.
 - See [dynamic-routing.md](../../dynamic-routing.md#live-mode-overflow-task-73).
 
+## Amendment 2026-12-25: no silent move to a paid key (Task 141)
+
+- **How it was decided:** the review of 2026-12-25 found that a plan login on a
+  route that cannot use it was served on the configured key without a word. The
+  owner asked for all findings to be fixed; the rule follows the owner's standing
+  one that subscription traffic does not move to API keys.
+- A Claude token on a chat or Responses route, or a ChatGPT login on any provider
+  API route, is refused when the model belongs to that plan's vendor. Setting the
+  provider's `credentialMode` to `configured` allows it; overflow is unchanged.
+- A ChatGPT login goes nowhere but through the Codex pass-through (D-021).
+- The subscription token goes only to `https://api.anthropic.com`, or to a
+  `baseUrl` on this machine, and is refused as a configured key from any source.
+- An ordinary client key is used again when its own request is retried after a
+  dropped connection. The configured key would bill the operator for it. A
+  subscription request is still not retried.
+
 ## Confirmed 2026-12-24 (Task 78)
 
 The owner keeps this rule: aipp does not change the model of a subscription

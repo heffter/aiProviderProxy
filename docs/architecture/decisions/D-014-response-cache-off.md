@@ -34,3 +34,10 @@ A code review found two gaps, both fixed:
   after it, and the tool decision is part of the key.
 
 Entries cached before the change are orphaned and expire by TTL.
+
+## Amendment 2026-12-25 (Task 141)
+
+The key also names the provider and model that answer. A request header, a
+budget downgrade or a routing rule can send the same body to another model, whose
+answer was then given to the next caller. An answer is stored only when the model
+the key names has given it, not a fallback.
