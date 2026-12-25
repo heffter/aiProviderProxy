@@ -56,6 +56,9 @@ import { type CliIO, type CliDeps } from '../shared.js';
 import { codexLogins, loginPaths } from '../../ops/connect/codex-logins.js';
 import { flagValue, lastValue, parseOptions } from '../args.js';
 
+/** The command-line entry a service starts: `dist/cli/aipp.js`. */
+export const CLI_ENTRY = join(__dirname, '..', 'aipp.js');
+
 /**
  * `aipp proxy init [--rotate]` and `aipp proxy status` (Task 82): the Claude
  * Code proxy's authority and token. `connect claude` runs init itself; a
@@ -376,7 +379,7 @@ export function cmdService(
       const input = {
         platform: detectPlatform(),
         nodePath: process.execPath,
-        cliPath: join(__dirname, 'aipp.js'),
+        cliPath: CLI_ENTRY,
         aippHome: configHome(),
         home: deps.homeDir ?? homedir(),
         appData: deps.appData ?? process.env.APPDATA,
@@ -420,7 +423,7 @@ export function cmdService(
     requested && (valid as string[]).includes(requested)
       ? (requested as ServicePlatform)
       : detectPlatform();
-  const cliPath = join(__dirname, 'aipp.js');
+  const cliPath = CLI_ENTRY;
   const template = serviceTemplate(platform, {
     nodePath: process.execPath,
     cliPath,

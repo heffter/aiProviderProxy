@@ -4,13 +4,24 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { runCli, type CliIO } from '../../src/cli/cli.js';
+import { CLI_ENTRY } from '../../src/cli/commands/connect.js';
 
 function capture(): { io: CliIO; out: string[]; err: string[] } {
   const out: string[] = [];
   const err: string[] = [];
   return { io: { out: (l) => out.push(l), err: (l) => err.push(l) }, out, err };
 }
+
+describe('the program a service starts', () => {
+  it('is the command-line entry, which exists', () => {
+    expect(CLI_ENTRY).toBe(resolve(join('src', 'cli', 'aipp.js')));
+    // The tests run on the sources, where the entry is still TypeScript.
+    expect(existsSync(CLI_ENTRY.replace(/\.js$/, '.ts'))).toBe(true);
+  });
+});
 
 describe('aipp service template', () => {
   it('prints a template for an explicit platform and its install hint', async () => {
