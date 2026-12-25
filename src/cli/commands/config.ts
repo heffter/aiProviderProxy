@@ -8,7 +8,7 @@
 import {
   configHome,
   loadConfig,
-  saveConfig,
+  setConfigValue,
   safeStringify,
   redactError,
   migrateFromRelayplane,
@@ -16,6 +16,7 @@ import {
 } from '../../config/index.js';
 import { contentLogDisclosure } from '../../ops/index.js';
 import { contentKey, readControlFile } from '../../runtime/control.js';
+import { isLocked } from '../../runtime/instance-lock.js';
 import { type CliIO } from '../shared.js';
 import { hasFlag } from '../args.js';
 
@@ -62,8 +63,7 @@ export function cmdContentLog(args: string[], io: CliIO, file: string): number {
       );
       return 0;
     }
-    config.contentLog.enabled = sub === 'on';
-    saveConfig(config, file);
+    setConfigValue(['contentLog', 'enabled'], sub === 'on', file);
     io.out(`content logging is now ${sub}`);
     return 0;
   } catch (err) {
@@ -72,8 +72,15 @@ export function cmdContentLog(args: string[], io: CliIO, file: string): number {
   }
 }
 
-export function cmdMigrate(args: string[], io: CliIO): number {
+export async function cmdMigrate(args: string[], io: CliIO): Promise<number> {
   try {
+    if (await isLocked(configHome())) {
+      io.err(
+        'error: the gateway is running and uses these files. Stop it first ' +
+          '(aipp stop, with the service uninstalled), then migrate.',
+      );
+      return 1;
+    }
     const result = migrateFromRelayplane({ force: hasFlag(args, '--force') });
     io.out(formatMigrationResult(result));
     return 0;

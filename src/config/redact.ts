@@ -34,6 +34,9 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /A[KS]IA[0-9A-Z]{16}/g,
   /pplx-[A-Za-z0-9]{16,}/g,
   /ya29\.[A-Za-z0-9._-]{16,}/g,
+  // aipp's own local keys, and a password in a URL (Task 147).
+  /aippk_[A-Za-z0-9_-]{8,}/g,
+  /(?<=:\/\/[^:@/\s]{1,256}:)[^@/\s]+(?=@)/g,
 ];
 
 /** A shorter value is a placeholder, and would match ordinary text. */
@@ -41,7 +44,7 @@ const MIN_EXACT_SECRET_CHARS = 8;
 
 /** Keys whose values are dropped regardless of content. */
 const SENSITIVE_KEY_RE =
-  /(?:access[_-]?token|api[_-]?key|secret|password|passwd|authorization|cookie|bearer|credentials?|private[_-]?key|session[_-]?token|x-api-key)/i;
+  /(?:access[_-]?token|api[_-]?key|client[_-]?key|secret|password|passwd|authorization|cookie|bearer|credentials?|private[_-]?key|session[_-]?token|x-api-key)/i;
 
 /**
  * Replace every credential-shaped substring in `input`.
@@ -110,6 +113,17 @@ export async function* redactStream(
   }
 }
 
+/** The path of a webhook URL is its secret (Slack, Discord, Teams). */
+const WEBHOOK_KEY_RE = /webhook[_-]?url$/i;
+
+function redactWebhook(url: string): string {
+  try {
+    return `${new URL(url).origin}/${REDACTED}`;
+  } catch {
+    return REDACTED;
+  }
+}
+
 /** True if a value under `key` should be dropped wholesale. */
 export function isSensitiveKey(key: string): boolean {
   return SENSITIVE_KEY_RE.test(key);
@@ -129,6 +143,9 @@ export function redactValue(value: unknown, key?: string): unknown {
     return REDACTED;
   }
   if (typeof value === 'string') {
+    if (key !== undefined && WEBHOOK_KEY_RE.test(key)) {
+      return redactWebhook(value);
+    }
     return redactString(value);
   }
   if (typeof value === 'number' || typeof value === 'boolean') {

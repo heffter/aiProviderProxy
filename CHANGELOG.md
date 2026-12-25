@@ -700,6 +700,24 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Second review (2026-12-25, Task 147), settings and service:
+  - `preset use`, `content-log on|off` and `mesh on|off` change only their own
+    setting. They wrote temporary `AIPP_*` values and every default into
+    `config.json`.
+  - `migrate-from-relayplane` keeps a config, history and budget that exist, does
+    not turn the response cache on, puts the mesh data where it is read, and does
+    not run beside a gateway or on an unreadable config.
+  - `connect`, a change by hand, `connect` again and `disconnect` give back the
+    changed value. `connect codex` does not write into a text of several lines.
+    `connect claude` changes nothing while the proxy does not answer.
+  - The copy of a project's settings is kept in the aipp home, not beside the file.
+  - `service install` replaces a running Windows supervisor, works with accented
+    letters in paths, and hands on `AIPP_HOME`; systemd paths are quoted.
+  - `config show` hides `proxy.clientKey`, local keys, webhook paths and passwords
+    in addresses.
+  - A cancelled request no longer fails others that wait for the same Vertex token.
+  - The council tool waits longer than five minutes and sends `AIPP_KEY`.
+  - `codex remove` takes the login off aipp.
 - Second review (2026-12-25, Task 146), figures and decisions:
   - A usage window that has reset since it was read no longer counts as used up.
     Live overflow would have moved sessions to the paid API for it.

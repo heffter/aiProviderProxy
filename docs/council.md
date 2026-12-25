@@ -84,6 +84,10 @@ claude mcp add --scope user council -- aipp mcp
 codex mcp add council -- aipp mcp
 ```
 
+Where the gateway requires local keys, set `AIPP_KEY` in the environment of the MCP
+server. aipp waits for the council as long as it takes (Task 147); the client may
+have a limit of its own for a tool.
+
 The tool takes `question` (required, with all the context the council
 needs: it sees nothing else), `project` and `maxCostUsd`. `maxCostUsd` can
 only lower the configured cap. The project names the data-region rules to

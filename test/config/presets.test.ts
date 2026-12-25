@@ -432,8 +432,11 @@ describe('presets on disk, in the gateway and in the CLI', () => {
         'A running gateway applies it within about 10 seconds.',
     );
     expect(onDisk().routing.preset).toBe('small');
-    // The base settings were not touched.
-    expect(onDisk().routing.mode).toBe('standard');
+    // Nothing else was touched.
+    expect(onDisk().routing).toEqual({
+      ...(written() as { routing: object }).routing,
+      preset: 'small',
+    });
     expect((await cli('preset', 'use', 'small')).out).toBe(
       'Preset small is already in force.',
     );

@@ -347,6 +347,44 @@ describe('the token cache', () => {
     expect(endpoint.requests).toHaveLength(1);
   });
 
+  it('does not fail for all when one of them is cancelled (Task 147)', async () => {
+    let answer: (() => void) | undefined;
+    const signals: Array<AbortSignal | undefined> = [];
+    const source = createGoogleTokenSource({
+      env: {},
+      credentialsFile: userFile,
+    });
+    const transport = ((
+      _request: unknown,
+      options: { signal?: AbortSignal },
+    ) => {
+      signals.push(options.signal);
+      return new Promise((resolve) => {
+        answer = () =>
+          resolve({
+            status: 200,
+            headers: {},
+            body: '{"access_token":"ok","expires_in":3600}',
+          });
+      });
+    }) as unknown as Parameters<typeof source.token>[0];
+    const client = new AbortController();
+    const first = source.token(transport, client.signal);
+    const second = source.token(transport, new AbortController().signal);
+    client.abort();
+    await expect(first).rejects.toMatchObject({
+      code: 'AIPP_CREDENTIAL_UNAVAILABLE',
+    });
+    // One that comes cancelled does not wait either.
+    await expect(source.token(transport, client.signal)).rejects.toThrow(
+      'the request ended',
+    );
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(false);
+    answer?.();
+    await expect(second).resolves.toBe('ok');
+  });
+
   it('tries again after a failed fetch', async () => {
     let fail = true;
     const endpoint = tokenEndpoint(() =>

@@ -5,6 +5,7 @@
  * Split out of `cli.ts` (Task 114); behaviour and output are unchanged.
  */
 
+import { createLocalFetch } from '../../net/local-fetch.js';
 import type { EvalReply } from '../../ops/replay/failed-call.js';
 import { join } from 'node:path';
 import { loadConfig, redactError } from '../../config/index.js';
@@ -85,6 +86,7 @@ export async function cmdMcp(
       council: gatewayCouncil({
         baseUrl: `http://${host.includes(':') ? `[${host}]` : host}:${config.server.port}`,
         ...(token ? { token } : {}),
+        ...(env.AIPP_KEY ? { localKey: env.AIPP_KEY } : {}),
         ...(deps.mcp?.fetchImpl ? { fetchImpl: deps.mcp.fetchImpl } : {}),
       }),
       version: PRODUCT_VERSION,
@@ -167,7 +169,7 @@ function gatewayPoster(
   const base = `http://${hostPart}:${config.server.port}`;
   const token = resolveSecret(config.server.accessToken);
   const project = projectFromHeader(projectFlag);
-  const doFetch = deps.fetchImpl ?? fetch;
+  const doFetch = deps.fetchImpl ?? createLocalFetch();
   return async (path, body) => {
     const started = Date.now();
     try {

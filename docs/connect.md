@@ -51,7 +51,10 @@ aipp disconnect codex
 Safety rules:
 
 - **The gateway must be answering.** `connect` probes `/health` first and
-  refuses otherwise, so a tool is never pointed at a dead port.
+  refuses otherwise, so a tool is never pointed at a dead port. In proxy mode the
+  proxy must answer as well (Task 147): when it does not, or its authority was
+  only just created, restart the gateway and run the command again. Nothing is
+  written before that.
 - **Loopback only (`--base-url` and Codex).** Proxy mode is not affected: the
   proxy adds the gateway token itself, so it never lands in a settings file.
   When the gateway binds a non-loopback host, clients must
@@ -71,8 +74,12 @@ Safety rules:
   (in proxy mode, per key, with only a SHA-256 of what aipp wrote, so the
   proxy token is not copied there).
   The first time aipp changes a file it also keeps a copy as
-  `<file>.aipp-backup`. If you changed the value yourself after connecting,
-  `disconnect` leaves it alone and says so.
+  `<file>.aipp-backup`. That of a project's settings goes to
+  `connect-backups` in the aipp home, because git would see it beside the file
+  (Task 147); `connect` names a copy an earlier version left there. If you
+  changed the value yourself after connecting, `disconnect` leaves it alone and
+  says so. After a further `connect`, `disconnect` puts back the value you had
+  set, not the one from before the first.
 - A settings file that is not valid JSON is never rewritten.
 - A settings file is replaced in one step (a temporary file renamed over it),
   so a crash cannot leave Claude Code or Codex with a half-written file. A
@@ -110,6 +117,8 @@ Codex logins
   `aipp disconnect codex` undoes all of them.
 - Give the main login a name of its own with
   `aipp codex add private --home ~/.codex`.
+- `aipp codex remove` takes the login off aipp first, so Codex keeps working in
+  that folder without it (Task 147).
 - Codex keeps sessions, history and `AGENTS.md` per home. A session can only be
   resumed with the login that started it.
 
@@ -139,7 +148,12 @@ running until you stop it or log off.
 The service runs the `aipp` you invoked `install` from. Install from a
 stable location (a global `npm install`, or a release checkout), not from a
 working tree you rebuild, and re-run `aipp service install` after moving or
-upgrading it.
+upgrading it. On Windows the new supervisor then takes over from the running one
+within about a minute (Task 147).
+
+A service does not see the environment of your shell. `install` and `template`
+write `AIPP_HOME` and `AIPP_CONFIG_PATH` into the service when they are set where
+you run them; a Windows Scheduled Task cannot hold them, and `template` says so.
 
 `aipp service template` still prints a definition for a manual install (for
 example a Scheduled Task where you have elevation).

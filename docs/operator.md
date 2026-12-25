@@ -351,11 +351,11 @@ at once when the other gateway is at work (Task 145). The Windows
 supervisor keeps the output of the run before as `gateway.log.previous` and
 `gateway.err.log.previous`, and probes the port the running gateway wrote down.
 
-To replace an installed supervisor by a newer one, run `aipp service uninstall`,
-wait a minute until `supervisor.log` says that it has ended, and then run
-`aipp service install`. Installing over a running one changes the file, but the
-old one stays in memory until the next logon. The gateway keeps running
-meanwhile.
+To replace an installed supervisor by a newer one, run `aipp service install`
+again. The running one sees within a minute that its script changed, and ends;
+the new one waits for that. The gateway keeps running meanwhile. A supervisor
+from before Task 147 does not look: for that one run `aipp service uninstall`,
+wait until `supervisor.log` says that it has ended, and then install.
 
 A spend file that cannot be read is kept as `<name>.damaged-<time>` and
 reported; its cap starts from $0. Old rows of the sessions, traces and mesh

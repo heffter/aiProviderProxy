@@ -92,7 +92,7 @@ describe('windows service (Startup folder)', () => {
     });
     expect(ps).toContain("$cli = 'C:\\o''neil\\aipp.js'");
     expect(ps).toContain('http://127.0.0.1:4321/health');
-    expect(ps).toContain('while (Test-Path -LiteralPath $PSCommandPath)');
+    expect(ps).toContain('while (Test-Current)');
     expect(ps).toContain('Mutex');
   });
 

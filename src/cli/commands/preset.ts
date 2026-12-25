@@ -3,7 +3,7 @@
  * one, or go back to the routing settings as written.
  */
 
-import { loadConfig, redactError, saveConfig } from '../../config/index.js';
+import { loadConfig, redactError, setConfigValue } from '../../config/index.js';
 import { applyRoutingPreset, presetSummary } from '../../config/presets.js';
 import { type CliIO } from '../shared.js';
 
@@ -57,8 +57,7 @@ export function cmdPreset(args: string[], io: CliIO, file: string): number {
         io.out('No preset was in force.');
         return 0;
       }
-      delete config.routing.preset;
-      saveConfig(config, file);
+      setConfigValue(['routing', 'preset'], undefined, file);
       io.out(
         `Preset ${active} is no longer in force: routing is as written. ` +
           followUp(config.server.configReload),
@@ -94,8 +93,7 @@ export function cmdPreset(args: string[], io: CliIO, file: string): number {
       io.out(`Preset ${wanted} is already in force.`);
       return 0;
     }
-    config.routing.preset = wanted;
-    saveConfig(config, file);
+    setConfigValue(['routing', 'preset'], wanted, file);
     io.out(
       `Preset ${wanted} is now in force (${presetSummary(presets[wanted])}). ` +
         followUp(config.server.configReload),

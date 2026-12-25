@@ -20,6 +20,7 @@ import {
   launchdPlist,
   systemdUnit,
   type ServicePlatform,
+  type ServiceTemplateInput,
 } from './templates.js';
 
 /** Side effects the installer needs. */
@@ -44,6 +45,8 @@ export interface ServiceInstallInput {
   appData?: string;
   /** The gateway port, for the supervisor's health probe. */
   port: number;
+  /** Variables to hand on (see {@link ServiceTemplateInput}). */
+  env?: ServiceTemplateInput['env'];
 }
 
 /** One installed file. */
@@ -71,21 +74,41 @@ export function startupFolder(appData: string): string {
 /** Quote a value for a PowerShell single-quoted string. */
 const psQuote = (s: string): string => `'${s.replace(/'/g, "''")}'`;
 
+/**
+ * How long a new supervisor waits for the one it replaces, ms: its sleep of a
+ * minute, and a probe that runs into its limit.
+ */
+const SUPERVISOR_HANDOVER_MS = 90_000;
+
 /** The PowerShell supervisor that keeps the gateway running. */
 export function windowsSupervisor(input: {
   nodePath: string;
   cliPath: string;
   port: number;
+  env?: ServiceTemplateInput['env'];
 }): string {
   return [
     '# aiproviderproxy supervisor, written by `aipp service install`.',
     '# Probes the gateway every minute and starts it when it is down.',
-    '# `aipp service uninstall` deletes this file, and the loop then exits.',
+    '# `aipp service uninstall` deletes this file, and the loop then exits;',
+    '# `aipp service install` rewrites it, and a new supervisor takes over.',
     "$ErrorActionPreference = 'Continue'",
     '',
-    '# One supervisor per user session.',
+    '# This script as it was when it started.',
+    '$self = [IO.File]::ReadAllText($PSCommandPath)',
+    '',
+    '# One supervisor per user session. One that this replaces sees the new',
+    '# script within a minute and a probe, and ends.',
     "$mutex = New-Object System.Threading.Mutex($false, 'Local\\aiproviderproxy-supervisor')",
-    'if (-not $mutex.WaitOne(0)) { exit 0 }',
+    `try { $mine = $mutex.WaitOne(${SUPERVISOR_HANDOVER_MS}) } catch { $mine = $true } # its holder was ended`,
+    'if (-not $mine) { exit 0 }',
+    // While it waited a further install may have written another script.
+    'function Test-Current {',
+    '  try { [IO.File]::ReadAllText($PSCommandPath) -ceq $self } catch { $false }',
+    '}',
+    ...Object.entries(input.env ?? {}).map(
+      ([name, value]) => `$env:${name} = ${psQuote(value)}`,
+    ),
     '',
     `$health = 'http://127.0.0.1:${input.port}/health'`,
     `$node = ${psQuote(input.nodePath)}`,
@@ -108,7 +131,7 @@ export function windowsSupervisor(input: {
     '}',
     '',
     '$started = $null',
-    'while (Test-Path -LiteralPath $PSCommandPath) {',
+    'while (Test-Current) {',
     '  $up = $false',
     '  # The port the running gateway wrote down; server.port may have changed.',
     '  $probe = $health',
@@ -127,17 +150,22 @@ export function windowsSupervisor(input: {
     '  }',
     '  Start-Sleep -Seconds 60',
     '}',
-    "Write-Log 'supervisor script removed; exiting'",
+    "Write-Log 'supervisor script removed or replaced; exiting'",
     '',
   ].join('\r\n');
 }
 
 /** The Startup-folder launcher that runs the supervisor hidden. */
 export function windowsLauncher(supervisorPath: string): string {
+  // `%` starts a variable in a batch file.
+  const path = supervisorPath.replace(/%/g, '%%');
   return [
     '@echo off',
+    // Without this cmd reads the file in the code page of the system, and a
+    // path with an accented letter names no file (Task 147).
+    ...(/[^\x20-\x7e]/.test(path) ? ['chcp 65001 >nul'] : []),
     'rem aiproviderproxy: starts the gateway supervisor at logon (aipp service install).',
-    `start "" /min powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "${supervisorPath}"`,
+    `start "" /min powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "${path}"`,
     '',
   ].join('\r\n');
 }
@@ -156,7 +184,9 @@ function windowsLayout(input: ServiceInstallInput): Layout & {
   return {
     supervisor,
     files: [
-      { path: supervisor, content: windowsSupervisor(input) },
+      // With a byte order mark: Windows PowerShell reads a file without one in
+      // the code page of the system.
+      { path: supervisor, content: `\ufeff${windowsSupervisor(input)}` },
       {
         path: join(startupFolder(input.appData), `${NAME}.cmd`),
         content: windowsLauncher(supervisor),

@@ -19,6 +19,11 @@ export interface ServiceTemplateInput {
   cliPath: string;
   /** The account the service runs as (informational). */
   user?: string;
+  /**
+   * Variables the service needs as this shell has them, such as AIPP_HOME: a
+   * service does not see the environment it was installed from (Task 147).
+   */
+  env?: Readonly<Record<string, string>>;
 }
 
 const SERVICE_NAME = 'aiproviderproxy';
@@ -42,6 +47,13 @@ export function detectPlatform(
   return 'systemd';
 }
 
+/** A quoted word of a unit file; `%` starts a specifier there. */
+const unitQuote = (s: string): string =>
+  `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
+
+/** The same in a command line, where `$` also starts a variable. */
+const execQuote = (s: string): string => unitQuote(s).replace(/\$/g, '$$$$');
+
 /** A systemd unit that runs `aipp start`. */
 export function systemdUnit(input: ServiceTemplateInput): string {
   return [
@@ -51,7 +63,10 @@ export function systemdUnit(input: ServiceTemplateInput): string {
     '',
     '[Service]',
     'Type=simple',
-    `ExecStart=${input.nodePath} ${input.cliPath} start`,
+    ...Object.entries(input.env ?? {}).map(
+      ([name, value]) => `Environment=${unitQuote(`${name}=${value}`)}`,
+    ),
+    `ExecStart=${execQuote(input.nodePath)} ${execQuote(input.cliPath)} start`,
     'Restart=on-failure',
     'RestartSec=5',
     `TimeoutStopSec=${SERVICE_STOP_TIMEOUT_SECONDS}`,
@@ -82,6 +97,17 @@ export function launchdPlist(input: ServiceTemplateInput): string {
     `    <string>${xmlText(input.cliPath)}</string>`,
     '    <string>start</string>',
     '  </array>',
+    ...(Object.keys(input.env ?? {}).length > 0
+      ? [
+          '  <key>EnvironmentVariables</key>',
+          '  <dict>',
+          ...Object.entries(input.env ?? {}).flatMap(([name, value]) => [
+            `    <key>${xmlText(name)}</key>`,
+            `    <string>${xmlText(value)}</string>`,
+          ]),
+          '  </dict>',
+        ]
+      : []),
     '  <key>RunAtLoad</key>',
     '  <true/>',
     '  <key>KeepAlive</key>',

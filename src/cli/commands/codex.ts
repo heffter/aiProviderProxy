@@ -13,6 +13,7 @@ import {
   codexPassthroughOf,
   connectCodex,
   ConnectError,
+  disconnectCodex,
 } from '../../ops/connect/index.js';
 import {
   addCodexLogin,
@@ -104,7 +105,20 @@ export async function cmdCodex(
         io.err(USAGE);
         return 2;
       }
+      // Its settings no longer go through aipp: nothing would undo that once
+      // the login is forgotten (Task 147). Codex's own home stays a login.
+      const leaving = codexLogins(paths).find((l) => l.label === rest[0]);
+      const isMain =
+        leaving !== undefined &&
+        codexConfigFile(loginPaths(paths, leaving)) === codexConfigFile(paths);
+      const undone =
+        leaving && !isMain
+          ? disconnectCodex(loginPaths(paths, leaving))
+          : undefined;
       const login = removeCodexLogin(paths, rest[0]);
+      if (undone?.outcome === 'disconnected') {
+        io.out(`${undone.file} no longer goes through aipp`);
+      }
       io.out(
         `forgot the login "${login.label}"; its folder ${login.home} is left as it is, signed in or not`,
       );

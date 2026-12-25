@@ -5,7 +5,7 @@
  * Split out of `cli.ts` (Task 114); behaviour and output are unchanged.
  */
 
-import { loadConfig, saveConfig, redactError } from '../../config/index.js';
+import { loadConfig, setConfigValue, redactError } from '../../config/index.js';
 import { AlertManager, ResponseCache } from '../../ops/index.js';
 import { type CliIO } from '../shared.js';
 
@@ -107,8 +107,7 @@ export function cmdMesh(args: string[], io: CliIO, file: string): number {
       io.out(`mesh is ${config.mesh.enabled ? 'on' : 'off'} (local-only)`);
       return 0;
     }
-    config.mesh.enabled = sub === 'on';
-    saveConfig(config, file);
+    setConfigValue(['mesh', 'enabled'], sub === 'on', file);
     io.out(`mesh is now ${sub}`);
     return 0;
   } catch (err) {

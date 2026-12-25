@@ -14,6 +14,7 @@
  */
 
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -95,6 +96,8 @@ export class ConnectError extends Error {
   }
 }
 
+const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
+
 const STATE_FILE = 'connect-state.json';
 /** The Codex model provider id aipp adds. */
 export const CODEX_PROVIDER_ID = 'aipp';
@@ -152,12 +155,48 @@ function writeState(paths: ConnectPaths, state: State): void {
 
 const stateKey = (tool: ConnectTool, file: string) => `${tool}:${file}`;
 
-/** Keep one copy of the file as it was before aipp first touched it. */
-function backupOnce(file: string): void {
-  const backup = `${file}.aipp-backup`;
+/**
+ * Keep one copy of the file as it was before aipp first touched it. That of a
+ * project's settings goes to the aipp home (Task 147): beside the file, git
+ * would see it, with whatever keys are in it.
+ *
+ * @returns What to say about a copy an earlier aipp left in the project.
+ */
+function backupOnce(
+  paths: ConnectPaths,
+  file: string,
+  inProject = false,
+): string[] {
+  const beside = `${file}.aipp-backup`;
+  const backup = inProject
+    ? join(
+        paths.aippHome,
+        'connect-backups',
+        `${sha256(file).slice(0, 12)}-${basename(file)}`,
+      )
+    : beside;
   if (existsSync(file) && !existsSync(backup)) {
+    mkdirSync(dirname(backup), { recursive: true });
     copyFileSync(file, backup);
+    chmodSync(backup, 0o600);
   }
+  return inProject && existsSync(beside)
+    ? [
+        `${beside} is a copy an earlier aipp made; git can see it, and it may hold keys. Delete it when you do not need it.`,
+      ]
+    : [];
+}
+
+/**
+ * The value to put back at a disconnect. A reconnect keeps the recorded one
+ * only while the file still holds what aipp wrote; anything else in it is the
+ * user's by now (Task 147).
+ */
+function valueToRestore(
+  current: string | null,
+  prior: { previous: string | null; ours: boolean } | undefined,
+): string | null {
+  return prior?.ours ? prior.previous : current;
 }
 
 // ---------------------------------------------------------------- Claude Code
@@ -267,23 +306,19 @@ export function connectClaude(
   }
   const state = readState(paths);
   const key = stateKey('claude', file);
-  // A reconnect to a new URL keeps the original pre-aipp value.
   const prior = state[key];
   state[key] = {
     tool: 'claude',
     file,
     url,
-    // `null` (no value before aipp) is a recorded answer, not a gap: with
-    // `??` a second connect recorded aipp's own URL as the one to restore.
-    previous: prior
-      ? prior.previous
-      : typeof current === 'string'
-        ? current
-        : null,
+    previous: valueToRestore(
+      typeof current === 'string' ? current : null,
+      prior && { previous: prior.previous, ours: current === prior.url },
+    ),
     createdEnv: prior?.createdEnv ?? env === undefined,
     projectHeader: project !== undefined || prior?.projectHeader === true,
   };
-  backupOnce(file);
+  const notes = backupOnce(paths, file, projectScope);
   settings.env = {
     ...(env ?? {}),
     ANTHROPIC_BASE_URL: url,
@@ -301,7 +336,8 @@ export function connectClaude(
         ? ` The folder name "${basename(paths.cwd)}" is not a plain project ` +
           'name, so no x-aipp-project header was written and the default ' +
           'data regions apply (docs/eligibility.md).'
-        : ''),
+        : '') +
+      notes.map((n) => ` ${n}`).join(''),
   };
 }
 
@@ -398,8 +434,6 @@ export interface ClaudeProxyTarget {
 /** Hosts Claude Code reaches without the proxy (local MCP servers). */
 export const CLAUDE_NO_PROXY = 'localhost,127.0.0.1,::1';
 
-const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
-
 /** The proxy URL with the password hidden, for messages and state. */
 export function redactProxyUrl(url: string): string {
   return url.replace(/\/\/([^:@/]+):[^@/]*@/, '//$1:***@');
@@ -470,17 +504,22 @@ export function connectClaudeProxy(
   }
   const proxyEnv: Record<string, { previous: string | null; written: string }> =
     {};
+  // Headers the user added to since still name the project aipp wrote.
+  const withoutOurs = (k: string, value: string): string | null =>
+    k === 'ANTHROPIC_CUSTOM_HEADERS' && prior?.[k]
+      ? withoutProjectHeader(value) || null
+      : value;
   for (const [k, v] of Object.entries(wanted)) {
     const current = env?.[k];
     proxyEnv[k] = {
-      // A reconnect (new token after a rotation) keeps the pre-aipp value.
-      // `null` (no value before aipp) is a recorded answer, not a gap.
-      previous:
-        prior && k in prior
-          ? prior[k].previous
-          : typeof current === 'string'
-            ? current
-            : null,
+      previous: valueToRestore(
+        typeof current === 'string' ? withoutOurs(k, current) : null,
+        prior?.[k] && {
+          previous: prior[k].previous,
+          ours:
+            typeof current === 'string' && sha256(current) === prior[k].written,
+        },
+      ),
       written: sha256(v),
     };
   }
@@ -492,7 +531,7 @@ export function connectClaudeProxy(
     createdEnv: state[key]?.createdEnv ?? env === undefined,
     proxyEnv,
   };
-  backupOnce(file);
+  notes.push(...backupOnce(paths, file, projectScope));
   settings.env = { ...(env ?? {}), ...wanted };
   writeSettings(file, settings);
   writeState(paths, state);
@@ -586,31 +625,86 @@ const TABLE_HEADER = /^\s*\[/;
 const PROVIDER_LINE = /^\s*model_provider\s*=\s*(.*?)\s*(#.*)?$/;
 const AIPP_TABLE = `[model_providers.${CODEX_PROVIDER_ID}]`;
 
+/**
+ * For each line of a TOML file, whether a statement can begin there. Not inside
+ * a text of several lines or a list, where a line may look like a table or a
+ * setting (Task 147).
+ */
+function statementStarts(lines: string[]): boolean[] {
+  let quote: string | undefined;
+  let depth = 0;
+  return lines.map((line) => {
+    const starts = quote === undefined && depth === 0;
+    let i = 0;
+    while (i < line.length) {
+      const c = line[i];
+      if (quote !== undefined) {
+        if (c === '\\' && quote === '"""') {
+          i += 2;
+        } else if (line.startsWith(quote, i)) {
+          // The text may end in up to two quotes of its own.
+          while (line[i] === quote[0]) {
+            i += 1;
+          }
+          quote = undefined;
+        } else {
+          i += 1;
+        }
+      } else if (c === '#') {
+        break;
+      } else if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
+        quote = line.slice(i, i + 3);
+        i += 3;
+      } else if (c === '"' || c === "'") {
+        i += 1;
+        while (i < line.length && line[i] !== c) {
+          i += c === '"' && line[i] === '\\' ? 2 : 1;
+        }
+        i += 1;
+      } else {
+        if (c === '[' || c === '{') {
+          depth += 1;
+        } else if (c === ']' || c === '}') {
+          depth = Math.max(0, depth - 1);
+        }
+        i += 1;
+      }
+    }
+    return starts;
+  });
+}
+
 /** Index of the first table header line, or the line count. */
 function firstTable(lines: string[]): number {
-  const i = lines.findIndex((l) => TABLE_HEADER.test(l));
+  const starts = statementStarts(lines);
+  const i = lines.findIndex((l, n) => starts[n] && TABLE_HEADER.test(l));
   return i === -1 ? lines.length : i;
+}
+
+/** The first line before any table that is this setting, or -1. */
+function topLevelLine(lines: string[], setting: RegExp): number {
+  const starts = statementStarts(lines);
+  const end = firstTable(lines);
+  return lines.findIndex((l, n) => n < end && starts[n] && setting.test(l));
 }
 
 /** The top-level `model_provider` line index, or -1. */
 function providerLine(lines: string[]): number {
-  const end = firstTable(lines);
-  for (let i = 0; i < end; i++) {
-    if (PROVIDER_LINE.test(lines[i])) {
-      return i;
-    }
-  }
-  return -1;
+  return topLevelLine(lines, PROVIDER_LINE);
 }
 
 /** The [start, end) line range of the aipp provider table, or undefined. */
 function aippTable(lines: string[]): [number, number] | undefined {
-  const start = lines.findIndex((l) => l.trim() === AIPP_TABLE);
+  const starts = statementStarts(lines);
+  const start = lines.findIndex((l, n) => starts[n] && l.trim() === AIPP_TABLE);
   if (start === -1) {
     return undefined;
   }
   let end = start + 1;
-  while (end < lines.length && !TABLE_HEADER.test(lines[end])) {
+  while (
+    end < lines.length &&
+    !(starts[end] && TABLE_HEADER.test(lines[end]))
+  ) {
     end++;
   }
   return [start, end];
@@ -669,13 +763,7 @@ const BASE_URL_LINE = /^\s*openai_base_url\s*=\s*(.*?)\s*(#.*)?$/;
 
 /** The top-level `openai_base_url` line index, or -1. */
 function baseUrlLine(lines: string[]): number {
-  const end = firstTable(lines);
-  for (let i = 0; i < end; i++) {
-    if (BASE_URL_LINE.test(lines[i])) {
-      return i;
-    }
-  }
-  return -1;
+  return topLevelLine(lines, BASE_URL_LINE);
 }
 
 /** The pass-through base URL `aipp connect codex` writes for a ChatGPT login. */
@@ -718,7 +806,7 @@ function connectCodexChatgpt(paths: ConnectPaths, url: string): ConnectResult {
   const state = readState(paths);
   const key = stateKey('codex', file);
   const prior = state[key];
-  backupOnce(file);
+  backupOnce(paths, file);
   const line = `openai_base_url = ${value}`;
   if (b === -1) {
     lines.splice(firstTable(lines), 0, line);
@@ -730,7 +818,13 @@ function connectCodexChatgpt(paths: ConnectPaths, url: string): ConnectResult {
     tool: 'codex',
     file,
     url,
-    previous: prior?.mode === 'chatgpt' ? prior.previous : current,
+    previous: valueToRestore(
+      current,
+      prior && {
+        previous: prior.previous,
+        ours: current === `"${codexPassthroughUrl(prior.url)}"`,
+      },
+    ),
     mode: 'chatgpt',
   };
   writeState(paths, state);
@@ -840,13 +934,15 @@ export function connectCodex(
   const key = stateKey('codex', file);
   const prior = state[key];
   const p = providerLine(lines);
-  // `null` is a recorded answer: there was no line (Task 143). Read as
-  // missing, a reconnect recorded aipp's own line as the original.
-  const previous = prior
-    ? prior.previous
-    : p === -1
-      ? null
-      : (PROVIDER_LINE.exec(lines[p])?.[1] ?? null);
+  const selected =
+    p === -1 ? null : (PROVIDER_LINE.exec(lines[p])?.[1] ?? null);
+  const previous = valueToRestore(
+    selected,
+    prior && {
+      previous: prior.previous,
+      ours: selected === `"${CODEX_PROVIDER_ID}"`,
+    },
+  );
   const existing = aippTable(lines);
   if (existing && !prior) {
     throw new ConnectError(
@@ -854,7 +950,7 @@ export function connectCodex(
         'edit or remove it first.',
     );
   }
-  backupOnce(file);
+  backupOnce(paths, file);
   const selectLine = `model_provider = "${CODEX_PROVIDER_ID}"`;
   if (p === -1) {
     lines.splice(firstTable(lines), 0, selectLine);

@@ -32,7 +32,9 @@ describe('service templates', () => {
   it('systemd unit runs aipp start and restarts on failure', () => {
     const unit = systemdUnit(input);
     expect(unit).toContain('[Service]');
-    expect(unit).toContain('/usr/bin/node /opt/aipp/dist/cli/aipp.js start');
+    expect(unit).toContain(
+      'ExecStart="/usr/bin/node" "/opt/aipp/dist/cli/aipp.js" start',
+    );
     expect(unit).toContain('Restart=on-failure');
   });
 

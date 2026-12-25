@@ -5,7 +5,7 @@
  * Split out of `cli.ts` (Task 114); behaviour and output are unchanged.
  */
 
-import { join } from 'node:path';
+import { join, resolve as resolvePath } from 'node:path';
 import { configHome, loadConfig, redactError } from '../../config/index.js';
 import {
   detectPlatform,
@@ -290,6 +290,23 @@ export async function cmdConnect(
           `warning: could not restrict ${f} to your user; check its permissions`,
         );
       }
+      // The proxy starts with the gateway and reads its files then. Pointed at
+      // one that is not there, Claude Code could reach nothing (Task 147).
+      if (
+        init.created ||
+        !(await (deps.probePort ?? defaultPortProbe)(
+          config.proxy.host,
+          config.proxy.port,
+        ))
+      ) {
+        io.err(
+          `error: the proxy does not answer on port ${config.proxy.port} yet. The gateway starts it ` +
+            'when it starts: restart aipp (stop and start it, or log off and ' +
+            'on with the service), then run this command again. Claude Code ' +
+            'was not changed.',
+        );
+        return 1;
+      }
       const proxyUrl = `http://${PROXY_USER}:${init.state.token}@${urlHost(config.proxy.host)}:${config.proxy.port}`;
       printConnect(
         io,
@@ -299,18 +316,6 @@ export async function cmdConnect(
           project,
         ),
       );
-      if (
-        init.created ||
-        !(await (deps.probePort ?? defaultPortProbe)(
-          config.proxy.host,
-          config.proxy.port,
-        ))
-      ) {
-        io.out(
-          '  The gateway starts the proxy when it starts: restart it now ' +
-            '(stop and start aipp, or log off and on with the service).',
-        );
-      }
       return 0;
     }
     if (!isLoopbackHost(config.server.host)) {
@@ -366,6 +371,16 @@ const defaultServiceHost: ServiceHost = {
 const SERVICE_USAGE =
   'usage: aipp service install|uninstall|status | aipp service template [--platform systemd|launchd|windows]';
 
+/** Where aipp's files are, when this shell says so and a service would not. */
+function serviceEnv(): Record<string, string> {
+  return Object.fromEntries(
+    ['AIPP_HOME', 'AIPP_CONFIG_PATH'].flatMap((name) => {
+      const value = process.env[name];
+      return value ? [[name, resolvePath(value)]] : [];
+    }),
+  );
+}
+
 export function cmdService(
   args: string[],
   io: CliIO,
@@ -384,6 +399,7 @@ export function cmdService(
         home: deps.homeDir ?? homedir(),
         appData: deps.appData ?? process.env.APPDATA,
         port: config.server.port,
+        env: serviceEnv(),
       };
       if (sub === 'status') {
         io.out(
@@ -427,6 +443,7 @@ export function cmdService(
   const template = serviceTemplate(platform, {
     nodePath: process.execPath,
     cliPath,
+    env: serviceEnv(),
   });
   const fileHint =
     platform === 'windows'
@@ -434,5 +451,10 @@ export function cmdService(
       : 'the location below';
   io.out(template);
   io.err(`# ${platform}: ${installHint(platform, fileHint)}`);
+  if (platform === 'windows' && Object.keys(serviceEnv()).length > 0) {
+    io.err(
+      `# A scheduled task does not get ${Object.keys(serviceEnv()).join(' and ')} from here: set it for your user, or use aipp service install.`,
+    );
+  }
   return 0;
 }

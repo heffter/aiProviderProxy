@@ -13,7 +13,6 @@
  */
 
 import {
-  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -21,7 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { configHome, saveConfig } from './loader.js';
 import { configSchema, ROUTING_MODES, type Config } from './schema.js';
 import { isPrivateHost } from './ssrf.js';
@@ -36,16 +35,18 @@ function baseUrlNeedsOptIn(raw: string): boolean {
   }
 }
 
-/** Legacy data files copied verbatim into the new home. */
-const DATA_FILES = [
-  'history.jsonl',
-  'routing-log.jsonl',
-  'agents.json',
-  'sessions.db',
-  'budget.db',
-  'alerts.db',
-  'osmosis.db',
-  'mesh.db',
+/** Legacy data files copied verbatim: the name there, and the place here. */
+const DATA_FILES: ReadonlyArray<readonly [string, string]> = [
+  ...[
+    'history.jsonl',
+    'routing-log.jsonl',
+    'agents.json',
+    'sessions.db',
+    'budget.db',
+    'alerts.db',
+    'osmosis.db',
+  ].map((name) => [name, name] as const),
+  ['mesh.db', join('mesh', 'mesh.db')],
 ];
 
 /** Legacy data directories copied recursively into the new home. */
@@ -73,6 +74,8 @@ export interface MigrateOptions {
 
 export interface MigrationResult {
   alreadyMigrated: boolean;
+  /** The config that was there stayed. */
+  keptConfig?: boolean;
   configPath: string;
   copiedFiles: string[];
   warnings: string[];
@@ -177,7 +180,8 @@ export function mapV4ToV1(v4: Record<string, unknown>): {
           : {}),
       },
     },
-    cache: { enabled: asBool(cache.enabled) ?? true },
+    // Off unless it was turned on: aipp's own default (Task 147).
+    cache: { enabled: asBool(cache.enabled) ?? false },
     budget: {
       enabled: asBool(budget.enabled) ?? false,
       ...(typeof budget.dailyUsd === 'number'
@@ -241,16 +245,15 @@ export function migrateFromRelayplane(
     };
   }
 
-  mkdirSync(targetHome, { recursive: true });
-
   let v4: Record<string, unknown> = {};
   const sourceConfig = join(sourceHome, 'config.json');
   if (existsSync(sourceConfig)) {
     try {
       v4 = asObject(JSON.parse(readFileSync(sourceConfig, 'utf8')));
     } catch {
-      warnings.push(
-        `Source config at ${sourceConfig} is not valid JSON; migrating defaults.`,
+      // Defaults in its place would look like a migration that worked.
+      throw new MigrationError(
+        `Source config at ${sourceConfig} is not valid JSON. Fix it and run the migration again; nothing was changed.`,
       );
     }
   } else {
@@ -261,22 +264,40 @@ export function migrateFromRelayplane(
 
   const mapped = mapV4ToV1(v4);
   warnings.push(...mapped.warnings);
-  saveConfig(mapped.config, configPath);
+  mkdirSync(targetHome, { recursive: true });
+  // What aipp has already is never written over (Task 147): a history and a
+  // budget of its own are worth more than the old ones, and cannot be merged.
+  const keptConfig = existsSync(configPath) && !opts.force;
+  if (keptConfig) {
+    warnings.push(
+      `Kept your config at ${configPath}; --force replaces it with the RelayPlane settings and leaves a copy in ${configPath}.bak.`,
+    );
+  } else {
+    saveConfig(mapped.config, configPath);
+  }
 
   const copiedFiles: string[] = [];
-  for (const file of DATA_FILES) {
-    const src = join(sourceHome, file);
-    if (existsSync(src)) {
-      copyFileSync(src, join(targetHome, file));
-      copiedFiles.push(file);
+  const copy = (from: string, to: string, name: string): void => {
+    const src = join(sourceHome, from);
+    const target = join(targetHome, to);
+    if (!existsSync(src)) {
+      return;
     }
+    if (existsSync(target)) {
+      warnings.push(
+        `Kept your ${target}; the RelayPlane one stays at ${src}. To use that instead, move yours away and run the migration again with --force.`,
+      );
+      return;
+    }
+    mkdirSync(dirname(target), { recursive: true });
+    cpSync(src, target, { recursive: true });
+    copiedFiles.push(name);
+  };
+  for (const [from, to] of DATA_FILES) {
+    copy(from, to, from);
   }
   for (const dir of DATA_DIRS) {
-    const src = join(sourceHome, dir);
-    if (existsSync(src)) {
-      cpSync(src, join(targetHome, dir), { recursive: true });
-      copiedFiles.push(`${dir}/`);
-    }
+    copy(dir, dir, `${dir}/`);
   }
 
   writeFileSync(
@@ -291,6 +312,7 @@ export function migrateFromRelayplane(
 
   return {
     alreadyMigrated: false,
+    keptConfig,
     configPath,
     copiedFiles,
     warnings,
@@ -305,7 +327,9 @@ export function formatMigrationResult(result: MigrationResult): string {
     return `Already migrated. ${result.warnings.join(' ')}`;
   }
   const lines = [
-    `Migrated RelayPlane config to ${result.configPath}.`,
+    result.keptConfig
+      ? 'Migrated RelayPlane data; the config stayed as it was.'
+      : `Migrated RelayPlane config to ${result.configPath}.`,
     result.copiedFiles.length
       ? `Copied: ${result.copiedFiles.join(', ')}.`
       : 'No legacy data files found to copy.',

@@ -11,14 +11,15 @@ new `aiproviderproxy` (`aipp`) layout. It is safe and reversible.
    - `modelOverrides` -> `models.overrides`
    - `routing.mode` / `mode` -> `routing.mode`
    - `crossProviderCascade` -> `routing.crossProviderCascade`
-   - `budget`, `cache`, `alerts`, `anomaly` -> the matching v1 sections
+   - `budget`, `cache`, `alerts`, `anomaly` -> the matching v1 sections (the
+     cache stays off unless the old config turned it on)
    - `dashboard.showRequestContent` -> `contentLog.enabled`
      (on unless explicitly `false`, matching legacy behaviour)
    - `rateLimit`, `traces` -> preserved as-is with a warning (not yet modelled in v1)
 2. Copies the legacy data files into `~/.aiproviderproxy/`:
    `history.jsonl`, `routing-log.jsonl`, `agents.json`, `sessions.db`,
-   `budget.db`, `alerts.db`, `osmosis.db`, `mesh.db`, and the `traces/` and
-   `cache/` directories.
+   `budget.db`, `alerts.db`, `osmosis.db`, `mesh.db` (to `mesh/mesh.db`), and
+   the `traces/` and `cache/` directories.
 3. Writes a marker file `~/.aiproviderproxy/.migrated-from-relayplane.json`.
 
 RelayPlane cloud telemetry and `api_key` are intentionally **not** migrated
@@ -28,6 +29,17 @@ RelayPlane cloud telemetry and `api_key` are intentionally **not** migrated
 
 Re-running is a no-op once the marker file exists. Use `--force` to run again
 (the previous `config.json` is backed up to `config.json.bak` first).
+
+## When aipp has been used already
+
+Nothing of yours is written over (Task 147). A `config.json` that exists stays,
+unless you give `--force`. A history, budget or other data file that exists stays
+in any case, and the command names both files: to use the old one instead, move
+yours away and run it again with `--force`.
+
+The gateway must not be running: it has these files open. The command refuses
+while one uses the same home. It also stops, with nothing written, when
+the old config is not valid JSON.
 
 ## Rollback
 

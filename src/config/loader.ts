@@ -304,6 +304,49 @@ export function saveConfig(config: Config, path: string = configPath()): void {
     );
   }
 
+  writeConfig(parsed.data, path);
+}
+
+/**
+ * Change one setting in the file, and nothing else in it (Task 147). A loaded
+ * {@link Config} is not for writing back: it holds every default, and the
+ * values that `AIPP_*` variables put in for this run only.
+ *
+ * @param keys The path of the setting, such as `['routing', 'preset']`.
+ * @param value The new value; undefined removes the setting.
+ * @throws {ConfigError} if the file would no longer be valid; it is then left
+ *   as it is.
+ */
+export function setConfigValue(
+  keys: readonly [string, ...string[]],
+  value: unknown,
+  path: string = configPath(),
+): void {
+  // Reads, checks and reports the file as every command does.
+  loadConfig(path);
+  const raw = (
+    existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {}
+  ) as Record<string, unknown>;
+  let section = raw;
+  for (const key of keys.slice(0, -1)) {
+    section = (section[key] ??= {}) as Record<string, unknown>;
+  }
+  const last = keys[keys.length - 1];
+  if (value === undefined) {
+    delete section[last];
+  } else {
+    section[last] = value;
+  }
+  const parsed = configSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ConfigError(
+      `Refusing to save invalid configuration:\n${formatIssues(parsed.error)}`,
+    );
+  }
+  writeConfig(raw, path);
+}
+
+function writeConfig(content: unknown, path: string): void {
   mkdirSync(dirname(path), { recursive: true });
 
   if (existsSync(path)) {
@@ -315,7 +358,7 @@ export function saveConfig(config: Config, path: string = configPath()): void {
   }
 
   const tmp = `${path}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(parsed.data, null, 2)}\n`, 'utf8');
+  writeFileSync(tmp, `${JSON.stringify(content, null, 2)}\n`, 'utf8');
   renameSync(tmp, path);
   // The config may reference credentials; restrict it to the owner (NFR-SEC-002).
   secureFile(path);

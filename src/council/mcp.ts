@@ -13,6 +13,8 @@
  * carries protocol messages.
  */
 
+import { LOCAL_KEY_HEADER } from '../clients/local-keys.js';
+import { createLocalFetch } from '../net/local-fetch.js';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import type { CouncilResult } from './core.js';
@@ -315,15 +317,18 @@ export async function serveMcp(
 export function gatewayCouncil(options: {
   baseUrl: string;
   token?: string;
+  /** A local key, for a gateway that requires one. */
+  localKey?: string;
   fetchImpl?: typeof fetch;
 }): (args: CouncilToolArgs) => Promise<CouncilResult> {
-  const doFetch = options.fetchImpl ?? fetch;
+  const doFetch = options.fetchImpl ?? createLocalFetch();
   return async (args) => {
     const res = await doFetch(`${options.baseUrl}/api/council`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         ...(options.token ? { 'x-aipp-token': options.token } : {}),
+        ...(options.localKey ? { [LOCAL_KEY_HEADER]: options.localKey } : {}),
       },
       body: JSON.stringify(args),
     });

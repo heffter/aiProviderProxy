@@ -204,6 +204,36 @@ export function serviceAccountAssertion(
   return `${unsigned}.${base64url(signature)}`;
 }
 
+/** How long the token endpoint may take, ms. */
+const TOKEN_FETCH_TIMEOUT_MS = 30_000;
+
+/** `shared`, or a failure as soon as this caller's signal aborts. */
+function unlessAborted(
+  shared: Promise<string>,
+  signal: AbortSignal | undefined,
+): Promise<string> {
+  if (!signal) {
+    return shared;
+  }
+  return new Promise((resolve, reject) => {
+    const abort = (): void =>
+      reject(
+        new CredentialUnavailableError(
+          'No Google credential for Vertex AI: the request ended before the ' +
+            'token came.',
+          { cause: signal.reason },
+        ),
+      );
+    signal.addEventListener('abort', abort, { once: true });
+    shared
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', abort));
+    if (signal.aborted) {
+      abort();
+    }
+  });
+}
+
 /** Build a token source. Nothing is read or fetched until it is used. */
 export function createGoogleTokenSource(
   options: GoogleTokenSourceOptions = {},
@@ -213,10 +243,7 @@ export function createGoogleTokenSource(
   let cached: { token: string; expiresAt: number; file: string } | undefined;
   let pending: Promise<string> | undefined;
 
-  const fetchToken = async (
-    transport: Transport,
-    signal?: AbortSignal,
-  ): Promise<string> => {
+  const fetchToken = async (transport: Transport): Promise<string> => {
     const path = file();
     const credentials = readCredentials(path);
     const form =
@@ -240,7 +267,7 @@ export function createGoogleTokenSource(
           headers: { 'content-type': 'application/x-www-form-urlencoded' },
           body: form.toString(),
         },
-        { signal },
+        { signal: AbortSignal.timeout(TOKEN_FETCH_TIMEOUT_MS) },
       );
     } catch (cause) {
       throw new CredentialUnavailableError(
@@ -286,11 +313,12 @@ export function createGoogleTokenSource(
       ) {
         return Promise.resolve(cached.token);
       }
-      // One fetch at a time: concurrent requests share it.
-      pending ??= fetchToken(transport, signal).finally(() => {
+      // One fetch at a time: concurrent requests share it. It belongs to none
+      // of them, so one that is cancelled only stops waiting (Task 147).
+      pending ??= fetchToken(transport).finally(() => {
         pending = undefined;
       });
-      return pending;
+      return unlessAborted(pending, signal);
     },
     available() {
       try {

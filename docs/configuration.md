@@ -4,6 +4,11 @@ aipp reads one file, `~/.aiproviderproxy/config.json`. Set `$AIPP_HOME` to move
 the whole home directory, or `$AIPP_CONFIG_PATH` to point at a different config
 file (the file defaults to `<home>/config.json`).
 
+Commands that change a setting (`preset use`, `preset clear`, `content-log on|off`,
+`mesh on|off`) change that one in the file and keep the version before as
+`config.json.bak`. Values from `AIPP_PORT`, `AIPP_HOST` and `AIPP_ROUTING_MODE` hold
+for the running command only and are never written (Task 147).
+
 Every field has a default, so `{}` is a valid config. Unknown keys are kept
 rather than dropped; the loader reports them as warnings.
 

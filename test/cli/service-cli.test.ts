@@ -34,7 +34,7 @@ describe('aipp service template', () => {
     );
     expect(code).toBe(0);
     expect(out.join('\n')).toContain('[Service]');
-    expect(out.join('\n')).toContain('aipp.js start');
+    expect(out.join('\n')).toContain('aipp.js" start');
     expect(err.join('\n')).toContain('systemctl');
   });
 

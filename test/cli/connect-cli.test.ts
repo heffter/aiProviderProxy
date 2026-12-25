@@ -176,12 +176,15 @@ describe('aipp connect claude, proxy mode (Task 82)', () => {
   const token = () =>
     readFileSync(join(root, 'aipp', 'proxy', 'token'), 'utf8').trim();
 
+  // The gateway was started with a proxy.
+  beforeEach(() => runCli(['proxy', 'init'], { ...deps, io: capture().io }));
+
   it('is the default: writes the proxy, its authority and NO_PROXY, and undoes them', async () => {
     const { io, out } = capture();
     const code = await runCli(['connect', 'claude'], {
       ...deps,
       io,
-      probePort: async () => false,
+      probePort: async () => true,
     });
     expect(code).toBe(0);
     const env = userSettings().env ?? {};
@@ -190,8 +193,6 @@ describe('aipp connect claude, proxy mode (Task 82)', () => {
     expect(env.NO_PROXY).toBe('localhost,127.0.0.1,::1');
     expect(env.ANTHROPIC_BASE_URL).toBeUndefined();
     expect(out.join('\n')).toContain('Remote Control available');
-    // A new authority means the running gateway has no proxy yet.
-    expect(out.join('\n')).toContain('restart it now');
     // The token never reaches aipp's own connect state.
     const state = readFileSync(
       join(root, 'aipp', 'connect-state.json'),
@@ -271,6 +272,7 @@ describe('aipp connect claude, proxy mode (Task 82)', () => {
   });
 
   it('aipp proxy init and status', async () => {
+    rmSync(join(root, 'aipp', 'proxy'), { recursive: true });
     const init = capture();
     expect(await runCli(['proxy', 'init'], { ...deps, io: init.io })).toBe(0);
     expect(init.out[0]).toContain('authority and token written');
