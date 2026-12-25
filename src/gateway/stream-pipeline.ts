@@ -39,6 +39,7 @@ import {
   ChatChunkEncoder,
   AnthropicToChatTranslator,
   decodeChatStreamEvent,
+  ToolCallOrder,
   type OpenToolCalls,
   type ChatStreamEncoderDeps,
   type ChatUpstreamEvent,
@@ -229,13 +230,14 @@ async function* chatEvents(
   adapter: ProviderAdapter,
 ) {
   const open: OpenToolCalls = new Map();
+  const order = new ToolCallOrder();
   for await (const frame of sseFrames(chunks)) {
     for (const raw of adapter.parseStreamEvent(frame)) {
       for (const event of decodeChatStreamEvent(raw, open)) {
         if (event.type === 'error') {
           throw new UpstreamReportedError(event.message);
         }
-        yield event;
+        yield* order.push(event);
       }
     }
   }
@@ -574,6 +576,10 @@ function anthropicUsageAccumulator(): StreamObserver {
         return;
       }
       for (const [k, v] of Object.entries(usage)) {
+        if (v === null) {
+          // Not reported in this event (Task 144): what was reported stays.
+          continue;
+        }
         raw[k] =
           k === 'cache_creation' && typeof raw[k] === 'object'
             ? { ...(raw[k] as object), ...(v as object) }

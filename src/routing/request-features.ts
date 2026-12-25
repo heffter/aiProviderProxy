@@ -45,7 +45,11 @@ function scan(
   if (value === null || typeof value !== 'object') {
     return;
   }
-  const part = value as { type?: unknown; content?: unknown };
+  const part = value as {
+    type?: unknown;
+    content?: unknown;
+    output?: unknown;
+  };
   if (typeof part.type === 'string') {
     if (IMAGE_PARTS.has(part.type)) {
       found.vision = true;
@@ -57,6 +61,19 @@ function scan(
   if (part.content !== undefined && typeof part.content !== 'string') {
     scan(part.content, found, depth + 1);
   }
+  // Responses puts what a tool returned under another name (Task 144).
+  if (part.output !== undefined && typeof part.output !== 'string') {
+    scan(part.output, found, depth + 1);
+  }
+}
+
+/** Whether a reasoning setting asks for reasoning, not for none. */
+function asksToReason(setting: unknown): boolean {
+  if (setting === undefined || setting === null || setting === 'none') {
+    return false;
+  }
+  const s = setting as { type?: unknown; effort?: unknown };
+  return s.type !== 'disabled' && s.effort !== 'none';
 }
 
 const isJsonSchema = (format: unknown): boolean =>
@@ -76,9 +93,9 @@ export function requestFeatures(
   return {
     tools: Array.isArray(body.tools) && body.tools.length > 0,
     reasoning:
-      body.thinking != null ||
-      body.reasoning != null ||
-      body.reasoning_effort != null,
+      asksToReason(body.thinking) ||
+      asksToReason(body.reasoning) ||
+      asksToReason(body.reasoning_effort),
     vision: found.vision,
     documents: found.documents,
     structuredOutput:

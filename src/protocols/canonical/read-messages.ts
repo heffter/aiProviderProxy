@@ -137,9 +137,11 @@ function resultParts(content: unknown): CanonPart[] {
       parts.push({ type: 'text', text: item.text });
     } else if (item.type === 'image') {
       const source = imageSource(item);
-      if (source) {
-        parts.push({ type: 'image', source });
-      }
+      parts.push(
+        source
+          ? { type: 'image', source }
+          : { type: 'other', name: 'image', raw: item },
+      );
     } else if (item.type === 'document') {
       parts.push(readDocument(item));
     } else {
@@ -158,7 +160,11 @@ function readBlock(block: ContentBlock): CanonPart | undefined {
         : undefined;
     case 'image': {
       const source = imageSource(block);
-      return source ? { type: 'image', source, ...cache } : undefined;
+      // An image known by a file id is declared as left out (Task 144): the
+      // model would answer as if there had been none.
+      return source
+        ? { type: 'image', source, ...cache }
+        : { type: 'other', name: 'image', raw: block, ...cache };
     }
     case 'tool_use':
       return {

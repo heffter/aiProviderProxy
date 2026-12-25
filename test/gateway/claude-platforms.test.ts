@@ -688,3 +688,63 @@ describe('a conversation with signed thinking that moves to another platform', (
     expect(res.headers['x-aipp-transform']).toContain('thinking');
   });
 });
+
+describe('Claude on Bedrock for a chat client (Task 144)', () => {
+  const chat = (stream: boolean): GatewayRequest => ({
+    method: 'POST',
+    url: '/v1/chat/completions',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: `bedrock/${BEDROCK_SONNET}`,
+      max_tokens: 16,
+      stream,
+      messages: [{ role: 'user', content: 'hi' }],
+    }),
+  });
+  const attested = {
+    config: (config: Config) => void attestNoTraining(config),
+  };
+
+  it('asks for the model in its own format and answers as a chat', async () => {
+    const { gateway, calls, events } = harness(
+      () => ({ status: 200, headers: {}, body: JSON.stringify(message) }),
+      attested,
+    );
+    const res = await gateway.handle(chat(false));
+    expect(res.status).toBe(200);
+    expect(calls()[0].request.url).toMatch(/\/model\/.*claude.*\/invoke$/);
+    expect(calls()[0].request.url).not.toContain('chat/completions');
+    const body = JSON.parse(res.body) as {
+      choices: Array<{ message: { content: string } }>;
+    };
+    expect(body.choices[0].message.content).toBe('hello from another cloud');
+    expect(events[0].inputTokens).toBe(12);
+    expect(events[0].cacheReadTokens).toBe(40);
+  });
+
+  it('streams it too', async () => {
+    const { gateway, calls } = harness(
+      () => bedrockStream(streamEvents),
+      attested,
+    );
+    const res = await gateway.handle(chat(true));
+    let text = '';
+    for await (const chunk of res.stream ?? []) {
+      text += chunk;
+    }
+    expect(calls()[0].request.url).toContain('invoke-with-response-stream');
+    expect(text).toContain('streamed');
+    expect(text).toContain('[DONE]');
+  });
+
+  it('is no route for the Responses surface', async () => {
+    const { gateway, calls } = harness(() => new Error('called'), attested);
+    const res = await gateway.handle({
+      ...chat(false),
+      url: '/v1/responses',
+      body: JSON.stringify({ model: `bedrock/${BEDROCK_SONNET}`, input: 'hi' }),
+    });
+    expect(res.status).toBe(400);
+    expect(calls()).toHaveLength(0);
+  });
+});

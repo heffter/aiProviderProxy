@@ -138,6 +138,7 @@ export function chatToResponsesRequest(chat: Json): Json {
     ...(typeof chat.temperature === 'number'
       ? { temperature: chat.temperature }
       : {}),
+    ...(typeof chat.top_p === 'number' ? { top_p: chat.top_p } : {}),
     ...(typeof chat.reasoning_effort === 'string'
       ? { reasoning: { effort: chat.reasoning_effort } }
       : {}),

@@ -67,6 +67,11 @@ export interface RoutingRequest {
 export interface RoutingDecision {
   requestedModel: string;
   /**
+   * What the request needs from a model (Task 144), for a session pin, which
+   * was chosen by an earlier request.
+   */
+  requiredCapabilities?: CapabilityName[];
+  /**
    * The body's model when a request override header replaced it (Task 141):
    * the client's key belongs to the vendor this one names.
    */

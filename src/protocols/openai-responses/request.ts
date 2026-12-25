@@ -425,12 +425,18 @@ export function parseResponsesRequest(
     return invalid('Request body must be a JSON object');
   }
 
-  if (typeof body.model !== 'string' || body.model.length === 0) {
+  // `null` means not set, as OpenAI's own API reads it (Task 144). The body
+  // itself stays as it came: a native route sends it on.
+  const set: Record<string, unknown> = Object.fromEntries(
+    Object.entries(body).filter(([, value]) => value !== null),
+  );
+
+  if (typeof set.model !== 'string' || set.model.length === 0) {
     return invalid('model: Field required', 'model');
   }
 
   // The gateway holds no response state, so a prior response cannot be resumed.
-  if (body.previous_response_id !== undefined) {
+  if (set.previous_response_id !== undefined) {
     return unsupported(
       'previous_response_id is not supported: this gateway stores no response ' +
         'state. Resend the full conversation as input items.',
@@ -440,18 +446,18 @@ export function parseResponsesRequest(
 
   // Normalize input: a string is shorthand for a single user message.
   const input: ResponsesInputItem[] = [];
-  if (typeof body.input === 'string') {
+  if (typeof set.input === 'string') {
     input.push({
       type: 'message',
       role: 'user',
-      content: [{ type: 'input_text', text: body.input }],
+      content: [{ type: 'input_text', text: set.input }],
     });
-  } else if (Array.isArray(body.input)) {
-    if (body.input.length === 0) {
+  } else if (Array.isArray(set.input)) {
+    if (set.input.length === 0) {
       return invalid('input: must be a non-empty array', 'input');
     }
-    for (let i = 0; i < body.input.length; i += 1) {
-      const result = normalizeInputItem(body.input[i], i);
+    for (let i = 0; i < set.input.length; i += 1) {
+      const result = normalizeInputItem(set.input[i], i);
       if ('error' in result) {
         return invalid(result.error, 'input');
       }
@@ -464,28 +470,25 @@ export function parseResponsesRequest(
     );
   }
 
-  if (
-    body.instructions !== undefined &&
-    typeof body.instructions !== 'string'
-  ) {
+  if (set.instructions !== undefined && typeof set.instructions !== 'string') {
     return invalid('instructions: must be a string', 'instructions');
   }
 
-  const tools = normalizeTools(body.tools);
+  const tools = normalizeTools(set.tools);
   if ('error' in tools) {
     return invalid(tools.error, 'tools');
   }
 
-  const reasoning = normalizeReasoning(body.reasoning);
+  const reasoning = normalizeReasoning(set.reasoning);
   if ('error' in reasoning) {
     return invalid(reasoning.error, 'reasoning');
   }
 
-  if (body.max_output_tokens !== undefined) {
+  if (set.max_output_tokens !== undefined) {
     if (
-      typeof body.max_output_tokens !== 'number' ||
-      !Number.isInteger(body.max_output_tokens) ||
-      body.max_output_tokens <= 0
+      typeof set.max_output_tokens !== 'number' ||
+      !Number.isInteger(set.max_output_tokens) ||
+      set.max_output_tokens <= 0
     ) {
       return invalid(
         'max_output_tokens: must be a positive integer',
@@ -494,17 +497,17 @@ export function parseResponsesRequest(
     }
   }
 
-  if (body.metadata !== undefined && !isObject(body.metadata)) {
+  if (set.metadata !== undefined && !isObject(set.metadata)) {
     return invalid('metadata: must be an object', 'metadata');
   }
 
-  if (body.stream !== undefined && typeof body.stream !== 'boolean') {
+  if (set.stream !== undefined && typeof set.stream !== 'boolean') {
     return invalid('stream: must be a boolean', 'stream');
   }
 
   if (
-    body.parallel_tool_calls !== undefined &&
-    typeof body.parallel_tool_calls !== 'boolean'
+    set.parallel_tool_calls !== undefined &&
+    typeof set.parallel_tool_calls !== 'boolean'
   ) {
     return invalid(
       'parallel_tool_calls: must be a boolean',
@@ -514,6 +517,10 @@ export function parseResponsesRequest(
 
   const unique = (values: string[]): string[] => [...new Set(values)];
   const translationBlockers = [
+    // OpenAI holds what these name (Task 144); without it the model would
+    // answer without its conversation or its instructions.
+    ...(set.conversation !== undefined ? ['conversation'] : []),
+    ...(set.prompt !== undefined ? ['prompt'] : []),
     ...(reasoning.unknownEffort !== undefined
       ? [`reasoning effort "${reasoning.unknownEffort}"`]
       : []),
@@ -526,14 +533,14 @@ export function parseResponsesRequest(
   return {
     ok: true,
     request: {
-      model: body.model,
+      model: set.model as string,
       input,
       instructions:
         typeof body.instructions === 'string' ? body.instructions : undefined,
       functionTools: tools.functionTools,
       hostedTools: tools.hostedTools,
       translationBlockers,
-      toolChoice: body.tool_choice,
+      toolChoice: set.tool_choice,
       reasoningEffort: reasoning.effort,
       reasoningSummary: reasoning.summary,
       maxOutputTokens:

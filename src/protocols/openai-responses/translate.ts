@@ -137,16 +137,18 @@ export function responsesToChatBody(
     ...RESPONSES_CHAT_OPTIONS,
     ...options.target,
   }).body as ChatCompletionsBody;
-  // The Responses route states the client's tool choice and parallel-calls
-  // setting whether or not it offered tools, as it did before.
+  // Both mean something only beside tools, and some providers refuse a
+  // request that has them without (Task 144).
+  const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
   const toolChoice = responsesToolChoiceToChat(request.toolChoice);
-  if (toolChoice !== undefined) {
+  if (toolChoice !== undefined && hasTools) {
     body.tool_choice = toolChoice;
+  } else {
+    delete body.tool_choice;
   }
-  const parallel = gateParallelToolCalls(
-    request.parallelToolCalls,
-    options.toolsCapable,
-  );
+  const parallel = hasTools
+    ? gateParallelToolCalls(request.parallelToolCalls, options.toolsCapable)
+    : undefined;
   if (parallel === undefined) {
     delete body.parallel_tool_calls;
   } else {

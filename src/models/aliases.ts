@@ -121,6 +121,12 @@ export interface ResolveModelOptions {
   providers?: ReadonlySet<string>;
 }
 
+/** An entry of a table; `constructor` and the like are no entries (Task 144). */
+const own = <T>(
+  table: Readonly<Record<string, T>>,
+  key: string,
+): T | undefined => (Object.hasOwn(table, key) ? table[key] : undefined);
+
 /**
  * Normalize the `aipp:`/`rp:`/`relayplane:` prefixes to a canonical `rp:*` key,
  * warning when a deprecated prefix is used. Then apply RELAYPLANE_ALIASES.
@@ -142,7 +148,7 @@ export function normalizeAlias(
       `Model prefix "rp:" is deprecated; use "aipp:" (in "${modelName}").`,
     );
   }
-  return RELAYPLANE_ALIASES[key] ?? key;
+  return own(RELAYPLANE_ALIASES, key) ?? key;
 }
 
 /** Response header that declares an alias the gateway resolved (Task 109). */
@@ -186,20 +192,16 @@ export function resolveModel(
     return { provider: options.defaultProvider, model: modelName };
   }
 
-  const overridden = options.overrides?.[modelName];
+  const overridden = own(options.overrides ?? {}, modelName);
   const name = overridden ?? modelName;
 
   const smart = options.smartAliases ?? DEFAULT_SMART_ALIASES;
   const alias = normalizeAlias(name, options.warn);
 
-  if (smart[alias]) {
-    return smart[alias];
-  }
-  if (MODEL_MAPPING[alias]) {
-    return MODEL_MAPPING[alias];
-  }
-  if (alias !== name && MODEL_MAPPING[name]) {
-    return MODEL_MAPPING[name];
+  const known =
+    own(smart, alias) ?? own(MODEL_MAPPING, alias) ?? own(MODEL_MAPPING, name);
+  if (known) {
+    return known;
   }
 
   if (name.startsWith('claude-')) {

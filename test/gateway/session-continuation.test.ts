@@ -225,6 +225,39 @@ describe('continuation guard on /v1/messages', () => {
 describe('session pinning', () => {
   const session = (id: string) => ({ 'x-claude-code-session-id': id });
 
+  it('sends a turn with an image past a pinned model that cannot see (Task 144)', async () => {
+    const blind = (): Config => {
+      const config = complexity();
+      (config.routing.complexity as Record<string, unknown>).simple =
+        'deepseek/deepseek-chat';
+      return config;
+    };
+    const { gateway, finals } = harness(ok, { config: blind() });
+    const image = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'hi' },
+          {
+            type: 'image',
+            source: { type: 'base64', media_type: 'image/png', data: 'AAAA' },
+          },
+        ],
+      },
+    ];
+    await gateway.handle(messages('claude-sonnet-4-5', SIMPLE, session('i')));
+    await gateway.handle(
+      messages('claude-sonnet-4-5', image as never, session('i')),
+    );
+    await gateway.handle(messages('claude-sonnet-4-5', SIMPLE, session('i')));
+    // The pin is kept for the turns it can serve.
+    expect(finals.map((e) => e.provider)).toEqual([
+      'deepseek',
+      'anthropic',
+      'deepseek',
+    ]);
+  });
+
   it('keeps a complexity-mode session on its first model', async () => {
     const { gateway, finals } = harness(ok, { config: complexity() });
     await gateway.handle(messages('claude-sonnet-4-5', SIMPLE, session('s1')));

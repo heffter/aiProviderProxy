@@ -104,7 +104,7 @@ function resultContent(
   }
   const blocks: AnthropicBlockOut[] = [];
   for (const part of parts) {
-    if (part.type === 'text' && part.text.length > 0) {
+    if (part.type === 'text' && part.text.trim().length > 0) {
       blocks.push({ type: 'text', text: part.text });
     } else if (part.type === 'image') {
       blocks.push({ type: 'image', source: imageSource(part.source) });
@@ -112,6 +112,19 @@ function resultContent(
   }
   return blocks;
 }
+
+/**
+ * A tool call's id in the characters Anthropic takes (Task 144). Other
+ * vendors' ids hold more (`functions.read:0`); a call and its result are
+ * changed alike.
+ */
+const toolId = (id: string): string => id.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+/** The highest temperature Anthropic takes; OpenAI's scale ends at 2. */
+const MAX_TEMPERATURE = 1;
+
+/** The schema of a tool that names none: Anthropic requires one. */
+const NO_PARAMETERS = { type: 'object', properties: {} };
 
 function writeBlocks(
   turn: CanonTurn,
@@ -122,14 +135,12 @@ function writeBlocks(
   for (const part of turn.parts) {
     switch (part.type) {
       case 'text': {
-        if (part.text.length === 0) {
-          break;
-        }
         const last = blocks[blocks.length - 1];
         if (turn.role === 'assistant' && last?.type === 'text') {
           // A model's text sent in pieces is one text.
           last.text = `${String(last.text)}${part.text}`;
-        } else {
+        } else if (part.text.trim().length > 0) {
+          // Anthropic refuses a block of nothing but white space (Task 144).
           blocks.push({ type: 'text', text: part.text });
         }
         break;
@@ -140,7 +151,7 @@ function writeBlocks(
       case 'tool_call':
         blocks.push({
           type: 'tool_use',
-          id: part.id,
+          id: toolId(part.id),
           name: part.name,
           input: part.input ?? {},
         });
@@ -148,7 +159,7 @@ function writeBlocks(
       case 'tool_result':
         blocks.push({
           type: 'tool_result',
-          tool_use_id: part.callId,
+          tool_use_id: toolId(part.callId),
           content: resultContent(part.parts, dropped),
           ...(part.isError ? { is_error: true } : {}),
         });
@@ -220,7 +231,10 @@ export function writeAnthropic(
     body.system = system.join('\n');
   }
   if (request.temperature !== undefined) {
-    body.temperature = request.temperature;
+    body.temperature = Math.min(request.temperature, MAX_TEMPERATURE);
+    if (body.temperature !== request.temperature) {
+      transforms.push('temperature(clamped)');
+    }
   }
   if (request.topP !== undefined) {
     body.top_p = request.topP;
@@ -236,7 +250,7 @@ export function writeAnthropic(
         ...(tool.description !== undefined
           ? { description: tool.description }
           : {}),
-        input_schema: tool.schema,
+        input_schema: tool.schema ?? NO_PARAMETERS,
       });
     } else if (tool.vendor === 'anthropic_messages') {
       tools.push(tool.raw as (typeof tools)[number]);

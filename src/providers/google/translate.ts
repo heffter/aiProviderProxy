@@ -492,6 +492,15 @@ const BROKEN_CALL_REASONS: ReadonlySet<string> = new Set([
   'UNEXPECTED_TOOL_CALL',
 ]);
 
+/** Finish reasons that say only that Gemini stopped early (Task 144). */
+const CUT_SHORT_REASONS: ReadonlySet<string> = new Set([
+  'OTHER',
+  'NO_IMAGE',
+  'IMAGE_OTHER',
+  'TOO_MANY_TOOL_CALLS',
+  'MISSING_THOUGHT_SIGNATURE',
+]);
+
 /** Map a Gemini finishReason to a chat finish_reason. */
 export function geminiFinishToChat(reason: string | undefined): string {
   if (reason === 'MAX_TOKENS') {
@@ -518,6 +527,9 @@ export function geminiFailureNote(body: unknown): string | undefined {
   const reason = b.candidates?.[0]?.finishReason;
   if (reason !== undefined && BROKEN_CALL_REASONS.has(reason)) {
     return `[aipp: Gemini returned no usable answer (finishReason ${reason}). Ask again.]`;
+  }
+  if (reason !== undefined && CUT_SHORT_REASONS.has(reason)) {
+    return `[aipp: Gemini stopped before the answer was done (finishReason ${reason}).]`;
   }
   const block = b.promptFeedback?.blockReason;
   if ((b.candidates?.length ?? 0) === 0 && typeof block === 'string') {

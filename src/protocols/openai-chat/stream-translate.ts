@@ -61,6 +61,8 @@ export class AnthropicToChatTranslator {
   private finished = false;
   /** Chat tool-call index, counting tool blocks only. */
   private toolIndex = -1;
+  /** The open tool call has had arguments. */
+  private sentArguments = false;
   /** The kind of the block currently open, so deltas can be routed or dropped. */
   private openBlock: 'text' | 'tool_use' | 'thinking' | null = null;
   /** Usage accumulated across message_start and message_delta. */
@@ -120,6 +122,7 @@ export class AnthropicToChatTranslator {
           return [];
         }
         this.toolIndex += 1;
+        this.sentArguments = false;
         return [
           ...this.open(),
           {
@@ -137,6 +140,7 @@ export class AnthropicToChatTranslator {
           ? [...this.open(), { type: 'text', text: event.text }]
           : [];
       case 'json_delta':
+        this.sentArguments ||= event.partial.length > 0;
         return this.openBlock === 'tool_use' && this.toolIndex >= 0
           ? [
               ...this.open(),
@@ -147,9 +151,15 @@ export class AnthropicToChatTranslator {
               },
             ]
           : [];
-      case 'block_stop':
+      case 'block_stop': {
+        // A call without arguments has no delta at all (Task 144); a chat
+        // client parses the arguments, and an empty string is no JSON.
+        const empty = this.openBlock === 'tool_use' && !this.sentArguments;
         this.openBlock = null;
-        return [];
+        return empty
+          ? [{ type: 'tool_args', index: this.toolIndex, delta: '{}' }]
+          : [];
+      }
       case 'message_delta':
         this.stopReason = event.stopReason ?? this.stopReason;
         this.mergeUsage(event.usage);

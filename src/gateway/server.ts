@@ -594,6 +594,12 @@ function withHeader(
   return { ...response, headers: { ...response.headers, [name]: value } };
 }
 
+/** Whether a Messages body names strings the answer must stop at. */
+function hasStopSequences(raw: unknown): boolean {
+  const stop = (raw as { stop_sequences?: unknown } | null)?.stop_sequences;
+  return Array.isArray(stop) && stop.length > 0;
+}
+
 /** Names the credential used when it is not the one the client sent. */
 const CREDENTIAL_HEADER = 'x-aipp-credential';
 
@@ -3032,6 +3038,10 @@ export class Gateway {
                     ? adapterDropsOf(adapter, canonical, hop.model)
                     : [
                         ...(translated?.transforms ?? []),
+                        // Task 144: the Responses API has no stop strings.
+                        ...(viaResponses && hasStopSequences(parsed.request.raw)
+                          ? ['stop_sequences(dropped)']
+                          : []),
                         ...(thinkingDropped
                           ? [THINKING_CONTROL_TRANSFORM]
                           : []),
@@ -3466,10 +3476,13 @@ export class Gateway {
     // hop is not a route for this surface.
     let noMessagesTranslation = false;
     const unfit = (h: RoutingHop): string | undefined => {
-      if (nativeFor(h.provider)) {
+      // Before the native check: Bedrock speaks the Responses API, but not
+      // for its Claude models (Task 144).
+      const messagesOnly = speaksAnthropicMessages(h.provider, h.model);
+      if (!messagesOnly && nativeFor(h.provider)) {
         return undefined;
       }
-      if (this.routes.speaks(h.provider, 'anthropic')) {
+      if (messagesOnly || this.routes.speaks(h.provider, 'anthropic')) {
         noMessagesTranslation = true;
         return `${h.provider} cannot serve /v1/responses (no translation to the Messages API)`;
       }
@@ -4203,13 +4216,20 @@ export class Gateway {
           // OpenAI-compatible) is forwarded verbatim; an Anthropic upstream is
           // translated in the protocol layer; every other adapter (Gemini, Ollama)
           // translates internally and presents a chat.completion via parseResponse.
-          const upstreamProtocol = adapter.upstreamProtocols[0];
+          // The model decides too (Task 144): Bedrock speaks chat, but its
+          // Claude models answer only to the Messages format.
           const chatMode: 'verbatim' | 'anthropic' | 'translating' =
-            adapter.upstreamProtocols.includes('openai_chat')
-              ? 'verbatim'
-              : adapter.upstreamProtocols.includes('anthropic')
-                ? 'anthropic'
+            speaksAnthropicMessages(resolved.provider, resolved.model) ||
+            (!adapter.upstreamProtocols.includes('openai_chat') &&
+              adapter.upstreamProtocols.includes('anthropic'))
+              ? 'anthropic'
+              : adapter.upstreamProtocols.includes('openai_chat')
+                ? 'verbatim'
                 : 'translating';
+          const upstreamProtocol =
+            chatMode === 'anthropic'
+              ? 'anthropic'
+              : adapter.upstreamProtocols[0];
 
           // A verbatim upstream streams through unchanged. An Anthropic upstream is
           // translated chunk by chunk (subtask 17.4), so it streams too. Gemini and

@@ -128,10 +128,13 @@ export function parseChatRequest(rawBody: string | unknown): ChatParseResult {
       return invalid(error, 'messages');
     }
   }
-  if (body.stream !== undefined && typeof body.stream !== 'boolean') {
+  // `null` means not set, as OpenAI's own API reads it (Task 144).
+  const stream = body.stream ?? undefined;
+  const tools = body.tools ?? undefined;
+  if (stream !== undefined && typeof stream !== 'boolean') {
     return invalid('stream: must be a boolean', 'stream');
   }
-  if (body.tools !== undefined && !Array.isArray(body.tools)) {
+  if (tools !== undefined && !Array.isArray(tools)) {
     return invalid('tools: must be an array', 'tools');
   }
   // `max_completion_tokens` replaced `max_tokens` in the Chat API, and
@@ -160,9 +163,9 @@ export function parseChatRequest(rawBody: string | unknown): ChatParseResult {
     request: {
       model: body.model,
       messages: body.messages as ChatMessage[],
-      stream: body.stream === true,
-      tools: body.tools as unknown[] | undefined,
-      toolChoice: body.tool_choice,
+      stream: stream === true,
+      tools,
+      toolChoice: body.tool_choice ?? undefined,
       maxTokens,
       temperature:
         typeof body.temperature === 'number' ? body.temperature : undefined,

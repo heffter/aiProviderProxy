@@ -143,6 +143,7 @@ export function readMessagesResponse(body: unknown): CanonResponse {
   }
   const STOPS: Record<string, CanonStop> = {
     max_tokens: 'length',
+    model_context_window_exceeded: 'length',
     tool_use: 'tool_calls',
     refusal: 'filtered',
   };

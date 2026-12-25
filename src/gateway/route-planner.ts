@@ -600,7 +600,16 @@ export class RoutePlanner {
     };
     const pin = binding?.pin;
     const disabled = this.deps.registry.disabledIds?.();
-    if (pin && canPin && !disabled?.has(pin.provider)) {
+    // Task 144: a turn that needs what the pinned model cannot do (an image,
+    // say) goes its own way, by the rule that chose the pin; the pin stays for
+    // the turns after it.
+    const unable =
+      pin !== undefined &&
+      lacksCapability(
+        this.modelRegistry.find(pin.provider, pin.model),
+        route.requiredCapabilities ?? [],
+      );
+    if (pin && canPin && !unable && !disabled?.has(pin.provider)) {
       session.pinned = true;
       if (
         route.primary.provider !== pin.provider ||
@@ -1033,13 +1042,14 @@ export class RoutePlanner {
       }
     }
     const routing = this.routingFor(headers);
+    const required = requiredCapabilitiesFor(requestFeatures(body));
     const decision = planRoute(
       {
         requestedModel,
         messages,
         signals,
         // Task 109: images, documents and a JSON schema count too.
-        requiredCapabilities: requiredCapabilitiesFor(requestFeatures(body)),
+        requiredCapabilities: required,
       },
       {
         routing:
@@ -1066,6 +1076,9 @@ export class RoutePlanner {
         disabledProviders: this.deps.registry.disabledIds?.(),
       },
     );
+    if (decision) {
+      decision.requiredCapabilities = required;
+    }
     if (decision && named) {
       decision.clientModel = clientModel;
       decision.override = true;

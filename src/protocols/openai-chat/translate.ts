@@ -104,7 +104,10 @@ export function translateChatRequest(
 /** Map an Anthropic stop_reason to a Chat finish_reason. */
 export function anthropicStopToChatFinish(stop: string | undefined): string {
   switch (stop) {
+    // At the token limit or at the end of the context window (Task 144): the
+    // answer was cut off all the same.
     case 'max_tokens':
+    case 'model_context_window_exceeded':
       return 'length';
     case 'tool_use':
       return 'tool_calls';

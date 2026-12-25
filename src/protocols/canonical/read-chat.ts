@@ -39,6 +39,17 @@ const EXTRA_CONTROLS: ReadonlyArray<{
   { field: 'prediction' },
   { field: 'modalities' },
   { field: 'audio' },
+  // Task 144: these were left out without a word.
+  { field: 'web_search_options' },
+  { field: 'verbosity', neutral: (v) => v === 'medium' },
+  {
+    field: 'functions',
+    neutral: (v) => Array.isArray(v) && v.length === 0,
+  },
+  {
+    field: 'tool_choice',
+    neutral: (v) => readToolChoice(v) !== undefined,
+  },
 ];
 
 /** The parts of a message's content; a bare string is one text part. */
@@ -156,7 +167,20 @@ function readTools(tools: unknown[] | undefined): CanonTool[] {
     if (tool === null || typeof tool !== 'object') {
       continue;
     }
-    const fn = (tool as { function?: Record<string, unknown> }).function ?? {};
+    const { type, function: declared } = tool as {
+      type?: unknown;
+      function?: Record<string, unknown>;
+    };
+    if (
+      declared === undefined &&
+      typeof type === 'string' &&
+      type !== 'function'
+    ) {
+      // A custom tool takes free text; it has no schema to send on.
+      out.push({ kind: 'vendor', vendor: 'openai_chat', type, raw: tool });
+      continue;
+    }
+    const fn = declared ?? {};
     out.push({
       kind: 'function',
       name: String(fn.name ?? ''),

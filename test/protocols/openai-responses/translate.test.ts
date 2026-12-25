@@ -295,11 +295,24 @@ describe('responsesToChatBody — tools and limits', () => {
 
   it('forces parallel_tool_calls false when the model lacks the capability', () => {
     const body = responsesToChatBody(
-      parse({ parallel_tool_calls: true }),
+      parse({
+        parallel_tool_calls: true,
+        tools: [{ type: 'function', name: 'f' }],
+      }),
       'm',
       { provider: 'deepseek', reasoningCapable: true, toolsCapable: false },
     );
     expect(body.parallel_tool_calls).toBe(false);
+  });
+
+  it('sends neither tool setting without tools (Task 144)', () => {
+    const body = responsesToChatBody(
+      parse({ parallel_tool_calls: false, tool_choice: 'auto' }),
+      'm',
+      { provider: 'deepseek', reasoningCapable: true, toolsCapable: true },
+    );
+    expect(body).not.toHaveProperty('parallel_tool_calls');
+    expect(body).not.toHaveProperty('tool_choice');
   });
 });
 

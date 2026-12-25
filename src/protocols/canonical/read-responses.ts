@@ -17,6 +17,7 @@ import {
   binaryFromUrl,
   fileSource,
   type CanonOutput,
+  type CanonExtra,
   type CanonPart,
   type CanonRequest,
   type CanonTool,
@@ -43,9 +44,12 @@ function readContent(parts: ResponsesContentPart[]): CanonPart[] {
         typeof part.image_url === 'string'
           ? part.image_url
           : (part.image_url as { url?: string } | undefined)?.url;
-      if (url) {
-        out.push({ type: 'image', source: binaryFromUrl(url) });
-      }
+      // Without a URL it is known by a file id only: declared as left out.
+      out.push(
+        url
+          ? { type: 'image', source: binaryFromUrl(url) }
+          : { type: 'other', name: 'input_image', raw: part },
+      );
     } else if (part.type === 'input_file') {
       const file = part as {
         file_data?: unknown;
@@ -101,6 +105,20 @@ function readOutput(format: unknown): CanonOutput | undefined {
     ...(kind === 'json_schema' ? schemaFields(f) : {}),
     raw: format,
   };
+}
+
+/** Responses controls with no canonical field (Task 144). */
+function readExtras(raw: Record<string, unknown>): CanonExtra[] {
+  const verbosity = (raw.text as { verbosity?: unknown } | null | undefined)
+    ?.verbosity;
+  return [
+    { label: 'text.verbosity', value: verbosity },
+    {
+      label: 'truncation',
+      value: raw.truncation === 'disabled' ? undefined : raw.truncation,
+    },
+    { label: 'top_logprobs', value: raw.top_logprobs || undefined },
+  ].filter((e) => e.value !== undefined && e.value !== null);
 }
 
 /** Read a parsed Responses request into the canonical model. */
@@ -245,6 +263,6 @@ export function readResponses(request: ParsedResponsesRequest): CanonRequest {
       : {}),
     stream: request.stream,
     ...(output ? { output } : {}),
-    extras: [],
+    extras: readExtras(request.raw),
   };
 }
