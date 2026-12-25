@@ -264,12 +264,16 @@ export interface ShadowDecision {
   subscription: boolean;
   /** Task 72: the smaller Claude model, same plan, it would downshift to. */
   downshift?: string;
+  /** Kept per session and model asked for; absent in lines before Task 146. */
+  perModel?: boolean;
 }
 
 /** What dynamic routing would have done to the recorded sessions. */
 export interface ShadowReport {
   /** Decisions in the window: one per session and model asked for. */
   sessions: number;
+  /** Of those, decisions logged for a session's first request only. */
+  beforePerModel: number;
   /** Of those, sessions it would have kept where they were. */
   stayed: number;
   /** Sessions it would have moved, per chosen model. */
@@ -365,11 +369,16 @@ export function buildShadowReport(
   const requestsOf = (d: ShadowDecision): HistoryEntry[] =>
     (bySession.get(d.sessionId) ?? []).filter((e) => {
       // A session also asks for other models, for its helpers. Counted under
-      // the main one, a Haiku request was priced as Opus.
+      // the main one, a Haiku request was priced as Opus. Each request belongs
+      // to one decision: that for the model it asked for, else for the one that
+      // served it.
       const asked = options.resolveRequested?.(e.requestedModel);
+      const ids = [
+        ...(asked ? [`${asked.provider}/${asked.model}`] : []),
+        `${e.provider}/${e.nativeModel}`,
+      ];
       return (
-        `${e.provider}/${e.nativeModel}` === d.requested ||
-        (asked && `${asked.provider}/${asked.model}`) === d.requested
+        ids.find((id) => first.has(`${d.sessionId}\n${id}`)) === d.requested
       );
     });
   const bySession = new Map<string, HistoryEntry[]>();
@@ -382,6 +391,7 @@ export function buildShadowReport(
   }
   const r: ShadowReport = {
     sessions: first.size,
+    beforePerModel: [...first.values()].filter((d) => !d.perModel).length,
     stayed: 0,
     movedTo: {},
     subscriptionApiUsd: 0,
@@ -423,7 +433,12 @@ export function buildShadowReport(
       wouldBe += at;
       actual += now;
       tokens +=
-        (e.inputTokens ?? 0) +
+        uncachedInputTokens(
+          e.provider,
+          e.nativeModel,
+          e.inputTokens ?? 0,
+          e.cacheReadTokens ?? 0,
+        ) +
         (e.outputTokens ?? 0) +
         (e.cacheReadTokens ?? 0) +
         (e.cacheWriteTokens ?? 0);

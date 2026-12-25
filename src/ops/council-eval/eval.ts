@@ -20,6 +20,7 @@
  * real run needs an approved amount it stops before passing.
  */
 
+import { failedCallUsd } from '../replay/failed-call.js';
 import { createReadStream, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -602,7 +603,7 @@ function failedCouncilCost(
   } catch {
     // No JSON: judged by the status.
   }
-  return reply.status >= 400 && reply.status < 500 ? 0 : capUsd;
+  return failedCallUsd(reply.status, capUsd);
 }
 
 /**
@@ -779,6 +780,16 @@ export async function runCouncilEval(
           pair.judgeError = 'unreadable judge reply';
         }
       } else {
+        const booked = failedCallUsd(
+          judged.status,
+          deps.estimate(
+            settings.judge,
+            judgeInputTokens(q.text),
+            settings.judgeMaxTokens,
+          ),
+        );
+        spent += booked;
+        result.judgeCostUsd += booked;
         pair.judgeError = `judge HTTP ${judged.status}`;
       }
       result.pairs.push(pair);

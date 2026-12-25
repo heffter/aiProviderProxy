@@ -185,6 +185,8 @@ describe('POST /api/council', () => {
     const res = await ask({ question: 'Q?' });
     expect(res.status).toBe(422);
     expect(res.body).toContain('no price');
+    // Nothing was asked, so nothing was spent (Task 146).
+    expect(JSON.parse(res.body)).toMatchObject({ costUsd: 0 });
     expect(requests).toHaveLength(0);
   });
 

@@ -28,6 +28,7 @@
  * real run needs an approved amount it stops before passing.
  */
 
+import { failedCallUsd } from './failed-call.js';
 import { requestedCacheWrite } from '../budget/liability.js';
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -751,6 +752,16 @@ export async function runReplay(
           JUDGE_INPUT_TOKENS,
           judgeTokens(settings),
         ) ?? Infinity);
+      /** What the candidate's call may cost; the calibration makes none. */
+      const answerEstimate = (): number | undefined =>
+        calibrating
+          ? 0
+          : deps.estimate(
+              model,
+              turn.inputTokens,
+              settings.maxTokens,
+              requestedCacheWrite(turn.request),
+            );
       if (spent + worst > approved) {
         stopped = true;
         break;
@@ -771,6 +782,7 @@ export async function runReplay(
           status: res.status,
           toolProblems: [],
         });
+        spent += failedCallUsd(res.status, answerEstimate());
         deps.progress?.(`${model} ${turn.id}: HTTP ${res.status}`);
         continue;
       }
@@ -787,19 +799,13 @@ export async function runReplay(
           status: res.status,
           toolProblems: [],
         });
+        // Answered but unreadable: the call was likely billed.
+        spent += answerEstimate() ?? 0;
         continue;
       }
       const answer = answerOf(parsed) ?? { text: '', toolCalls: [] };
       const costUsd = calibrating ? 0 : deps.price(model, parsed.usage ?? {});
-      spent +=
-        costUsd ??
-        deps.estimate(
-          model,
-          turn.inputTokens,
-          settings.maxTokens,
-          requestedCacheWrite(turn.request),
-        ) ??
-        0;
+      spent += costUsd ?? answerEstimate() ?? 0;
       const referenceSize = answerSize(turn.reference);
       const result: TurnResult = {
         turn: turn.id,
@@ -868,6 +874,14 @@ export async function runReplay(
           result.judgeError = 'unreadable judge reply';
         }
       } else {
+        spent += failedCallUsd(
+          judged.status,
+          deps.estimate(
+            settings.judge,
+            JUDGE_INPUT_TOKENS,
+            judgeTokens(settings),
+          ),
+        );
         result.judgeError = `judge HTTP ${judged.status}`;
       }
       results.push(result);

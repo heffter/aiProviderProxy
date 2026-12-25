@@ -158,6 +158,25 @@ describe('ledger spend per provider', () => {
   });
 });
 
+describe('a call released by hand (Task 146)', () => {
+  it('counts at the cost that was given for it', async () => {
+    const ledger = await ledgerWith([
+      { id: 'a', provider: 'together', now: 1000, actual: 1 },
+      { id: 'b', provider: 'together', now: 2000 },
+      { id: 'c', provider: 'together', now: 2000 },
+    ]);
+    const audit = { reason: 'checked', actor: 'me' };
+    await ledger.manualRelease('b', { ...audit, actualUsd: 0.25 }, 3000);
+    await ledger.manualRelease('c', audit, 3000);
+    expect(ledger.spendByProvider(0).together).toEqual({
+      spentUsd: 1.25,
+      uncertainUsd: 0,
+      unpricedCalls: 0,
+    });
+    expect(ledger.oldestCall()).toBe(1000);
+  });
+});
+
 describe('aipp balance rows', () => {
   it('uses live where it can and estimates elsewhere', async () => {
     const ledger = await ledgerWith([
@@ -234,6 +253,6 @@ describe('aipp balance rows', () => {
     });
     expect(text).toContain('~$39.00 left');
     expect(text).toContain('3 call(s) without a known price');
-    expect(text).toContain('no longer reach back to 2026-12-01');
+    expect(text).toContain('the first call on record is of 2026-12-05');
   });
 });

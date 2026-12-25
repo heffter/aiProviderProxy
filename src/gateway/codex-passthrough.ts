@@ -135,6 +135,9 @@ export function codexAccount(accountId: string): string {
     .slice(0, 16);
 }
 
+/** From this use on a window counts as the one that was reached. */
+const FULL_WINDOW = 0.98;
+
 /**
  * Parse Codex's plan-window response headers into a snapshot, or undefined
  * when there are none. `primary` and `secondary` are the two windows; their
@@ -167,18 +170,12 @@ export function parseCodexHeaders(
   }
   const reached = first(headers['x-codex-rate-limit-reached-type']);
   if (reached) {
-    // One window is used up, not both (Task 146): the one that is named, those
-    // that are full, else the fullest.
+    // One window is used up, not both (Task 146): the one that is named, else
+    // those that are full or nearly. With neither it is another limit, such as
+    // the credits of a workspace, and only the plan as a whole is stopped.
     const named = windows.filter((w) => reached.includes(w.name ?? '-'));
-    const full = windows.filter((w) => w.utilization >= 1);
-    const fullest = windows.reduce((a, b) =>
-      b.utilization > a.utilization ? b : a,
-    );
-    for (const w of named.length > 0
-      ? named
-      : full.length > 0
-        ? full
-        : [fullest]) {
+    const full = windows.filter((w) => w.utilization >= FULL_WINDOW);
+    for (const w of named.length > 0 ? named : full) {
       w.status = 'rejected';
     }
   }
@@ -188,6 +185,7 @@ export function parseCodexHeaders(
     account,
     provider: 'openai',
     observedAt: now,
+    ...(reached ? { status: 'rejected' } : {}),
     ...(limit ? { representativeClaim: limit } : {}),
     windows,
   };

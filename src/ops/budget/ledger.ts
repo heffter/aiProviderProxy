@@ -879,6 +879,14 @@ export class SqliteLedgerStore implements LedgerStore {
     return out;
   }
 
+  /** When the oldest call still on record was made; undefined without any. */
+  oldestCall(): number | undefined {
+    const row = this.db
+      .prepare('SELECT MIN(created_at) AS at FROM reservations')
+      .get() as { at: number | null } | undefined;
+    return row?.at ?? undefined;
+  }
+
   async listOpen(): Promise<Reservation[]> {
     return guarded(() =>
       (

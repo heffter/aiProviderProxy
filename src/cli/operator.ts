@@ -598,6 +598,8 @@ export interface ExplainAdmission {
   totals?: WindowTotals;
   /** Estimated liability per hop index; undefined when unpriced. */
   liability: Array<number | undefined>;
+  /** Per hop index: blocked for want of a price (`refusesUnpriced`). */
+  refused?: boolean[];
 }
 
 /**
@@ -722,13 +724,12 @@ export function explainReport(
       lines.push(
         `   admission: not applied (${b.enabled ? 'subscription traffic' : 'budget disabled'})`,
       );
-    } else if (liability === undefined) {
+    } else if (admission.refused?.[i]) {
       lines.push(
-        b.unpriced.action === 'refuse' &&
-          !b.unpriced.freeProviders.includes(hop.provider)
-          ? '   admission: no price is known and budget.unpriced.action is "refuse" -> block'
-          : '   admission: unpriced model, admitted with no liability',
+        '   admission: no price is known for this model and budget.unpriced.action is "refuse" -> block',
       );
+    } else if (liability === undefined) {
+      lines.push('   admission: unpriced model, admitted with no liability');
     } else {
       const reasons: string[] = [];
       if (overPerRequest(liability, b.perRequestUsd)) {
@@ -817,6 +818,12 @@ export function shadowLines(r: ShadowReport): string[] {
     lines.push(
       `  API-key sessions: actual ${usd(r.apiActualUsd)}, would be ${usd(r.apiWouldBeUsd)}, ` +
         `saving ${usd(r.apiActualUsd - r.apiWouldBeUsd)}`,
+    );
+  }
+  if (r.beforePerModel > 0) {
+    lines.push(
+      `  NOTE: ${r.beforePerModel} decision(s) were logged before 2026-12-26, for the session's first request only;`,
+      '  what such a session asked of other models is not in these figures.',
     );
   }
   if (r.unpriced > 0) {

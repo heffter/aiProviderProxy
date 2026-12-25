@@ -242,7 +242,11 @@ export class ManagementApi {
     const contentOn = logging && this.mayReadContent(request.headers);
 
     if (path === '/api/summary') {
-      this.historySummarizer ??= new HistorySummarizer(historyPath);
+      this.historySummarizer ??= new HistorySummarizer(
+        historyPath,
+        undefined,
+        this.deps.config.budget.unpriced.freeProviders,
+      );
       return json(200, await this.historySummarizer.read());
     }
     if (path === '/api/runs') {

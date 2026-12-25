@@ -201,10 +201,14 @@ export async function cmdBalance(
         prepaidFor: (id) => providers[id]?.prepaid,
         spendSince: (since) => ledger?.spendByProvider(since) ?? {},
         recording: config.budget.enabled,
-        recordsSinceMs:
+        // Neither older rows, which are compacted, nor the time before budgets
+        // were first on are in the ledger.
+        recordsSinceMs: Math.max(
+          ledger?.oldestCall() ?? now.getTime(),
           now.getTime() -
-          Math.max(config.budget.retentionDays, MIN_RETENTION_DAYS) *
-            86_400_000,
+            Math.max(config.budget.retentionDays, MIN_RETENTION_DAYS) *
+              86_400_000,
+        ),
         // The budget's month (Task 146), so that both name the same spend.
         monthStartMs: Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1),
         fetchFn,

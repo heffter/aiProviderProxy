@@ -1388,6 +1388,7 @@ export class RoutePlanner {
         this.decideDynamic(raw, headers, requested, subscription);
       recorder.record({
         ts: new Date().toISOString(),
+        perModel: true,
         sessionId,
         surface: 'anthropic_messages',
         complexity,

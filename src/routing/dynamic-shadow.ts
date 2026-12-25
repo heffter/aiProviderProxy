@@ -48,6 +48,8 @@ export interface ShadowRecord {
    * `provider/model`, this session would move to on the same plan.
    */
   downshift?: string;
+  /** Decided per session and model asked for (Task 146). */
+  perModel?: true;
 }
 
 /** Options for {@link ShadowRecorder}. */
@@ -93,7 +95,8 @@ export class ShadowRecorder {
    */
   record(rec: ShadowRecord): void {
     if (this.seen.size >= this.maxSessions) {
-      this.seen.clear();
+      // The oldest goes, not all: those would be logged again.
+      this.seen.delete(this.seen.values().next().value as string);
     }
     this.seen.add(`${rec.sessionId}\n${rec.requested}`);
     // Best effort: shadow mode is an observation, not part of serving. The

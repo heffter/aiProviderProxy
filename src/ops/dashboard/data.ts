@@ -341,6 +341,8 @@ export class HistorySummarizer {
   constructor(
     private readonly path: string,
     private readonly chunkBytes = HISTORY_CHUNK_BYTES,
+    /** Providers that cost nothing (`budget.unpriced.freeProviders`). */
+    private readonly freeProviders: readonly string[] = [],
   ) {}
 
   /** The summary of every complete entry currently in the log. */
@@ -394,10 +396,11 @@ export class HistorySummarizer {
     const cost = e.costEstimateUsd ?? 0;
     s.totalCostUsd += cost;
     if (
-      e.success &&
       e.costEstimateUsd === undefined &&
-      e.credentialClass !== 'subscription' &&
-      e.outcome !== 'cache_hit'
+      (e.credentialClass === 'configured' || e.credentialClass === 'client') &&
+      !this.freeProviders.includes(e.provider) &&
+      // Unknown usage counts; none at all (refused, a cache hit) cost nothing.
+      (e.inputTokens !== 0 || e.outputTokens !== 0)
     ) {
       s.unpricedRequests += 1;
     }

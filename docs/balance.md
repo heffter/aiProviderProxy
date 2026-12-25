@@ -56,6 +56,8 @@ would send the key to a host other than the API.
 An estimate is the prepaid amount minus the spend in the budget's ledger, so it
 needs `budget.enabled`. While budgets are off nothing is recorded, and the line
 says so instead of showing the full amount (Task 146). The report adds "at most
-that" when calls without a known price are missing from the sum, or when the
-ledger no longer reaches back to `asOf`. "This month" is the UTC month, as for the
+that" when calls without a known price are missing from the sum, or when the first
+call on record is later than `asOf`: budgets were turned on later, or older rows
+were compacted. A time without budgets in between cannot be seen in the ledger;
+what was spent in it is missing without a note. "This month" is the UTC month, as for the
 budget.

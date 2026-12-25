@@ -5,6 +5,8 @@
  * Split out of `cli.ts` (Task 114); behaviour and output are unchanged.
  */
 
+import { refusesUnpriced } from '../../ops/budget/unpriced.js';
+import { priceAgeNote } from '../../ops/pricing/snapshot.js';
 import { resolveModel } from '../../models/index.js';
 import { configHome, loadConfig, redactError } from '../../config/index.js';
 import { dataFile, DATA_FILES } from '../../ops/index.js';
@@ -320,11 +322,23 @@ export async function cmdPolicyExplain(
         config.budget.unpriced,
       ),
     );
+    const age = priceAgeNote(snapshot, new Date());
+    if (age) {
+      io.err(age);
+    }
     return printReport(
       io,
       explainReport(explanation, {
         budget: config.budget,
         liability,
+        refused: explanation.hops.map((hop) =>
+          refusesUnpriced(
+            config.budget.unpriced,
+            snapshot,
+            hop.provider,
+            hop.model,
+          ),
+        ),
         ...(totals ? { totals } : {}),
       }),
     );

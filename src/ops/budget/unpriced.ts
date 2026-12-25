@@ -201,3 +201,25 @@ export function combineBasis(a: PriceBasis, b: PriceBasis): PriceBasis {
   };
   return rank[a] >= rank[b] ? a : b;
 }
+
+/**
+ * Whether a model must not be sent to for want of a price: the action is
+ * `refuse`, the provider is not a free one, and the snapshot has no input and
+ * output price for the model itself. The gateway and `aipp policy explain` both
+ * ask here (Task 146).
+ */
+export function refusesUnpriced(
+  settings: UnpricedSettings,
+  snapshot: PriceSnapshot | undefined,
+  provider: string,
+  model: string,
+): boolean {
+  if (
+    settings.action !== 'refuse' ||
+    settings.freeProviders.includes(provider)
+  ) {
+    return false;
+  }
+  const own = snapshot ? ratesFor(snapshot, provider, model) : undefined;
+  return own?.input === undefined || own.output === undefined;
+}

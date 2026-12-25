@@ -192,6 +192,16 @@ export function snapshotFromRateCards(
   };
 }
 
+/** A line that says a report used expired prices, or undefined (Task 146). */
+export function priceAgeNote(
+  snapshot: PriceSnapshot | undefined,
+  now: Date,
+): string | undefined {
+  return snapshot && isStale(snapshot, now)
+    ? `NOTE: these prices expired; they were fetched ${snapshot.fetchedAt}.`
+    : undefined;
+}
+
 /**
  * Price the `usage` of an Anthropic message the gateway answered with, whatever
  * provider served it (Task 146). In that shape the input leaves cached tokens

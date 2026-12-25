@@ -327,6 +327,7 @@ export async function runCouncil(
     if (usd === undefined) {
       throw new CouncilError(
         `${model} has no price, so the council cannot keep to its cap`,
+        spent,
       );
     }
     return usd;

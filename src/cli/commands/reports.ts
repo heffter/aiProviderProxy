@@ -39,7 +39,7 @@ import {
   overflowLines,
   readOverflowAttempts,
 } from '../../ops/overflow/report.js';
-import { isStale } from '../../ops/pricing/snapshot.js';
+import { priceAgeNote } from '../../ops/pricing/snapshot.js';
 import {
   BURN_FILE,
   WINDOWS_FILE,
@@ -105,6 +105,10 @@ export async function cmdWindowBurn(
     path: dataFile('pricing-snapshot.json'),
   });
   pricing.load();
+  const age = priceAgeNote(pricing.current(), new Date());
+  if (age) {
+    io.out(age);
+  }
   for (const line of burnReportLines(
     summarizeBurn(attribute(intervals, requests, pricing.current())),
   )) {
@@ -202,6 +206,7 @@ export async function cmdSavings(
         JSON.stringify({
           days,
           pricesAvailable: snapshot !== undefined,
+          pricesExpired: priceAgeNote(snapshot, new Date()) !== undefined,
           ...report,
           ...(shadow ? { shadow } : {}),
         }),
@@ -213,10 +218,9 @@ export async function cmdSavings(
       top,
       priced: snapshot !== undefined,
     });
-    if (snapshot && isStale(snapshot, new Date())) {
-      printed.lines.push(
-        `NOTE: these prices expired; they were fetched ${snapshot.fetchedAt}.`,
-      );
+    const age = priceAgeNote(snapshot, new Date());
+    if (age) {
+      printed.lines.push(age);
     }
     if (shadow) {
       printed.lines.push(...shadowLines(shadow));

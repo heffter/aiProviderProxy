@@ -710,17 +710,17 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
   - `aipp savings` prices cache writes as input for a provider without a price
     for them, instead of leaving most Claude requests out. The shadow report
     counts only the requests for the model a decision is about, and shadow mode
-    decides when live mode would.
+    decides when live mode would. Lines logged before are marked in the report.
   - `aipp window-burn` leaves the readings of a ChatGPT plan out.
   - Cache health, the per-minute token limits of providers and the metric
     `aipp_tokens_total` count cached tokens once.
   - `aipp balance` gives no estimate while budgets are off, counts costs entered
     by `budget release --actual`, and uses the UTC month like the budget.
   - `aipp policy replay` names the rules it cannot test; `policy explain` knows
-    the monthly ceiling and `budget.unpriced`.
+    the monthly ceiling and says when `budget.unpriced` blocks a model.
   - `council-eval` recommends nothing on fewer than 20 judged answers, and books
     a council that failed after it was paid for.
-  - Budget alerts cover the monthly ceiling. The dashboard says how many paid
+  - Budget alerts cover the monthly ceiling, each threshold once a month. The dashboard says how many paid
     requests have no price. A full ChatGPT window no longer marks the other one.
     The status line says when its reading is old.
 - Second review (2026-12-25, Task 145):

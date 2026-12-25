@@ -60,7 +60,7 @@ export function dashboardHtml(): string {
 <h2>Sessions</h2>
 <table><thead><tr><th>last request</th><th>session</th><th>requests</th><th>models</th><th>tokens in/out</th><th>cost</th><th>key</th></tr></thead><tbody id="sessions"></tbody></table>
 <h2>Recent requests <label class="l"><input type="checkbox" id="live" /> live tail</label></h2>
-<table id="runs"><thead><tr><th>time</th><th>provider</th><th>model</th><th>outcome</th><th>tokens</th><th>cost</th></tr></thead><tbody></tbody></table>
+<p class="l">Costs in the tables are of requests with a known price.</p><table id="runs"><thead><tr><th>time</th><th>provider</th><th>model</th><th>outcome</th><th>tokens</th><th>cost</th></tr></thead><tbody></tbody></table>
 <div id="detail"></div>
 <script>
 async function j(u){ const r = await fetch(u); if(!r.ok) throw new Error(u+': '+r.status); return r.json(); }
@@ -282,11 +282,11 @@ async function refresh(){
         // Task 116: where the window is heading, from the gateway's forecast.
         const f = (s.forecast || [])[i] || {};
         const span = function(ms){ const m = Math.max(0, Math.round(ms/60000)); return m >= 1440 ? Math.floor(m/1440)+'d '+Math.floor(m%1440/60)+'h' : m >= 60 ? Math.floor(m/60)+'h '+(m%60)+'m' : m+'m'; };
-        const heading = f.state === 'runs-out' ? 'runs out in about '+span(f.exhaustsAt-Date.now()) :
+        const heading = f.state === 'runs-out' ? (f.exhaustsAt <= Date.now() ? 'may be used up by now' : 'runs out in about '+span(f.exhaustsAt-Date.now())) :
           f.state === 'holds' ? 'about '+Math.round(f.projectedAtReset*100)+'% at reset' :
           f.state === 'exhausted' ? 'used up' :
           f.state === 'reset' ? 'has reset since this reading' : '';
-        const bad = p >= warnAt || f.state === 'runs-out' || f.state === 'exhausted';
+        const bad = f.state !== 'reset' && (p >= warnAt || f.state === 'runs-out' || f.state === 'exhausted');
         return '<div class="card"><div class="n '+(bad?'bad':'ok')+'">'+p+'%</div><div class="l">'+esc(x.window)+' window, '+(f.state === 'reset' ? heading : left+(heading ? ', '+heading : ''))+'</div></div>';
       }).join(''); }).join('');
     // Task 118: the share of each session's prompt read from cache.

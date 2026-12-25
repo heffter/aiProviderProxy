@@ -179,8 +179,8 @@ export interface BalanceRow {
   monthSpentUsd: number | undefined;
   /** Calls since the prepaid date whose cost is not known. */
   unpricedCalls?: number;
-  /** The records do not reach back to the prepaid date. */
-  recordsStartLater?: boolean;
+  /** The day the records begin, when that is after the prepaid date. */
+  recordsStart?: string;
 }
 
 function money(n: number, currency = 'USD'): string {
@@ -220,9 +220,9 @@ export function balanceReportLines(rows: BalanceRow[]): string[] {
           `${' '.repeat(width)}  at most that: ${row.unpricedCalls} call(s) without a known price are not in it`,
         );
       }
-      if (row.recordsStartLater) {
+      if (row.recordsStart) {
         lines.push(
-          `${' '.repeat(width)}  at most that: aipp's records no longer reach back to ${e.asOf} (budget.retentionDays)`,
+          `${' '.repeat(width)}  at most that: the first call on record is of ${row.recordsStart}; what aipp spent before it is not in this sum`,
         );
       }
     } else if (row.monthSpentUsd === undefined) {
@@ -238,7 +238,7 @@ export function balanceReportLines(rows: BalanceRow[]): string[] {
   if (rows.some((r) => r.estimate)) {
     lines.push(
       '',
-      '~ estimates count only spend made through aipp since the prepaid date.',
+      '~ estimates count only spend made through aipp since the prepaid date, while budgets were on.',
     );
   }
   return lines;
@@ -303,7 +303,11 @@ export async function collectBalances(
         };
         row.estimate = estimateBalance(prepaid, spend);
         row.unpricedCalls = spend.unpricedCalls ?? 0;
-        row.recordsStartLater = since < input.recordsSinceMs;
+        if (since < input.recordsSinceMs) {
+          row.recordsStart = new Date(input.recordsSinceMs)
+            .toISOString()
+            .slice(0, 10);
+        }
       }
       return row;
     }),

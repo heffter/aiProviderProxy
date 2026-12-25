@@ -20,11 +20,7 @@ import type Database from 'better-sqlite3';
 import { applySqlitePragmas, openDb, pingDb } from '../sqlite.js';
 import { dataFile } from '../trackers/paths.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
-import {
-  priceUsage,
-  ratesFor,
-  type PriceSnapshot,
-} from '../pricing/snapshot.js';
+import { priceUsage, type PriceSnapshot } from '../pricing/snapshot.js';
 import type { PricingStats, PriceSource } from '../pricing/store.js';
 import {
   assessLiability,
@@ -35,6 +31,7 @@ import {
   combineBasis,
   DEFAULT_UNPRICED_SETTINGS,
   priceWithFallback,
+  refusesUnpriced,
   type PriceBasis,
   type PricedUsage,
   type UnpricedSettings,
@@ -449,11 +446,6 @@ export class BudgetManager {
     );
     this.compactIfDue();
     this.refreshWindows();
-    // Reached before this start: told then. A month lasts long, and every
-    // restart in it would say so again.
-    for (const threshold of this.newMonthlyThresholds()) {
-      this.firedThresholds.add(`${this.monthKey()}:${threshold}`);
-    }
     const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
     if (heartbeatMs > 0) {
       this.timer = setInterval(() => this.maintain(), heartbeatMs);
@@ -652,8 +644,13 @@ export class BudgetManager {
     );
   }
 
-  private monthKey(): string {
-    return this.dailyKey.slice(0, 'YYYY-MM'.length);
+  /**
+   * The ledger counter that says a monthly threshold was told (Task 146). In
+   * the ledger, as a month outlives a day's memory and a restart; with the
+   * ceiling, as another ceiling makes it another warning.
+   */
+  private monthlyAlertName(threshold: number): string {
+    return `monthly_alert:${this.monthlyLimit}:${threshold}`;
   }
 
   private monthlyPercent(): number {
@@ -670,7 +667,11 @@ export class BudgetManager {
     const percent = this.monthlyPercent();
     return this.config.alertThresholds.filter(
       (t) =>
-        percent >= t && !this.firedThresholds.has(`${this.monthKey()}:${t}`),
+        percent >= t &&
+        this.ledgerStore.counterForMonth(
+          this.monthlyAlertName(t),
+          this.dailyKey,
+        ) === 0,
     );
   }
 
@@ -763,17 +764,16 @@ export class BudgetManager {
    * priced model that only lacks a cache price is sent.
    */
   refusesUnpriced(provider: string, model: string): boolean {
-    if (
-      !this.config.enabled ||
-      this.unpriced.action !== 'refuse' ||
-      this.unpriced.freeProviders.includes(provider)
-    ) {
+    if (!this.config.enabled) {
       return false;
     }
     this.pricing?.refreshIfExpired();
-    const snapshot = this.pricing?.current();
-    const own = snapshot ? ratesFor(snapshot, provider, model) : undefined;
-    return own?.input === undefined || own.output === undefined;
+    return refusesUnpriced(
+      this.unpriced,
+      this.pricing?.current(),
+      provider,
+      model,
+    );
   }
 
   /** Commit the dispatch intent before sending (Task 36). */
@@ -888,16 +888,23 @@ export class BudgetManager {
           this.markThresholdFired(threshold);
         }
       }
-      for (const threshold of this.newMonthlyThresholds()) {
+      // The highest one reached; those below it are told with it.
+      const due = this.newMonthlyThresholds();
+      if (due.length > 0) {
         const sent = this.alerts.fireThreshold(
-          threshold,
+          Math.max(...due),
           this.monthlyPercent(),
           this.monthlyCache,
           this.monthlyLimit,
           'monthly',
         );
         if (sent !== null && sent !== undefined) {
-          this.firedThresholds.add(`${this.monthKey()}:${threshold}`);
+          for (const threshold of due) {
+            this.ledgerStore.bumpCounter(
+              this.monthlyAlertName(threshold),
+              this.dailyKey,
+            );
+          }
         }
       }
     } catch {

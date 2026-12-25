@@ -10,7 +10,11 @@ import { loadConfig, redactError } from '../../config/index.js';
 import { dataFile } from '../../ops/index.js';
 import type { Config } from '../../config/index.js';
 import { existsSync, writeFileSync } from 'node:fs';
-import { priceMessagesUsage, ratesFor } from '../../ops/pricing/snapshot.js';
+import {
+  priceAgeNote,
+  priceMessagesUsage,
+  ratesFor,
+} from '../../ops/pricing/snapshot.js';
 import { PriceSnapshotStore } from '../../ops/pricing/store.js';
 import { PRODUCT_VERSION } from '../../identity.js';
 import { homedir } from 'node:os';
@@ -95,7 +99,7 @@ export async function cmdMcp(
  * Prices for the evaluation commands (replay-eval, council-eval): the worst
  * case of a call and the cost of a usage record, from the price snapshot.
  */
-function evalPricing(): {
+function evalPricing(io: CliIO): {
   estimate: (
     model: string,
     input: number,
@@ -112,6 +116,10 @@ function evalPricing(): {
   });
   store.load();
   const snapshot = store.current();
+  const age = priceAgeNote(snapshot, new Date());
+  if (age) {
+    io.err(age);
+  }
   const providerOf = (model: string): string =>
     resolveModel(model)?.provider ?? familyOf(model);
   return {
@@ -294,7 +302,7 @@ export async function cmdReplayEval(
     );
     return 1;
   }
-  const { estimate, price } = evalPricing();
+  const { estimate, price } = evalPricing(io);
   const gate = projectGate(config, flagValue(args, '--project'));
   const turns = await selectTurns(historyFile, {
     limit,
@@ -433,7 +441,7 @@ export async function cmdCouncilEval(
     config.council.maxCostUsd,
     capRaw === undefined ? Infinity : Number(capRaw),
   );
-  const { estimate, price } = evalPricing();
+  const { estimate, price } = evalPricing(io);
   const gate = projectGate(config, flagValue(args, '--project'));
   const questions = await selectHardQuestions(
     source === 'history'
