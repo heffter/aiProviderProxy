@@ -657,11 +657,26 @@ describe('aipp stop', () => {
     expect(res.out).toContain('cutting 2 running request(s)');
   });
 
+  it('is not fooled by another program with the old process id (Task 143)', async () => {
+    writeControlFile(home, record());
+    const res = await stop([], {
+      alive: () => true,
+      fetch: (async () => {
+        throw new Error('connect ECONNREFUSED');
+      }) as unknown as typeof fetch,
+      sleep: async () => {
+        throw new Error('it waited');
+      },
+    });
+    expect(res.code).toBe(1);
+  });
+
   it('waits for a gateway that is already stopping', async () => {
     writeControlFile(home, record());
     let polls = 0;
     const res = await stop([], {
       alive: () => true,
+      locked: async () => true,
       fetch: (async () => {
         throw new Error('connect ECONNREFUSED');
       }) as unknown as typeof fetch,

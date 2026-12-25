@@ -293,6 +293,16 @@ export function stripLocalKey(
   return out;
 }
 
+/** Whether a valid key of this directory has a budget. */
+export function hasBudgetedKey(home: string): boolean {
+  try {
+    return readLocalKeys(home).some((k) => !k.revokedAt && isBudgeted(k));
+  } catch {
+    // A damaged file is reported by the gate.
+    return false;
+  }
+}
+
 /** What presenting (or not presenting) a key amounts to. */
 export type KeyReading =
   | { kind: 'none' }
@@ -304,6 +314,15 @@ export type KeyReading =
 export interface KeySpendView {
   /** API spend of a label in the UTC day and month of `now`, USD. */
   spent(label: string, now: number): { dailyUsd: number; monthlyUsd: number };
+  /** Hold the estimated cost of a hop about to be sent (Task 143). */
+  reserve?(attemptId: string, label: string, usd: number | undefined): void;
+  /** Drop it again: the hop was not sent, or has ended. */
+  release?(attemptId: string | undefined): number | undefined;
+}
+
+/** Whether a key's spend is limited. */
+export function isBudgeted(record: LocalKeyRecord): boolean {
+  return record.dailyUsd !== undefined || record.monthlyUsd !== undefined;
 }
 
 /** Why a request is refused for its key, and with which status. */
@@ -329,10 +348,12 @@ export class LocalKeyGate {
   constructor(
     private readonly home: string,
     private readonly spend?: KeySpendView,
-    options: {
+    private readonly options: {
       now?: () => number;
       recheckMs?: number;
       warn?: (message: string) => void;
+      /** Whether requests can be priced now; assumed when omitted. */
+      canPrice?: () => boolean;
     } = {},
   ) {
     this.now = options.now ?? Date.now;
@@ -404,6 +425,22 @@ export class LocalKeyGate {
       : { kind: 'ok', record };
   }
 
+  /** Hold a hop's estimated cost against its key's budget (Task 143). */
+  reserve(
+    record: LocalKeyRecord,
+    attemptId: string,
+    usd: number | undefined,
+  ): void {
+    if (isBudgeted(record)) {
+      this.spend?.reserve?.(attemptId, record.label, usd);
+    }
+  }
+
+  /** Drop the reservation of a hop that was not sent after all. */
+  release(attemptId: string): void {
+    this.spend?.release?.(attemptId);
+  }
+
   /**
    * Whether a request may go on without a valid key.
    *
@@ -461,11 +498,21 @@ export class LocalKeyGate {
         };
       }
     }
-    if (
-      !this.spend ||
-      (record.dailyUsd === undefined && record.monthlyUsd === undefined)
-    ) {
+    if (!this.spend || !isBudgeted(record)) {
       return undefined;
+    }
+    // Task 143: without prices every request seems to cost nothing, and the
+    // budget would hold nobody back.
+    if (this.options.canPrice && !this.options.canPrice()) {
+      return {
+        status: 429,
+        kind: 'budget',
+        message:
+          `the key "${record.label}" has a budget, and aipp has no prices to ` +
+          'hold it to: restart the gateway so that it loads them from ' +
+          'Tokemetry, or set budget.unpriced.inputUsdPerMTok and ' +
+          'outputUsdPerMTok',
+      };
     }
     const spent = this.spend.spent(record.label, this.now());
     const over = (

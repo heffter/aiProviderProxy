@@ -16,6 +16,7 @@
  * provider and window. Pushing never blocks or fails a request.
  */
 
+import { EXPORT_TIMEOUT_MS } from './batcher.js';
 import type { Transport } from '../../providers/types.js';
 import type { WindowSnapshot } from '../../ops/subscription/windows.js';
 
@@ -195,7 +196,7 @@ export class TokemetryLimitPusher {
     let status: number;
     let reply = '';
     try {
-      const res = await this.deps.transport({
+      const request = {
         url: this.cfg.endpoint,
         method: 'POST',
         headers: {
@@ -209,6 +210,9 @@ export class TokemetryLimitPusher {
           schema_version: 2,
           snapshots: batch.map(([, r]) => r),
         }),
+      };
+      const res = await this.deps.transport(request, {
+        signal: AbortSignal.timeout(EXPORT_TIMEOUT_MS),
       });
       status = res.status;
       reply = res.body ?? '';

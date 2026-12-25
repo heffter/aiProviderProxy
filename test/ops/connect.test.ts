@@ -309,6 +309,31 @@ describe('connect codex', () => {
     expect(readFileSync(file, 'utf8')).toBe(plain);
   });
 
+  it('restores the original after a reconnect to a new address (Task 143)', () => {
+    const file = codexConfigFile(paths);
+    const plain = 'model = "gpt-5.5"\n';
+    write(file, plain);
+    connectCodex(paths, URL);
+    connectCodex(paths, 'http://127.0.0.1:4200');
+    disconnectCodex(paths);
+    expect(readFileSync(file, 'utf8')).toBe(plain);
+  });
+
+  it('undoes what the other login wrote before it connects (Task 143)', () => {
+    const auth = join(paths.home, '.codex', 'auth.json');
+    const file = codexConfigFile(paths);
+    write(file, config);
+    connectCodex(paths, URL);
+    write(auth, '{"auth_mode":"chatgpt"}');
+    connectCodex(paths, URL);
+    expect(readFileSync(file, 'utf8')).not.toContain('"aipp"');
+    write(auth, '{"auth_mode":"apikey"}');
+    connectCodex(paths, URL);
+    expect(readFileSync(file, 'utf8')).not.toContain('openai_base_url');
+    disconnectCodex(paths);
+    expect(readFileSync(file, 'utf8')).toBe(config);
+  });
+
   it('keeps Windows line endings', () => {
     const file = codexConfigFile(paths);
     write(file, 'model = "gpt-5.5"\r\n');

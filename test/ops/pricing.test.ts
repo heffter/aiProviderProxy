@@ -21,6 +21,7 @@ import {
   fetchTokemetryPricing,
   type PricingFetch,
 } from '../../src/ops/pricing/store.js';
+import { uncachedInputTokens } from '../../src/lifecycle/usage-event.js';
 import { inOut, rateCard, snapshotOf } from './pricing-fixture.js';
 
 const NOW = new Date('2026-07-26T12:00:00.000Z');
@@ -82,9 +83,44 @@ describe('snapshotFromRateCards', () => {
       }),
       rateCard('openai', 'gpt-4o', 'input_token', 99, { currency: 'EUR' }),
       rateCard('openai', 'gpt-4o', 'web_search_request', 99),
+      ...inOut('openai', 'base', 1, 2),
     ]);
-    expect(s.models).toEqual({});
+    expect(s.models).toEqual({ 'openai/base': { input: 1e-6, output: 2e-6 } });
   });
+
+  it('takes a list that prices nothing for a failed answer (Task 143)', async () => {
+    const opts = { now: NOW, ttlMs: 1, activeOn: '2026-07-26' };
+    expect(() => snapshotFromRateCards([], opts)).toThrow(/no model/);
+    expect(() =>
+      snapshotFromRateCards([rateCard('x', 'y', 'input_token', 1)], opts),
+    ).toThrow(/no model/);
+    // Good prices stay when the next answer is empty.
+    const answers = [
+      () => snapshotOf(inOut('openai', 'm', 1, 2)),
+      () => snapshotFromRateCards([], opts),
+    ];
+    const store = new PriceSnapshotStore({
+      now: () => NOW,
+      fetchSnapshot: async () => answers.shift()!(),
+    });
+    await store.refresh();
+    await store.refresh();
+    expect(store.current()?.models['openai/m']).toBeDefined();
+    expect(store.stats().lastError).toMatch(/no model/);
+  });
+
+  it.each([
+    ['anthropic', 'claude-opus-5-5', 50_000],
+    ['vertex', 'claude-opus-5-5', 50_000],
+    ['bedrock', 'us.anthropic.claude-opus-5-5', 50_000],
+    ['bedrock', 'us.amazon.ergo-1.0', 0],
+    ['openai', 'gpt-5.5', 0],
+  ])(
+    'counts fresh input of %s %s as %i (Task 143)',
+    (provider, model, fresh) => {
+      expect(uncachedInputTokens(provider, model, 50_000, 100_000)).toBe(fresh);
+    },
+  );
 
   it('rejects a body that is not the documented shape', () => {
     const opts = { now: NOW, ttlMs: 1, activeOn: '2026-07-26' };
@@ -308,7 +344,7 @@ describe('PriceSnapshotStore', () => {
       now: () => clock,
       fetchSnapshot: async () => {
         fetches += 1;
-        return snapshotOf([], clock);
+        return snapshotOf(inOut('openai', 'm', 1, 1), clock);
       },
     });
     store.refreshIfExpired();

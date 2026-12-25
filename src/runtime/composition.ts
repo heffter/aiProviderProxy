@@ -76,7 +76,7 @@ import {
   type ProviderLimits,
 } from '../ops/limits/provider-limits.js';
 import { SHADOW_FILE, ShadowRecorder } from '../routing/dynamic-shadow.js';
-import { LocalKeyGate } from '../clients/local-keys.js';
+import { LocalKeyGate, hasBudgetedKey } from '../clients/local-keys.js';
 import { LocalKeySpend, LocalKeySpendSink } from '../clients/key-spend.js';
 import {
   newControlToken,
@@ -175,6 +175,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * usage (Task 105). They need milliseconds; this only bounds a stuck one.
  */
 const SHUTDOWN_SETTLE_MS = 5_000;
+
+/** How long a stop waits for a running prune of the logs, ms. */
+const PRUNE_WAIT_MS = 120_000;
+
+/** How long a stop waits for the last export; what is left goes later, ms. */
+const FINAL_EXPORT_MS = 20_000;
 
 /** Path (under the base URL) of the Tokemetry v2 ingest endpoint. */
 const INGEST_PATH = '/api/v2/ingest/events';
@@ -426,6 +432,20 @@ export function createGatewayRuntime(
       ),
     ).then(() => undefined);
   const pruneNow = (): void => {
+    // Task 143: the small databases grew for ever. They follow the logs'
+    // retention; what a user stored in memory (mesh atoms) is not touched.
+    const oldest = now() - config.logs.retentionDays * DAY_MS;
+    for (const [name, store] of [
+      ['sessions', sessionsSink],
+      ['traces', tracesSink],
+      ['mesh', mesh],
+    ] as const) {
+      try {
+        store?.prune(oldest);
+      } catch (err) {
+        warn(`${name}: prune failed: ${String(err)}`);
+      }
+    }
     const run = Promise.all([pruneHistoryNow(), pruneLogs()]);
     pruning = run;
     void run.finally(() => {
@@ -487,11 +507,16 @@ export function createGatewayRuntime(
     warn(`models: ${problem.message}`);
   }
   let pricing: PriceSnapshotStore | undefined;
+  // Task 143: a key's budget is held to these prices. A key made later finds
+  // none, and its gate then says so instead of letting everything through.
+  const keyBudgetsOn =
+    config.server.localKeys.mode !== 'off' && hasBudgetedKey(home);
   if (
     config.budget.useTokemetryPricing &&
     (config.budget.enabled ||
       anomalyOn ||
       limitBudgetsOn ||
+      keyBudgetsOn ||
       // The conformance probe bounds a run's cost from these prices.
       config.conformance.targets.length > 0 ||
       config.routing.dynamic.mode !== 'off')
@@ -715,6 +740,7 @@ export function createGatewayRuntime(
       limits: limitedProviders,
       file: dataFile(PROVIDER_LIMITS_FILE, home),
       now,
+      warn,
       // With the fallback price (Task 102), as the budget books it.
       price: (event) =>
         estimateEventCost(event, pricing?.current(), config.budget.unpriced),
@@ -756,7 +782,14 @@ export function createGatewayRuntime(
       now,
     ),
   );
-  const localKeys = new LocalKeyGate(home, keySpend, { now, warn });
+  const localKeys = new LocalKeyGate(home, keySpend, {
+    now,
+    warn,
+    canPrice: () =>
+      pricing?.current() !== undefined ||
+      (config.budget.unpriced.inputUsdPerMTok !== undefined &&
+        config.budget.unpriced.outputUsdPerMTok !== undefined),
+  });
 
   // --- Live overflow spend (Task 73, live mode only) ------------------------
   let overflowSpend: OverflowSpend | undefined;
@@ -764,6 +797,7 @@ export function createGatewayRuntime(
     overflowSpend = new OverflowSpend({
       file: dataFile(OVERFLOW_SPEND_FILE, home),
       now,
+      warn,
       // With the fallback price (Task 102): an overflow model the snapshot
       // does not know still counts against the overflow cap.
       price: (event) =>
@@ -1129,6 +1163,13 @@ export function createGatewayRuntime(
         }
       },
     },
+    estimateHop: (hop) =>
+      estimateLiability(
+        pricing?.current(),
+        hop,
+        config.budget.admission,
+        config.budget.unpriced,
+      ),
     ...(overflowSpend
       ? {
           overflowSpend,
@@ -1420,6 +1461,21 @@ export function createGatewayRuntime(
     gateway.close();
   };
 
+  /** Wait for work, but no longer than `ms`: a stop must end. */
+  const within = async (
+    ms: number,
+    work: Promise<unknown> | undefined,
+  ): Promise<void> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      work,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ms);
+      }),
+    ]);
+    clearTimeout(timer);
+  };
+
   const shutDown = async (): Promise<void> => {
     // 1. Stop accepting new work, then let running requests finish.
     proxy?.stopAccepting();
@@ -1435,13 +1491,15 @@ export function createGatewayRuntime(
     if (pruneTimer) {
       clearInterval(pruneTimer);
     }
-    conformance?.close();
+    // A probe under way ends after its current request (Task 143): its usage
+    // must be recorded before the stores close.
+    await within(SHUTDOWN_SETTLE_MS, conformance?.close());
     configWatcher?.stop();
     // A running prune finishes its rewrite before the sinks drain; it can
     // take a minute on a large log, so say why shutdown waits.
     if (pruning) {
       warn('history: waiting for the running prune to finish before exit');
-      await pruning;
+      await within(PRUNE_WAIT_MS, pruning);
     }
     // 3. Drain in-flight sink queues so buffered events are persisted, then
     //    the logs that are not sinks (Task 113).
@@ -1453,13 +1511,13 @@ export function createGatewayRuntime(
     // 4. Final Tokemetry flush so committed events export before exit.
     if (batcher) {
       try {
-        await batcher.flushOnce();
+        await within(FINAL_EXPORT_MS, batcher.flushOnce());
       } catch (err) {
         warn(`tokemetry: final flush failed: ${String(err)}`);
       }
     }
     // Last window readings for Tokemetry (Task 67.3); never throws.
-    await limitPusher?.flush();
+    await within(FINAL_EXPORT_MS, limitPusher?.flush());
     // 5. Close every SQLite-backed component (outbox, budget, cache, mesh,
     //    sessions, traces, alerts).
     for (const c of closables) {

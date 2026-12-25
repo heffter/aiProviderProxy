@@ -15,6 +15,8 @@
  */
 
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { Reservations, costOrHeld } from '../budget/reservations.js';
+import { setAside } from '../trackers/damaged.js';
 import type { UsageEventSink } from '../../lifecycle/event-sinks.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
 
@@ -55,6 +57,8 @@ export interface LimitCheck {
 }
 
 export interface ProviderLimitTrackerOptions {
+  /** Told when the limits file is damaged. */
+  warn?: (message: string) => void;
   limits: Record<string, ProviderLimits | undefined>;
   /** Where spend survives a restart; absent keeps it in memory. */
   file?: string;
@@ -109,7 +113,10 @@ export function modelAllowed(patterns: string[], model: string): boolean {
   );
 }
 
-function readLimitsFile(file: string): LimitsFile {
+function readLimitsFile(
+  file: string,
+  warn?: (message: string) => void,
+): LimitsFile {
   if (!existsSync(file)) {
     return { spend: {}, fired: [] };
   }
@@ -134,6 +141,7 @@ function readLimitsFile(file: string): LimitsFile {
     };
   } catch {
     // A torn or hand-edited file must not stop the gateway; spend restarts.
+    warn?.(setAside(file, 'Spend against the provider limits starts from $0.'));
     return { spend: {}, fired: [] };
   }
 }
@@ -147,16 +155,37 @@ export class ProviderLimitTracker implements UsageEventSink {
   private readonly now: () => number;
   private readonly spend: LimitsFile['spend'];
   private readonly fired: Set<string>;
+  private readonly reservations: Reservations;
   /** provider -> recent [timestamp, tokens] per finished attempt. */
   private readonly recent = new Map<string, Array<[number, number]>>();
 
   constructor(private readonly options: ProviderLimitTrackerOptions) {
     this.now = options.now ?? Date.now;
     const saved = options.file
-      ? readLimitsFile(options.file)
+      ? readLimitsFile(options.file, options.warn)
       : { spend: {}, fired: [] };
     this.spend = saved.spend;
     this.fired = new Set(saved.fired);
+    this.reservations = new Reservations(this.now);
+  }
+
+  /** Whether spend at a provider is limited, so that hops must reserve. */
+  budgeted(provider: string): boolean {
+    return this.options.limits[provider]?.budgetUsd !== undefined;
+  }
+
+  /**
+   * Hold the estimated cost of a hop about to be sent (Task 143).
+   * {@link check} counts it, so requests in flight cannot pass the budget
+   * together.
+   */
+  reserve(attemptId: string, provider: string, usd: number | undefined): void {
+    this.reservations.hold(attemptId, provider, usd);
+  }
+
+  /** Drop the reservation of a hop that was not sent after all. */
+  release(attemptId: string): void {
+    this.reservations.release(attemptId);
   }
 
   onAttemptFinal(event: CanonicalUsageEvent): void {
@@ -170,6 +199,7 @@ export class ProviderLimitTracker implements UsageEventSink {
   /** Book one finished attempt. Never throws. */
   record(event: CanonicalUsageEvent): void {
     try {
+      const held = this.reservations.release(event.attemptId);
       const limits = this.options.limits[event.provider];
       if (!limits || event.routing.credentialClass === 'subscription') {
         return;
@@ -188,7 +218,7 @@ export class ProviderLimitTracker implements UsageEventSink {
         event.provider,
         list.filter(([t]) => now - t < MINUTE),
       );
-      const usd = this.options.price(event);
+      const usd = costOrHeld(event, this.options.price(event), held);
       if (usd === undefined || usd <= 0) {
         return;
       }
@@ -230,7 +260,8 @@ export class ProviderLimitTracker implements UsageEventSink {
     }
     if (
       limits.budgetUsd !== undefined &&
-      this.spent(provider) >= limits.budgetUsd
+      this.spent(provider) + this.reservations.held(provider) >=
+        limits.budgetUsd
     ) {
       return refuse('budget');
     }

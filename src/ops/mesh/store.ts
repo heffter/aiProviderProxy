@@ -131,6 +131,16 @@ export class MeshStore {
     return Number(info.lastInsertRowid);
   }
 
+  /**
+   * Remove episodes older than a time, ms (Task 143). Knowledge atoms stay:
+   * they were stored on purpose.
+   */
+  prune(before: number): void {
+    this.db
+      .prepare('DELETE FROM episodic_events WHERE created_at < ?')
+      .run(before);
+  }
+
   /** The most recent knowledge atoms (semantic memory query). */
   querySemantic(limit = 50): KnowledgeAtom[] {
     const rows = this.db

@@ -50,6 +50,8 @@ and that limit does not apply.
   its tokens.
 - **Per-minute limits are counted when an attempt finishes**, so requests
   already in flight can carry a burst past `rpm` or `tpm` by their number.
+  `budgetUsd` counts them at their estimated cost (Task 143), and an answer that
+  ended without usage is booked at that estimate.
 - **Alerts.** Crossing a threshold raises one alert per provider, period
   and threshold: the highest one crossed, through the usual alert channels
   (`aipp alerts`, webhook), and a line in the gateway log.

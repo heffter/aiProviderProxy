@@ -19,6 +19,7 @@
 
 import type { HistoryEntry } from '../trackers/history-sink.js';
 import { priceUsage, type PriceSnapshot } from '../pricing/snapshot.js';
+import { speaksAnthropicMessages } from '../../models/claude-platforms.js';
 import { uncachedInputTokens } from '../../lifecycle/usage-event.js';
 
 /** A provider and model to price against. */
@@ -93,10 +94,11 @@ const undated = (model: string): string => model.replace(/-\d{8}$/, '');
  */
 function reportedInput(
   provider: string,
+  model: string,
   fresh: number,
   cacheRead: number,
 ): number {
-  return provider === 'anthropic' ? fresh : fresh + cacheRead;
+  return speaksAnthropicMessages(provider, model) ? fresh : fresh + cacheRead;
 }
 
 /**
@@ -112,7 +114,12 @@ export function priceEntryAt(
     return undefined;
   }
   const cacheRead = e.cacheReadTokens ?? 0;
-  const fresh = uncachedInputTokens(e.provider, e.inputTokens, cacheRead);
+  const fresh = uncachedInputTokens(
+    e.provider,
+    e.nativeModel,
+    e.inputTokens,
+    cacheRead,
+  );
   // Entries written before Task 65 carry only the combined cache writes;
   // they are priced as 5-minute writes, the common case.
   const split =
@@ -125,7 +132,7 @@ export function priceEntryAt(
   return priceUsage(snapshot, {
     provider: m.provider,
     model: m.model,
-    inputTokens: reportedInput(m.provider, fresh, cacheRead),
+    inputTokens: reportedInput(m.provider, m.model, fresh, cacheRead),
     outputTokens: e.outputTokens,
     cacheReadTokens: cacheRead,
     cacheWriteShortTokens: writeShort,

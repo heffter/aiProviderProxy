@@ -29,7 +29,10 @@ describe('isHotSetting', () => {
     expect(isHotSetting('budget.admission')).toBe(false);
     expect(isHotSetting('cache.enabled')).toBe(false);
     expect(isHotSetting('alerts.webhookUrl')).toBe(false);
-    expect(isHotSetting('alerts.retentionDays')).toBe(true);
+    expect(isHotSetting('alerts.dedupWindowSeconds')).toBe(true);
+    // Read once, when the gateway starts (Task 143).
+    expect(isHotSetting('alerts.retentionDays')).toBe(false);
+    expect(isHotSetting('alerts.desktopNotifications')).toBe(false);
     expect(isHotSetting('anomaly.maxBufferSize')).toBe(true);
   });
 

@@ -705,6 +705,10 @@ export function codexPassthroughOf(file: string): string | undefined {
 function connectCodexChatgpt(paths: ConnectPaths, url: string): ConnectResult {
   const file = codexConfigFile(paths);
   const value = `"${codexPassthroughUrl(url)}"`;
+  const before = readState(paths)[stateKey('codex', file)];
+  if (before && before.mode !== 'chatgpt') {
+    disconnectCodex(paths);
+  }
   const { lines, eol } = readLines(file);
   const b = baseUrlLine(lines);
   const current = b === -1 ? null : (BASE_URL_LINE.exec(lines[b])?.[1] ?? null);
@@ -819,6 +823,11 @@ export function connectCodex(
     return connectCodexChatgpt(paths, url);
   }
   const file = codexConfigFile(paths);
+  // Codex changed its login since: what the other mode wrote goes first.
+  const before = readState(paths)[stateKey('codex', file)];
+  if (before?.mode === 'chatgpt') {
+    disconnectCodexChatgpt(paths, before);
+  }
   const baseUrl = `${url}/v1`;
   const { lines, eol } = readLines(file);
   // A reconnect that names no variable keeps the one that is there.
@@ -831,9 +840,13 @@ export function connectCodex(
   const key = stateKey('codex', file);
   const prior = state[key];
   const p = providerLine(lines);
-  const previous =
-    prior?.previous ??
-    (p === -1 ? null : (PROVIDER_LINE.exec(lines[p])?.[1] ?? null));
+  // `null` is a recorded answer: there was no line (Task 143). Read as
+  // missing, a reconnect recorded aipp's own line as the original.
+  const previous = prior
+    ? prior.previous
+    : p === -1
+      ? null
+      : (PROVIDER_LINE.exec(lines[p])?.[1] ?? null);
   const existing = aippTable(lines);
   if (existing && !prior) {
     throw new ConnectError(

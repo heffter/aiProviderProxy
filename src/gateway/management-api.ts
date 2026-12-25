@@ -635,6 +635,7 @@ export class ManagementApi {
         DEFAULT_LIABILITY_SETTINGS.charsPerToken,
       ...(this.accessToken ? { gatewayToken: this.accessToken } : {}),
       ...(project ? { project } : {}),
+      ...(request.signal ? { signal: request.signal } : {}),
     });
     try {
       const result = await runCouncil(

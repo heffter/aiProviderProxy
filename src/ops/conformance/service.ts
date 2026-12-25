@@ -128,6 +128,9 @@ export function statusFromFile(
 export class ConformanceService {
   private readonly now: () => number;
   private running = false;
+  private closing = false;
+  /** The run under way, for {@link close}. */
+  private current: Promise<unknown> = Promise.resolve();
   private timer: ReturnType<typeof setInterval> | undefined;
   /** No scheduled attempt before this time, whatever the file says. */
   private notBefore = 0;
@@ -179,7 +182,18 @@ export class ConformanceService {
    * Run every target once, if the estimate is within `approvedUsd`.
    * Requests go one after another: a probe is in no hurry.
    */
-  async run(
+  run(
+    trigger: ConformanceRun['trigger'],
+    approvedUsd: number,
+  ): Promise<ConformanceOutcome> {
+    const run = this.execute(trigger, approvedUsd);
+    if (this.running) {
+      this.current = Promise.allSettled([this.current, run]);
+    }
+    return run;
+  }
+
+  private async execute(
     trigger: ConformanceRun['trigger'],
     approvedUsd: number,
   ): Promise<ConformanceOutcome> {
@@ -210,6 +224,9 @@ export class ConformanceService {
       const startedAt = new Date(this.now()).toISOString();
       const targets: TargetResult[] = [];
       for (const [i, planned] of plan.targets.entries()) {
+        if (this.closing) {
+          return { ran: false, reason: 'the gateway is stopping', plan };
+        }
         if (planned.skipped !== undefined) {
           targets.push({
             model: planned.model,
@@ -307,8 +324,14 @@ export class ConformanceService {
     this.timer.unref?.();
   }
 
-  close(): void {
+  /**
+   * Stop the schedule and start no further target. Resolves when the target
+   * being probed is done (Task 143).
+   */
+  async close(): Promise<void> {
     clearInterval(this.timer);
     this.timer = undefined;
+    this.closing = true;
+    await this.current;
   }
 }

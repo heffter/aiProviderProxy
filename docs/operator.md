@@ -345,6 +345,16 @@ What happens after the stop depends on how the gateway was started:
 To stop a Windows install for good, run `aipp service uninstall` first
 (the supervisor ends within a minute of it) and then `aipp stop`.
 
+One gateway runs per state directory (Task 143). `aipp start` waits up to 45
+seconds for one that is stopping, then gives up with a message. The Windows
+supervisor keeps the output of the run before as `gateway.log.previous` and
+`gateway.err.log.previous`, and probes the port the running gateway wrote down.
+Run `aipp service install` again to get the newer supervisor.
+
+A spend file that cannot be read is kept as `<name>.damaged-<time>` and
+reported; its cap starts from $0. Old rows of the sessions, traces and mesh
+episode databases are removed after `logs.retentionDays`.
+
 What a stream that is cut, or a request that arrives during the restart,
 looks like to the client:
 

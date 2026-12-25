@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  CouncilCallError,
   CouncilError,
   kendallW,
   parseRanking,
@@ -291,6 +292,34 @@ describe('council run', () => {
     expect(result.source).toBe('top-ranked');
     expect(result.answer).toBe('answer-1');
     expect(result.stages.at(-1)).toMatchObject({ stage: 'chair', ok: false });
+  });
+
+  it('counts a call that broke at its estimate, and a refused one at nothing (Task 143)', async () => {
+    const cost = async (error: Error) => {
+      const { deps } = host({ estimate: 0.02 });
+      const { complete } = deps;
+      const result = await runCouncil('Q?', SETTINGS, {
+        ...deps,
+        complete: (call) =>
+          call.prompt.startsWith('You are the Chairman')
+            ? Promise.reject(error)
+            : complete(call),
+      });
+      return result.stages.at(-1)?.costUsd;
+    };
+    expect(await cost(new Error('timed out'))).toBe(0.02);
+    expect(await cost(new CouncilCallError('HTTP 504', false))).toBe(0.02);
+    expect(await cost(new CouncilCallError('HTTP 403', true))).toBe(0);
+  });
+
+  it('stops asking when the caller has left (Task 143)', async () => {
+    const { deps, calls } = host({});
+    const gone = new AbortController();
+    gone.abort();
+    await expect(
+      runCouncil('Q?', SETTINGS, { ...deps, signal: gone.signal }),
+    ).rejects.toThrow(/caller left/);
+    expect(calls).toHaveLength(0);
   });
 
   it('refuses before spending when the proposals could pass the cap', async () => {

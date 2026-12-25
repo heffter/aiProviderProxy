@@ -169,6 +169,18 @@ export function snapshotFromRateCards(
     const key = `${row.provider}/${row.native_model}`;
     (models[key] ??= {})[UNIT_FIELDS[row.unit_type]] = price;
   }
+  // Task 143: a price list that prices nothing is a failed answer (a rebuilt
+  // database, an importer that did not run). Taken as prices it would replace
+  // good ones, and every spending cap would see requests that cost nothing.
+  if (
+    !Object.values(models).some(
+      (r) => r.input !== undefined && r.output !== undefined,
+    )
+  ) {
+    throw new PriceSnapshotError(
+      'pricing response has no model with an input and an output price',
+    );
+  }
   return {
     schemaVersion: PRICE_SNAPSHOT_SCHEMA_VERSION,
     source: 'tokemetry',
@@ -270,6 +282,7 @@ export function priceUsage(
   const cacheRead = usage.cacheReadTokens ?? 0;
   const freshInput = uncachedInputTokens(
     usage.provider,
+    usage.model,
     usage.inputTokens,
     cacheRead,
   );

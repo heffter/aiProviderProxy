@@ -14,12 +14,15 @@ import { DEFAULT_LIABILITY_SETTINGS } from '../ops/budget/liability.js';
 import { type GatewayDeps, type StreamFailure } from './server.js';
 import { categoryToTerminalState } from './error-categories.js';
 import { type ProviderUsage } from '../providers/types.js';
+import { redactString } from '../config/redact.js';
 import { RequestContext, buildUsageEvent } from '../lifecycle/index.js';
 import { type StreamCompletion, type StreamEnd } from './stream-pipeline.js';
 import { type UsageProvenance } from '../lifecycle/usage-event.js';
 
 /** Emits a request's usage events and settles the hop that answered. */
 export class Telemetry {
+  private exportFailing = false;
+
   constructor(
     private readonly deps: GatewayDeps,
     private readonly cooldown: CooldownManager,
@@ -54,7 +57,7 @@ export class Telemetry {
     const usage: ProviderUsage | undefined =
       input.usage ??
       (input.notDispatched ? { inputTokens: 0, outputTokens: 0 } : undefined);
-    const event = buildUsageEvent({
+    const eventInput: Parameters<typeof buildUsageEvent>[0] = {
       ctx,
       attempt,
       eventKind: kind,
@@ -82,18 +85,43 @@ export class Telemetry {
       provenance: usage ? (input.provenance ?? 'observed') : 'uncertain',
       // Task 118: the request's fingerprint, for cache-health causes.
       ...(ctx.promptShape ? { extra: { promptShape: ctx.promptShape } } : {}),
-    });
+    };
+    let event: ReturnType<typeof buildUsageEvent>;
+    try {
+      event = buildUsageEvent(eventInput);
+    } catch {
+      // A provider's impossible token count (negative, or no number) is
+      // unknown usage (Task 143). It used to fail a request that was answered.
+      event = buildUsageEvent({
+        ...eventInput,
+        tokens: { inputTokens: null, outputTokens: null },
+        provenance: 'uncertain',
+      });
+    }
     try {
       if (kind === 'attempt') {
         this.deps.sinks?.emitAttemptFinal(event);
       } else {
         this.deps.sinks?.emitLogicalRequestFinal(event);
       }
-      if (!input.skipExport) {
-        this.deps.outbox?.enqueue(event);
-      }
     } catch {
       // telemetry is best-effort and must never affect the response
+    }
+    if (input.skipExport || !this.deps.outbox) {
+      return;
+    }
+    try {
+      this.deps.outbox.enqueue(event);
+      this.exportFailing = false;
+    } catch (err) {
+      // Not the request's problem, but the event is lost to Tokemetry, so it
+      // is said (Task 143): once, until an event is stored again.
+      if (!this.exportFailing) {
+        this.exportFailing = true;
+        process.stderr.write(
+          `[gateway] tokemetry: an event could not be stored for export: ${redactString(String(err))}\n`,
+        );
+      }
     }
   }
 

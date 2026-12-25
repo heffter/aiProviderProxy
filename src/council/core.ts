@@ -55,6 +55,8 @@ export interface CouncilDeps {
   familyOf: (model: string) => string;
   /** Random number in [0, 1); injectable for deterministic tests. */
   random?: () => number;
+  /** Aborted when the caller has left; no further call is made then. */
+  signal?: AbortSignal;
 }
 
 /** Council settings for one run. */
@@ -109,6 +111,21 @@ export class CouncilError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'CouncilError';
+  }
+}
+
+/** One call of the council failed. */
+export class CouncilCallError extends Error {
+  /**
+   * @param refused The provider or the gateway turned the call down, so it
+   *   cost nothing. Any other failure may have been billed.
+   */
+  constructor(
+    message: string,
+    readonly refused: boolean,
+  ) {
+    super(message);
+    this.name = 'CouncilCallError';
   }
 }
 
@@ -318,6 +335,9 @@ export async function runCouncil(
     model: string,
     prompt: string,
   ): Promise<string | undefined> => {
+    if (deps.signal?.aborted) {
+      throw new CouncilError('the caller left before the council was done');
+    }
     try {
       const reply = await deps.complete({
         model,
@@ -330,8 +350,15 @@ export async function runCouncil(
       const ok = reply.text.trim() !== '';
       stages.push({ stage, round, model, ok, costUsd: cost });
       return ok ? reply.text : undefined;
-    } catch {
-      stages.push({ stage, round, model, ok: false });
+    } catch (err) {
+      // Task 143: a call that timed out or broke may have been billed. Only
+      // one the provider refused cost nothing.
+      const cost =
+        err instanceof CouncilCallError && err.refused
+          ? 0
+          : estimate(model, prompt);
+      spent += cost;
+      stages.push({ stage, round, model, ok: false, costUsd: cost });
       return undefined;
     }
   };

@@ -7,7 +7,13 @@
  * stored (the legacy 80-char system-prompt preview is intentionally dropped).
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname } from 'node:path';
 import type { UsageEventSink } from '../../lifecycle/event-sinks.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
@@ -77,6 +83,9 @@ export class AgentsSink implements UsageEventSink {
     registry[event.agentId] = record;
 
     mkdirSync(dirname(this.path), { recursive: true });
-    writeFileSync(this.path, `${JSON.stringify(registry, null, 2)}\n`, 'utf8');
+    // Moved into place (Task 143): half a file reads as an empty registry.
+    const temp = `${this.path}.tmp`;
+    writeFileSync(temp, `${JSON.stringify(registry, null, 2)}\n`, 'utf8');
+    renameSync(temp, this.path);
   }
 }

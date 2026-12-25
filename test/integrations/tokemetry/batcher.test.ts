@@ -168,6 +168,34 @@ describe('dead-lettering by age (Task 103)', () => {
     expect(server.events()).toHaveLength(1);
   });
 
+  it.each([
+    [404, 'pending'],
+    [405, 'pending'],
+    [410, 'pending'],
+    [400, 'dead'],
+    [422, 'dead'],
+    [413, 'dead'],
+  ])('answered %i, an event is %s (Task 143)', async (status, expected) => {
+    const outbox = new TokemetryOutbox({ database: new Database(':memory:') });
+    outbox.enqueue(canonical('e1'));
+    let bounded = false;
+    const batcher = new TokemetryBatcher(
+      { endpoint: 'http://mock/ingest', token: TOKEN },
+      {
+        outbox,
+        now: () => 0,
+        transport: async (_request, options) => {
+          bounded = options?.signal !== undefined;
+          return { status, headers: {}, body: '' };
+        },
+      },
+    );
+    const result = await batcher.flushOnce();
+    expect(result.dead).toBe(expected === 'dead' ? 1 : 0);
+    expect(result.retried).toBe(expected === 'dead' ? 0 : 1);
+    expect(bounded).toBe(true);
+  });
+
   it('retries an auth failure like an outage', async () => {
     const { outbox, server, batcher } = harness();
     outbox.enqueue(canonical('e1'), 0);

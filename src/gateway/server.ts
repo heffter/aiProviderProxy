@@ -146,6 +146,7 @@ import { resolveSecret } from '../config/credentials.js';
 import {
   LOCAL_KEY_HEADER,
   LocalKeyGate,
+  isBudgeted,
   keyAllowsModel,
   stripLocalKey,
   type KeyRefusal,
@@ -388,6 +389,15 @@ export interface GatewayDeps {
   overflowDecisions?: OverflowDecisionStore;
   /** Overflow spend this month, for the overflow cap (Task 73). */
   overflowSpend?: OverflowSpend;
+  /**
+   * The worst-case cost of a hop in USD, for the reservations against the
+   * provider and key budgets; undefined when it has no price (Task 143).
+   */
+  estimateHop?: (hop: {
+    provider: string;
+    model: string;
+    body: unknown;
+  }) => number | undefined;
   /**
    * Per-provider limits (Task 77): a hop to a provider over its budget,
    * rate or model list is skipped like any other ineligible hop.
@@ -886,9 +896,23 @@ export class Gateway {
     },
     credentialClass: CredentialClass,
     signal: AbortSignal | undefined,
+    client?: LocalKeyRecord,
   ): Promise<HopRefusal | undefined> {
     if (credentialClass === 'subscription') {
       return undefined;
+    }
+    // Task 143: held before anything is awaited, so that two requests cannot
+    // both take the last room under a provider's or a key's budget.
+    const { attemptId } = attempt;
+    const limits = this.deps.providerLimits?.budgeted(hop.provider)
+      ? this.deps.providerLimits
+      : undefined;
+    if (limits || (client && isBudgeted(client))) {
+      const usd = this.deps.estimateHop?.(hop);
+      limits?.reserve(attemptId, hop.provider, usd);
+      if (client) {
+        this.deps.localKeys?.reserve(client, attemptId, usd);
+      }
     }
     // Task 102: an overflow hop reserves against the monthly overflow cap
     // before it is sent, so requests in flight at once cannot pass it
@@ -898,6 +922,8 @@ export class Gateway {
     if (overflow) {
       const cap = this.deps.config.routing.dynamic.overflowMonthlyUsd;
       if (!overflow.tryReserve(attempt.attemptId, hop, cap)) {
+        limits?.release(attemptId);
+        this.deps.localKeys?.release(attemptId);
         return {
           kind: 'blocked',
           outcome: 'budget_exceeded',
@@ -915,7 +941,9 @@ export class Gateway {
       signal,
     );
     if (refusal) {
-      overflow?.release(attempt.attemptId);
+      overflow?.release(attemptId);
+      limits?.release(attemptId);
+      this.deps.localKeys?.release(attemptId);
     }
     return refusal;
   }
@@ -1087,6 +1115,24 @@ export class Gateway {
   }
 
   /**
+   * Put an answer in the response cache. A full disk or a busy database must
+   * not turn an answer that was paid for into an error (Task 143).
+   */
+  private keepAnswer(key: string, model: string, answer: unknown): void {
+    try {
+      this.deps.cache?.set(key, model, answer);
+    } catch (err) {
+      this.cacheFailed(err);
+    }
+  }
+
+  private cacheFailed(err: unknown): void {
+    process.stderr.write(
+      `[gateway] response cache: ${redactString(String(err))}; the request went on without it\n`,
+    );
+  }
+
+  /**
    * A cached answer for the key, if there is one. Records the hit: it used
    * no provider tokens, so its event stays local and is not exported.
    */
@@ -1102,7 +1148,12 @@ export class Gateway {
     if (!this.deps.cache || !key) {
       return undefined;
     }
-    const cached = this.deps.cache.get(key);
+    let cached: unknown;
+    try {
+      cached = this.deps.cache.get(key);
+    } catch (err) {
+      this.cacheFailed(err);
+    }
     if (cached === undefined) {
       return undefined;
     }
@@ -2252,7 +2303,10 @@ export class Gateway {
       // Without a budget (or the overflow cap, Task 102) nothing is awaited,
       // so dispatch timing is unchanged.
       const refusal =
-        this.deps.budget || this.deps.overflowSpend
+        this.deps.budget ||
+        this.deps.overflowSpend ||
+        this.deps.providerLimits?.budgeted(hop.provider) ||
+        (request.client && isBudgeted(request.client))
           ? await this.admitHop(
               attempt,
               ctx.logicalRequestId,
@@ -2264,6 +2318,7 @@ export class Gateway {
               },
               hopAuth.credentialClass,
               request.signal,
+              request.client,
             )
           : undefined;
       if (refusal) {
@@ -3083,7 +3138,7 @@ export class Gateway {
               applyOverflowHeaders(outHeaders, hop);
               // Populate the response cache for a deterministic request (miss path).
               if (this.deps.cache && cacheKey && sameTarget(hop, primaryHop)) {
-                this.deps.cache.set(cacheKey, hop.model, responseBody);
+                this.keepAnswer(cacheKey, hop.model, responseBody);
               }
               // A streaming client on a translated upstream: re-synthesize the message
               // as an Anthropic SSE transcript. Still buffered -- the upstream was
@@ -3784,7 +3839,7 @@ export class Gateway {
                   !transportResponse.stream &&
                   sameTarget(resolved, primaryHop)
                 ) {
-                  this.deps.cache.set(cacheKey, resolved.model, answer);
+                  this.keepAnswer(cacheKey, resolved.model, answer);
                 }
               };
 
@@ -4329,7 +4384,7 @@ export class Gateway {
                   cacheKey &&
                   sameTarget(resolved, primaryHop)
                 ) {
-                  this.deps.cache.set(cacheKey, resolved.model, answer);
+                  this.keepAnswer(cacheKey, resolved.model, answer);
                 }
               };
 

@@ -164,6 +164,7 @@ export function mapToIngest(
         ? 0
         : uncachedInputTokens(
             event.provider,
+            event.nativeModel,
             event.inputTokens,
             event.cacheReadTokens ?? 0,
           ),

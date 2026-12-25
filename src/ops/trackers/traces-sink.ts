@@ -103,6 +103,13 @@ export class TracesSink implements UsageEventSink {
       .all(logicalRequestId) as TraceRow[];
   }
 
+  /** Remove what is older than a time, ms since the epoch (Task 143). */
+  prune(before: number): void {
+    this.db
+      .prepare('DELETE FROM traces WHERE timestamp < ?')
+      .run(new Date(before).toISOString());
+  }
+
   /** Throws unless the database answers a query (readiness, Task 115). */
   ping(): void {
     pingDb(this.db);

@@ -5,7 +5,8 @@
  * It is what a key's budget is checked against and what `aipp key list`
  * shows. It follows the budget's rules for what counts as spend
  * (`priceEvent`): subscription traffic is not API spend, and a request
- * whose cost is not known is counted, never booked as $0.
+ * whose cost is not known is counted, never booked as $0. One that ended
+ * without usage is booked at what was reserved for it (Task 143).
  */
 
 import {
@@ -17,6 +18,8 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { restrictToUser } from '../config/security.js';
+import { Reservations, costOrHeld } from '../ops/budget/reservations.js';
+import { setAside } from '../ops/trackers/damaged.js';
 import type { UsageEventSink } from '../lifecycle/event-sinks.js';
 import type { CanonicalUsageEvent } from '../lifecycle/usage-event.js';
 import type { KeySpendView } from './local-keys.js';
@@ -56,7 +59,10 @@ export function keySpendPath(home: string): string {
 }
 
 /** The recorded days; empty when there is no file or it is damaged. */
-export function readKeySpend(home: string): KeySpendDays {
+export function readKeySpend(
+  home: string,
+  onDamaged: (path: string) => void = () => undefined,
+): KeySpendDays {
   const path = keySpendPath(home);
   if (!existsSync(path)) {
     return {};
@@ -89,6 +95,7 @@ export function readKeySpend(home: string): KeySpendDays {
     }
     return out;
   } catch {
+    onDamaged(path);
     return {};
   }
 }
@@ -134,6 +141,7 @@ export interface KeyCharge {
 /** The running record of what each key used. */
 export class LocalKeySpend implements KeySpendView {
   private readonly days: KeySpendDays;
+  private readonly reservations = new Reservations();
   private dirty = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private readonly flushMs: number;
@@ -145,7 +153,9 @@ export class LocalKeySpend implements KeySpendView {
   ) {
     this.flushMs = options.flushMs ?? KEY_SPEND_FLUSH_MS;
     this.warn = options.warn ?? (() => undefined);
-    this.days = readKeySpend(home);
+    this.days = readKeySpend(home, (path) =>
+      this.warn(setAside(path, "The keys' spend starts from $0.")),
+    );
   }
 
   /** Add one attempt to a label's day. */
@@ -195,7 +205,20 @@ export class LocalKeySpend implements KeySpendView {
 
   spent(label: string, now: number): { dailyUsd: number; monthlyUsd: number } {
     const use = keyUse(this.days, label, now);
-    return { dailyUsd: use.today.usd, monthlyUsd: use.month.usd };
+    // With what its requests in flight are expected to cost (Task 143).
+    const held = this.reservations.held(label);
+    return {
+      dailyUsd: use.today.usd + held,
+      monthlyUsd: use.month.usd + held,
+    };
+  }
+
+  reserve(attemptId: string, label: string, usd: number | undefined): void {
+    this.reservations.hold(attemptId, label, usd);
+  }
+
+  release(attemptId: string | undefined): number | undefined {
+    return this.reservations.release(attemptId);
   }
 
   /** Write what changed. A failed write is tried again with the next one. */
@@ -272,10 +295,14 @@ export class LocalKeySpendSink implements UsageEventSink {
     if (!event.clientKey) {
       return;
     }
+    const held = this.spend.release(event.attemptId);
     const subscription = event.routing?.credentialClass === 'subscription';
     this.spend.record(
       event.clientKey,
-      { subscription, usd: subscription ? 0 : this.price(event) },
+      {
+        subscription,
+        usd: subscription ? 0 : costOrHeld(event, this.price(event), held),
+      },
       this.now(),
     );
   }

@@ -7,12 +7,17 @@
 
 import { BIN_NAME, PRODUCT_NAME } from '../../identity.js';
 import {
+  redactError,
   configHome,
   configPath,
   loadConfig,
   secureStateFiles,
 } from '../../config/index.js';
 import { createGatewayRuntime } from '../../runtime/index.js';
+import {
+  LOCK_WAIT_MS,
+  acquireInstanceLock,
+} from '../../runtime/instance-lock.js';
 import { contentLogDisclosure } from '../../ops/index.js';
 import type { Config } from '../../config/index.js';
 import { existsSync } from 'node:fs';
@@ -59,16 +64,40 @@ async function defaultStartGateway(
   contentLogStartup(io, config, configHome(), firstRun);
   // Restrict every local state file to the owner (best-effort; NFR-SEC-002).
   secureStateFiles(configHome());
-  const runtime = createGatewayRuntime(config, {
-    warn: (message) => io.err(message),
-    // Task 115: the running gateway takes valid changes from this file.
-    configFile: path,
-  });
-  const { host, port } = await runtime.listen();
-  io.out(`aiproviderproxy gateway listening on http://${host}:${port}`);
-  // Resolve only after an orderly shutdown completes.
-  await stopOnSignal(runtime);
-  return 0;
+  // Before any store is opened (Task 143): two gateways on one state
+  // directory overwrite each other's records.
+  const release = await acquireInstanceLock(configHome(), LOCK_WAIT_MS, () =>
+    io.err('another gateway uses this state directory; waiting for it to stop'),
+  );
+  if (!release) {
+    io.err(
+      `error: another gateway still uses ${configHome()}; stop it with aipp stop`,
+    );
+    return 1;
+  }
+  try {
+    const runtime = createGatewayRuntime(config, {
+      warn: (message) => io.err(message),
+      // Task 115: the running gateway takes valid changes from this file.
+      configFile: path,
+    });
+    let bound: { host: string; port: number };
+    try {
+      bound = await runtime.listen();
+    } catch (err) {
+      io.err(`error: cannot listen: ${redactError(err)}`);
+      await runtime.stop({ force: true });
+      return 1;
+    }
+    io.out(
+      `aiproviderproxy gateway listening on http://${bound.host}:${bound.port}`,
+    );
+    // Resolve only after an orderly shutdown completes.
+    await stopOnSignal(runtime);
+    return 0;
+  } finally {
+    release();
+  }
 }
 
 /**

@@ -144,14 +144,18 @@ A key's spend is what its finished requests cost, priced as the budget
 prices them (see [budget.md](budget.md)):
 
 - Requests billed to a subscription are counted, not spent.
-- A request whose cost is not known (no usage reported, or no price) is
-  counted as "without a price" and adds nothing to the spend. It is never
-  booked as $0 silently: `aipp key list` shows the count.
-- The limit is checked before a request is sent, against the requests
-  that have finished. Requests that are running when the limit is reached
-  are not counted yet, so a key can pass its limit by what those cost.
-  The gateway-wide budget (`budget.*`) reserves before it sends and has
-  no such gap; the key's budget is the finer, softer limit under it.
+- A request that ended without usage (the client left, the stream broke) is
+  booked at its estimated worst case, as it was probably billed (Task 143).
+- A request whose model has no price is counted as "without a price" and adds
+  nothing to the spend. It is never booked as $0 silently: `aipp key list`
+  shows the count.
+- The limit is checked before a request is sent, against the requests that have
+  finished and the estimated cost of those that are running (Task 143). Like the
+  gateway's budget it is a soft limit: the request that crosses it is sent, the
+  next one is not.
+- A key with a budget needs prices. When aipp has none at all, the key is
+  refused with a message that says so, instead of spending without a limit. That
+  happens when the first such key is made while the gateway runs: restart it.
 
 Spend is kept per label and UTC day in `local-key-spend.json` for 62
 days, and written at most five seconds after it changes and when the

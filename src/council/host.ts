@@ -15,7 +15,11 @@ import {
   ratesFor,
   type PriceSnapshot,
 } from '../ops/pricing/snapshot.js';
-import type { CouncilDeps, CouncilSettings } from './core.js';
+import {
+  CouncilCallError,
+  type CouncilDeps,
+  type CouncilSettings,
+} from './core.js';
 
 /** The gateway's request handler, as the council uses it. */
 export type CouncilHandle = (request: {
@@ -84,6 +88,8 @@ export interface CouncilHostOptions {
   /** Sent on each stage so it passes the inference gate off loopback. */
   gatewayToken?: string;
   project?: string;
+  /** Aborted when the caller has left. */
+  signal?: AbortSignal;
 }
 
 /** Build the council's dependencies over the gateway. */
@@ -91,6 +97,7 @@ export function councilHost(options: CouncilHostOptions): CouncilDeps {
   const providerOf = (model: string): string =>
     resolveModel(model)?.provider ?? familyOf(model);
   return {
+    ...(options.signal ? { signal: options.signal } : {}),
     familyOf,
     estimateUsd: (model, promptChars, maxTokens) => {
       const snapshot = options.pricing();
@@ -119,6 +126,7 @@ export function councilHost(options: CouncilHostOptions): CouncilDeps {
         method: 'POST',
         url: '/v1/messages',
         headers,
+        ...(options.signal ? { signal: options.signal } : {}),
         body: JSON.stringify({
           model: call.model,
           max_tokens: call.maxTokens,
@@ -127,7 +135,10 @@ export function councilHost(options: CouncilHostOptions): CouncilDeps {
         }),
       });
       if (res.status !== 200) {
-        throw new Error(`${call.model} answered HTTP ${res.status}`);
+        throw new CouncilCallError(
+          `${call.model} answered HTTP ${res.status}`,
+          res.status >= 400 && res.status < 500,
+        );
       }
       const { text, usage } = messageText(res.body);
       const costUsd = priceUsage(options.pricing(), {

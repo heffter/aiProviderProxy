@@ -637,25 +637,23 @@ describe('Tokemetry price snapshot in the runtime (Task 25)', () => {
     const transport: Transport = async (request) => {
       requests.push(request);
       const body = request.url.includes('/api/v2/pricing')
-        ? [
-            {
-              id: 1,
-              provider: 'anthropic',
-              native_model: 'claude-sonnet-4-5',
-              unit_type: 'input_token',
-              effective_from: '2026-01-01',
-              effective_to: null,
-              currency: 'USD',
-              region: null,
-              service_tier: null,
-              mode: 'realtime',
-              context_bracket: null,
-              unit_price: '0.000003',
-              source: 'litellm',
-              priority: 0,
-              override: false,
-            },
-          ]
+        ? ['input_token', 'output_token'].map((unit_type, i) => ({
+            id: i,
+            provider: 'anthropic',
+            native_model: 'claude-sonnet-4-5',
+            unit_type,
+            effective_from: '2026-01-01',
+            effective_to: null,
+            currency: 'USD',
+            region: null,
+            service_tier: null,
+            mode: 'realtime',
+            context_bracket: null,
+            unit_price: '0.000003',
+            source: 'litellm',
+            priority: 0,
+            override: false,
+          }))
         : { accepted: 0 };
       return { status: 200, headers: {}, body: JSON.stringify(body) };
     };

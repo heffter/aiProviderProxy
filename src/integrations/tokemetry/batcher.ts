@@ -26,6 +26,12 @@ import {
 } from './outbox.js';
 import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
 
+/** How long Tokemetry may take to answer one request (Task 143), ms. */
+export const EXPORT_TIMEOUT_MS = 15_000;
+
+/** Answers that say the events themselves are wrong, or too large. */
+const POISON_STATUSES: ReadonlySet<number> = new Set([400, 413, 422]);
+
 export interface BatcherConfig {
   endpoint: string;
   token: string;
@@ -177,7 +183,7 @@ export class TokemetryBatcher {
   ): Promise<{ status: number; cause?: unknown }> {
     const events = records.map((r) => this.wire(r));
     try {
-      const res = await this.transport({
+      const request = {
         url: this.cfg.endpoint,
         method: 'POST',
         headers: {
@@ -186,6 +192,11 @@ export class TokemetryBatcher {
         },
         // v2 ingest envelope: POST /api/v2/ingest/events (AIPP-13.4).
         body: `${ENVELOPE_OPEN}${events.join(',')}${ENVELOPE_CLOSE}`,
+      };
+      // Bounded (Task 143): the last flush runs while the gateway stops, and
+      // a silent server held it for minutes. The events stay in the outbox.
+      const res = await this.transport(request, {
+        signal: AbortSignal.timeout(EXPORT_TIMEOUT_MS),
       });
       return { status: res.status };
     } catch (cause) {
@@ -250,7 +261,10 @@ export class TokemetryBatcher {
     });
     const error = `ingest ${status}: ${category}`;
 
-    if (category === 'provider_validation_error') {
+    // Only an answer about the events themselves condemns them (Task 143). A
+    // 404 or 405 comes from a proxy or a server being redeployed, and used to
+    // write off everything that was waiting.
+    if (POISON_STATUSES.has(status)) {
       // Poison: the whole batch was rejected. Isolate the offender.
       if (records.length === 1) {
         this.outbox.markDead([records[0].id], `poison: ${error}`, now);

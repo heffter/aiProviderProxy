@@ -21,6 +21,7 @@ import {
   readControlFile,
   type ControlRecord,
 } from '../../runtime/control.js';
+import { isLocked } from '../../runtime/instance-lock.js';
 import { type CliIO, positiveInt } from '../shared.js';
 import { lastValue, parseOptions } from '../args.js';
 
@@ -42,6 +43,8 @@ export interface StopDeps {
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   alive?: (pid: number) => boolean;
+  /** Whether a gateway holds the state directory. */
+  locked?: (home: string) => Promise<boolean>;
   home?: string;
 }
 
@@ -160,6 +163,15 @@ export async function cmdStop(
       // It went away while we asked.
       io.out('stopped');
       return 0;
+    }
+    if (!(await (deps.locked ?? isLocked)(home))) {
+      // Task 143: the process id lives, but as another program. Nobody holds
+      // the state directory, so the gateway of this file is gone.
+      io.err(
+        `the gateway of the control file (${where}) is not running; ` +
+          'it ended without an orderly stop',
+      );
+      return 1;
     }
     // A gateway that is stopping has closed its port and is waiting for
     // its running requests. Nothing can be asked of it any more, a forced

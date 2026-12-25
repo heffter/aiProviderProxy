@@ -692,6 +692,32 @@ function service(
   return { svc, seen, warnings, changes, clock, file };
 }
 
+describe('the service: a gateway that stops (Task 143)', () => {
+  it('finishes the target being probed and starts no other', async () => {
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (open = r));
+    const models = new Set<string>();
+    const good = goodHandler([]);
+    const { svc } = service({
+      settings: settings({ targets: [{ model: 'm1' }, { model: 'm2' }] }),
+      handle: async (r) => {
+        models.add((JSON.parse(r.body) as { model: string }).model);
+        await gate;
+        return good(r);
+      },
+    });
+    const run = svc.run('manual', 1);
+    let closed = false;
+    const closing = svc.close().then(() => (closed = true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(closed).toBe(false);
+    open();
+    await closing;
+    expect(await run).toMatchObject({ ran: false });
+    expect([...models]).toEqual(['m1']);
+  });
+});
+
 describe('the service: planning a run', () => {
   it('sums the estimate of every request of every target', () => {
     const asked: Array<Record<string, unknown>> = [];

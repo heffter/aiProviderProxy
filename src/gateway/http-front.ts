@@ -173,9 +173,16 @@ export class HttpFront {
           ),
       );
     });
-    await new Promise<void>((resolve) =>
-      this.server!.listen(port, host, resolve),
-    );
+    // Task 143: a port in use is this call's error, not an exception that
+    // ends the process with its stores open.
+    const { server } = this;
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, host, () => {
+        server.off('error', reject);
+        resolve();
+      });
+    });
     const address = this.server.address() as AddressInfo | null;
     return { host, port: address?.port ?? port };
   }

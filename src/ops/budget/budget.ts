@@ -154,6 +154,9 @@ export function hourlyWindow(now: number): string {
   return new Date(now).toISOString().slice(0, 13);
 }
 
+/** The longest month, which the monthly ceiling looks back over. */
+const MIN_RETENTION_DAYS = 31;
+
 /** The breach action taken when a ceiling is crossed. */
 export type BreachAction = 'block' | 'warn' | 'downgrade' | 'alert';
 
@@ -486,7 +489,11 @@ export class BudgetManager {
       return;
     }
     this.lastCompactAt = now;
-    const days = this.config.retentionDays ?? DEFAULT_RETENTION_DAYS;
+    // At least a month (Task 143): the monthly ceiling counts these rows.
+    const days = Math.max(
+      this.config.retentionDays ?? DEFAULT_RETENTION_DAYS,
+      MIN_RETENTION_DAYS,
+    );
     this.ledgerStore.compact(now - days * 24 * 60 * 60 * 1000, now);
   }
 

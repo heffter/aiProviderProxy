@@ -60,7 +60,13 @@ export const HOT_SECTIONS: Readonly<Record<string, readonly string[]>> = {
     'unpriced',
     'admission',
   ],
-  alerts: ['enabled', 'webhookUrl', 'webhookAllowPrivateNetwork'],
+  alerts: [
+    'enabled',
+    'webhookUrl',
+    'webhookAllowPrivateNetwork',
+    'desktopNotifications',
+    'retentionDays',
+  ],
   anomaly: ['enabled'],
   cache: ['enabled'],
 };

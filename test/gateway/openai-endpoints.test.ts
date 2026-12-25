@@ -159,7 +159,9 @@ describe('/v1/estimate pricing source (Task 25)', () => {
   it('reports unpriced, with no cost, without a snapshot price (Q7)', async () => {
     for (const est of [
       await estimate(),
-      await estimate(fixedPricing(snapshotOf([]))),
+      await estimate(
+        fixedPricing(snapshotOf(inOut('openai', 'another-model', 1, 1))),
+      ),
     ]) {
       expect(est.pricing_source).toBe('unpriced');
       expect(est.estimated_cost_usd).toBeNull();

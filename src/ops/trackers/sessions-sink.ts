@@ -99,6 +99,13 @@ export class SessionsSink implements UsageEventSink {
     migrate(this.db, 'sessions', MIGRATIONS);
   }
 
+  /** Remove sessions last seen before a time, ms (Task 143). */
+  prune(before: number): void {
+    this.db
+      .prepare('DELETE FROM sessions WHERE last_seen < ?')
+      .run(new Date(before).toISOString());
+  }
+
   onLogicalRequestFinal(event: CanonicalUsageEvent): void {
     if (!event.sessionId) {
       return;

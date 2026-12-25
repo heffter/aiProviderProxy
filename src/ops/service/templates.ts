@@ -63,6 +63,10 @@ export function systemdUnit(input: ServiceTemplateInput): string {
   ].join('\n');
 }
 
+/** Text inside an XML element. */
+const xmlText = (value: string): string =>
+  value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
 /** A launchd plist that runs `aipp start` and keeps it alive. */
 export function launchdPlist(input: ServiceTemplateInput): string {
   return [
@@ -74,8 +78,8 @@ export function launchdPlist(input: ServiceTemplateInput): string {
     `  <string>dev.${SERVICE_NAME}</string>`,
     '  <key>ProgramArguments</key>',
     '  <array>',
-    `    <string>${input.nodePath}</string>`,
-    `    <string>${input.cliPath}</string>`,
+    `    <string>${xmlText(input.nodePath)}</string>`,
+    `    <string>${xmlText(input.cliPath)}</string>`,
     '    <string>start</string>',
     '  </array>',
     '  <key>RunAtLoad</key>',
@@ -112,6 +116,9 @@ export function windowsScheduledTask(input: ServiceTemplateInput): string {
     '  <Settings>',
     '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>',
     '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>',
+    // Task 143: the defaults end a task on battery power and after 72 hours.
+    '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>',
+    '    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>',
     '    <RestartOnFailure>',
     '      <Interval>PT1M</Interval>',
     '      <Count>3</Count>',
@@ -119,8 +126,8 @@ export function windowsScheduledTask(input: ServiceTemplateInput): string {
     '  </Settings>',
     '  <Actions Context="Author">',
     '    <Exec>',
-    `      <Command>${input.nodePath}</Command>`,
-    `      <Arguments>"${input.cliPath}" start</Arguments>`,
+    `      <Command>${xmlText(input.nodePath)}</Command>`,
+    `      <Arguments>"${xmlText(input.cliPath)}" start</Arguments>`,
     '    </Exec>',
     '  </Actions>',
     '</Task>',

@@ -16,6 +16,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { speaksAnthropicMessages } from '../models/claude-platforms.js';
 import type { Attempt } from './attempt.js';
 import type { ClientProtocol, RequestContext } from './request-context.js';
 
@@ -352,24 +353,28 @@ export function buildUsageEvent(input: UsageEventInput): CanonicalUsageEvent {
 /**
  * Input tokens excluding cache reads.
  *
- * The canonical event keeps each provider's own counts. Anthropic reports
- * `input_tokens` without cache reads and writes, so its categories add up.
- * Every other provider aipp speaks to (OpenAI, Z.ai, Bedrock, Google and
- * OpenAI-compatible ones) reports cached tokens as part of the prompt count.
+ * The canonical event keeps each provider's own counts. Anthropic's format
+ * reports `input_tokens` without cache reads and writes, so its categories add
+ * up; Claude on Vertex and Bedrock answers in that format too (Task 143).
+ * Every other hop (OpenAI, Z.ai, Google, other Bedrock models and
+ * OpenAI-compatible providers) reports cached tokens as part of the prompt
+ * count.
  * Anything that prices the categories separately (local budgets, Tokemetry's
  * ingest) needs the uncached count, or cached tokens are billed twice (Q9).
  *
  * @param provider - The canonical provider id.
+ * @param model - The model as the provider was asked for it.
  * @param inputTokens - The provider-reported input count.
  * @param cacheReadTokens - The provider-reported cache reads.
  * @returns The uncached input count, never below zero.
  */
 export function uncachedInputTokens(
   provider: string,
+  model: string,
   inputTokens: number,
   cacheReadTokens: number,
 ): number {
-  return provider === 'anthropic'
+  return speaksAnthropicMessages(provider, model)
     ? inputTokens
     : Math.max(0, inputTokens - cacheReadTokens);
 }
