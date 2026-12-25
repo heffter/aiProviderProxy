@@ -238,12 +238,36 @@ export function revokeLocalKey(
 
 /** Whether a model name matches a pattern in which `*` is any run. */
 export function modelMatches(pattern: string, model: string): boolean {
-  const source = pattern
-    .split('*')
-    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
-    .join('.*');
-  return new RegExp(`^${source}$`).test(model);
+  const parts = pattern.split('*');
+  const first = parts[0];
+  if (parts.length === 1) {
+    return model === pattern;
+  }
+  const last = parts[parts.length - 1];
+  if (
+    model.length < first.length + last.length ||
+    !model.startsWith(first) ||
+    !model.endsWith(last)
+  ) {
+    return false;
+  }
+  // Each middle part at its first place after the one before. Not a regular
+  // expression (Task 142): several stars made one backtrack over a long name
+  // a client sends, and that stopped the whole gateway.
+  let from = first.length;
+  const end = model.length - last.length;
+  for (const part of parts.slice(1, -1)) {
+    const at = model.indexOf(part, from);
+    if (at === -1 || at + part.length > end) {
+      return false;
+    }
+    from = at + part.length;
+  }
+  return true;
 }
+
+/** The most of a client's model name a refusal repeats. */
+const MODEL_NAME_SHOWN = 200;
 
 /** Whether a key may ask for a model. */
 export function keyAllowsModel(record: LocalKeyRecord, model: string): boolean {
@@ -432,7 +456,7 @@ export class LocalKeyGate {
           status: 403,
           kind: 'permission',
           message:
-            `the key "${record.label}" may not use the model "${model}"; ` +
+            `the key "${record.label}" may not use the model "${model.slice(0, MODEL_NAME_SHOWN)}"; ` +
             `it allows: ${(record.models ?? []).join(', ')}`,
         };
       }

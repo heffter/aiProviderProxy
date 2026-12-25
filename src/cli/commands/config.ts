@@ -15,6 +15,7 @@ import {
   formatMigrationResult,
 } from '../../config/index.js';
 import { contentLogDisclosure } from '../../ops/index.js';
+import { contentKey, readControlFile } from '../../runtime/control.js';
 import { type CliIO } from '../shared.js';
 import { hasFlag } from '../args.js';
 
@@ -34,8 +35,18 @@ export function cmdConfigShow(io: CliIO, file: string): number {
 
 export function cmdContentLog(args: string[], io: CliIO, file: string): number {
   const sub = args[0];
+  if (sub === 'key') {
+    // Task 142: opens logged prompts on the dashboard of the running gateway.
+    const control = readControlFile(configHome());
+    if (!control) {
+      io.err('error: no running gateway found (aipp start)');
+      return 1;
+    }
+    io.out(contentKey(control.token));
+    return 0;
+  }
   if (sub !== 'on' && sub !== 'off' && sub !== 'status') {
-    io.err('usage: aipp content-log on|off|status');
+    io.err('usage: aipp content-log on|off|status|key');
     return 2;
   }
   try {

@@ -44,22 +44,22 @@ The key is shown once. aipp stores its SHA-256 in `local-keys.json`
 (owner-only, checked by `aipp doctor`); a lost key cannot be recovered,
 only revoked and replaced.
 
-| Option               | Meaning                                                                                     |
-| -------------------- | ------------------------------------------------------------------------------------------- |
-| `LABEL`              | What the key's requests are recorded under. Lower-case letters, digits, `.`, `_`, `-`; at most 48 characters. One valid key per label. |
-| `--models A,B`       | The models the key may ask for. `*` stands for any run of characters. Without it: every model. |
-| `--daily-usd N`      | Most API spend per UTC day. Without it: no daily limit.                                     |
-| `--monthly-usd N`    | Most API spend per UTC calendar month. Without it: no monthly limit.                        |
+| Option            | Meaning                                                                                                                                |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `LABEL`           | What the key's requests are recorded under. Lower-case letters, digits, `.`, `_`, `-`; at most 48 characters. One valid key per label. |
+| `--models A,B`    | The models the key may ask for. `*` stands for any run of characters. Without it: every model.                                         |
+| `--daily-usd N`   | Most API spend per UTC day. Without it: no daily limit.                                                                                |
+| `--monthly-usd N` | Most API spend per UTC calendar month. Without it: no monthly limit.                                                                   |
 
 A client presents the key in the `x-aipp-key` header:
 
-| Client                         | How                                                                                           |
-| ------------------------------ | --------------------------------------------------------------------------------------------- |
-| Claude Code                    | `ANTHROPIC_CUSTOM_HEADERS="x-aipp-key: KEY"` in its environment (or the `env` block of its settings). |
-| Claude Code through the aipp proxy | `proxy.clientKey` in the aipp configuration: the proxy adds the key to every request that has none. A project that sends its own key keeps it. |
-| Codex                          | `env_http_headers = { "x-aipp-key" = "AIPP_KEY" }` in the provider's entry of `~/.codex/config.toml`, with the key in the `AIPP_KEY` environment variable. |
-| curl, scripts, SDKs            | The header `x-aipp-key: KEY`.                                                                 |
-| `aipp replay-eval` and the other eval commands | The `AIPP_KEY` environment variable.                                          |
+| Client                                         | How                                                                                                                                                        |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code                                    | `ANTHROPIC_CUSTOM_HEADERS="x-aipp-key: KEY"` in its environment (or the `env` block of its settings).                                                      |
+| Claude Code through the aipp proxy             | `proxy.clientKey` in the aipp configuration: the proxy adds the key to every request that has none. A project that sends its own key keeps it.             |
+| Codex                                          | `env_http_headers = { "x-aipp-key" = "AIPP_KEY" }` in the provider's entry of `~/.codex/config.toml`, with the key in the `AIPP_KEY` environment variable. |
+| curl, scripts, SDKs                            | The header `x-aipp-key: KEY`.                                                                                                                              |
+| `aipp replay-eval` and the other eval commands | The `AIPP_KEY` environment variable.                                                                                                                       |
 
 `aipp connect` does not write a key into a client's settings yet
 (Task 135); add the line by hand.
@@ -95,15 +95,16 @@ itself can be used for a new key.
 
 `server.localKeys.mode` (changing it needs a restart):
 
-| Mode                 | No key          | Valid key                    | Unknown or revoked key |
-| -------------------- | --------------- | ---------------------------- | ---------------------- |
+| Mode                 | No key           | Valid key                   | Unknown or revoked key |
+| -------------------- | ---------------- | --------------------------- | ---------------------- |
 | `optional` (default) | served as before | recorded and held to limits | `401`                  |
-| `required`           | `401`           | recorded and held to limits  | `401`                  |
-| `off`                | served          | ignored                      | ignored                |
+| `required`           | `401`            | recorded and held to limits | `401`                  |
+| `off`                | served           | ignored                     | ignored                |
 
 The key is read on the routes that spend provider credentials: `POST
-/v1/...`, `GET /v1/models` and `POST /api/council`. `/health` and the
-dashboard do not ask for one.
+/v1/...`, `GET /v1/models`, `POST /api/council` and
+`POST /api/conformance/run` (the `aipp` commands send the key in `AIPP_KEY`).
+`/health` and the dashboard do not ask for one.
 
 Roll-out without breaking running clients: leave the mode at `optional`,
 give each client its key, watch `aipp key list` until nothing arrives
@@ -113,13 +114,13 @@ set `required`.
 Refusals, each in the error envelope of the surface the request came in
 on:
 
-| Case                         | Status | Error type             | Message                                                             |
-| ---------------------------- | ------ | ---------------------- | ------------------------------------------------------------------- |
-| Unknown key                  | 401    | `authentication_error` | `the key in the x-aipp-key header is not a key of this gateway`     |
-| Revoked key                  | 401    | `authentication_error` | `the key "codex" in the x-aipp-key header was revoked`              |
-| No key, mode `required`      | 401    | `authentication_error` | `this gateway requires a local key ...`                             |
-| Model not on the key's list  | 403    | `permission_error`     | `the key "codex" may not use the model "claude-opus-5-5"; it allows: gpt-*` |
-| Budget reached               | 429    | `rate_limit_error`     | `the key "codex" has reached its daily budget: $5.02 of $5.00`      |
+| Case                        | Status | Error type             | Message                                                                     |
+| --------------------------- | ------ | ---------------------- | --------------------------------------------------------------------------- |
+| Unknown key                 | 401    | `authentication_error` | `the key in the x-aipp-key header is not a key of this gateway`             |
+| Revoked key                 | 401    | `authentication_error` | `the key "codex" in the x-aipp-key header was revoked`                      |
+| No key, mode `required`     | 401    | `authentication_error` | `this gateway requires a local key ...`                                     |
+| Model not on the key's list | 403    | `permission_error`     | `the key "codex" may not use the model "claude-opus-5-5"; it allows: gpt-*` |
+| Budget reached              | 429    | `rate_limit_error`     | `the key "codex" has reached its daily budget: $5.02 of $5.00`              |
 
 ### The model list
 
@@ -127,10 +128,13 @@ The list is checked against the model the request asks for, and against
 a model override (`x-aipp-model`, see
 [routing-control.md](routing-control.md)) when one is in force. It is not
 checked against where routing then sends the request: a fallback or a
-cascade step is the gateway's choice, not the client's.
+cascade step is the gateway's choice, not the client's. A policy rule that a
+client's own header selects (`x-aipp-agent`, `x-aipp-agent-fingerprint`,
+`x-aipp-task-type`) is the client's choice, so such a rule cannot lead to a
+model that is not on the list (Task 142).
 
-The list applies on `/v1/messages`, `/v1/chat/completions` and
-`/v1/responses`. It does not apply to the Codex pass-through
+The list applies on `/v1/messages`, `/v1/messages/count_tokens`,
+`/v1/chat/completions` and `/v1/responses`. It does not apply to the Codex pass-through
 (`/backend-api/codex/...`), which relays the client's own ChatGPT
 credential byte for byte and is not parsed.
 
@@ -156,13 +160,13 @@ label's spend for the day and month.
 
 ## Where the label shows up
 
-| Place                     | Field                                     |
-| ------------------------- | ----------------------------------------- |
-| `history.jsonl`           | `clientKey`                               |
-| Dashboard summary data    | `byClientKey` (requests and cost)         |
-| Tokemetry                 | `extra.gateway.client_key`                |
-| Usage events (sinks)      | `clientKey`                               |
-| `aipp key list`           | requests and spend, today and this month  |
+| Place                  | Field                                    |
+| ---------------------- | ---------------------------------------- |
+| `history.jsonl`        | `clientKey`                              |
+| Dashboard summary data | `byClientKey` (requests and cost)        |
+| Tokemetry              | `extra.gateway.client_key`               |
+| Usage events (sinks)   | `clientKey`                              |
+| `aipp key list`        | requests and spend, today and this month |
 
 A council run (`POST /api/council`) is recorded under the caller's key,
 and so is each request the council makes for it.
@@ -214,10 +218,10 @@ the policy of its surface; `aipp doctor` warns about that.
 
 ## Configuration
 
-| Key                      | Default      | Meaning                                                              |
-| ------------------------ | ------------ | -------------------------------------------------------------------- |
-| `server.localKeys.mode`  | `"optional"` | `off`, `optional` or `required`; see above. Needs a restart.         |
-| `proxy.clientKey`        | `null`       | The key the proxy presents for requests without one. Inline or a credential reference (`{"type":"env","name":"AIPP_PROXY_KEY"}`). |
+| Key                     | Default      | Meaning                                                                                                                           |
+| ----------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `server.localKeys.mode` | `"optional"` | `off`, `optional` or `required`; see above. Needs a restart.                                                                      |
+| `proxy.clientKey`       | `null`       | The key the proxy presents for requests without one. Inline or a credential reference (`{"type":"env","name":"AIPP_PROXY_KEY"}`). |
 
 ## Why connect does not write the key
 

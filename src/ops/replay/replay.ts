@@ -61,6 +61,7 @@ export interface ReplayTurn {
 interface HistoryLine {
   id?: string;
   sessionId?: string;
+  project?: string;
   success?: boolean;
   provider?: string;
   inputTokens?: number;
@@ -139,7 +140,12 @@ export function seeded(seed: number): () => number {
  */
 export async function selectTurns(
   historyFile: string,
-  options: { limit: number; seed: number },
+  options: {
+    limit: number;
+    seed: number;
+    /** Whether a turn of this project may be sent out again (Task 142). */
+    mayReplay?: (project: string | undefined) => boolean;
+  },
 ): Promise<ReplayTurn[]> {
   const bySession = new Map<string, ReplayTurn[]>();
   const lines = createInterface({
@@ -158,6 +164,9 @@ export async function selectTurns(
     }
     const request = h.content?.request;
     const reference = answerOf(h.content?.response);
+    if (options.mayReplay && !options.mayReplay(h.project)) {
+      continue;
+    }
     if (
       h.success !== true ||
       h.provider !== 'anthropic' ||

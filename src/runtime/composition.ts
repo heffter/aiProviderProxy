@@ -358,6 +358,7 @@ export function createGatewayRuntime(
   // a canonical usage event, so it cannot reach the Tokemetry export (Task 16).
   const contentBuffer = new ContentBuffer({
     maxEntries: config.contentLog.maxEntries,
+    generic: config.routing.secretScan.generic,
   });
   // Task 113: the local logs are written by buffered asynchronous writers.
   const logWriter = {

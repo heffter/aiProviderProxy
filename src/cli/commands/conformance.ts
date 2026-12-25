@@ -7,6 +7,7 @@
 
 import { loadConfig, redactError } from '../../config/index.js';
 import { resolveSecret } from '../../config/credentials.js';
+import { LOCAL_KEY_HEADER } from '../../clients/local-keys.js';
 import { isLoopbackHost } from '../../config/loader.js';
 import {
   CONFORMANCE_FILE,
@@ -88,6 +89,10 @@ async function cmdRun(
       headers: {
         'content-type': 'application/json',
         ...(token ? { 'x-aipp-token': token } : {}),
+        // Task 142: a gateway that requires local keys gets this one.
+        ...(process.env.AIPP_KEY
+          ? { [LOCAL_KEY_HEADER]: process.env.AIPP_KEY }
+          : {}),
       },
       body: JSON.stringify(approveUsd === undefined ? {} : { approveUsd }),
     });
@@ -106,7 +111,9 @@ async function cmdRun(
     answer = null;
   }
   if (typeof answer?.ran !== 'boolean') {
-    const why = typeof answer?.error === 'string' ? `: ${answer.error}` : '';
+    const error = answer?.error as string | { message?: unknown } | undefined;
+    const said = typeof error === 'object' ? error?.message : error;
+    const why = typeof said === 'string' ? `: ${said}` : '';
     io.err(`error: the gateway answered HTTP ${status}${why}`);
     return 1;
   }

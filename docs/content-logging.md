@@ -58,6 +58,7 @@ upstream exchange to store).
 aipp content-log status   # show state + this disclosure
 aipp content-log off      # stop storing prompt/response content
 aipp content-log on       # resume storing content
+aipp content-log key      # print the key that opens logged prompts on the dashboard
 ```
 
 `off` keeps the metadata history but stops writing prompt and response content.
@@ -87,3 +88,17 @@ from every client that reaches it over the network, for
 `contentLog.retentionDays` days. The log stays on by default for local use
 (decision D-015, `docs/architecture/decisions/D-015-content-log-scope.md`).
 Run `aipp content-log off` if a shared deployment should not keep content.
+
+## Who can read the content
+
+The log file is readable by its owner only. The dashboard API on a loopback
+bind answers every user and program of the machine, so it gives content only to
+a caller that has the content key (Task 142). `aipp content-log key` prints it;
+paste it into the dashboard when it asks. The key is derived from the control
+file of the running gateway, which only the owner can read, and changes at every
+start. Lists of requests never contain content. A program that runs as the owner
+can read the file itself, so the key protects against other users, not against
+your own programs.
+
+What the secret scan knows as a key ([secret-scan.md](secret-scan.md)) is
+replaced before the content is stored.

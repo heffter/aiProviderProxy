@@ -25,6 +25,7 @@ import {
 } from '../../ops/balance/balance.js';
 import type { Reservation, WindowTotals } from '../../ops/budget/ledger.js';
 import { envWithCredentials, providerKeyEnv } from '../../gateway/providers.js';
+import { defaultEgressFetch } from '../../net/egress.js';
 import { quotaReport } from '../operator.js';
 import {
   WINDOWS_FILE,
@@ -154,7 +155,8 @@ const NO_ACCOUNT_PROVIDERS = new Set(['ollama']);
 export async function cmdBalance(
   io: CliIO,
   file: string,
-  fetchFn: BalanceFetch = (url, init) => fetch(url, init),
+  // The guarded fetch (Task 142): it follows no redirect with the key.
+  fetchFn: BalanceFetch = (url, init) => defaultEgressFetch()(url, init),
 ): Promise<number> {
   try {
     const { config } = loadConfig(file);
@@ -162,6 +164,7 @@ export async function cmdBalance(
       string,
       | {
           enabled?: boolean;
+          baseUrl?: string;
           prepaid?: { amountUsd: number; asOf: string };
         }
       | undefined
@@ -187,6 +190,11 @@ export async function cmdBalance(
         providers: ids,
         keyFor: (id) => {
           const keyEnv = keyEnvs[id];
+          // Task 142: with another base URL the key is that server's, not
+          // the vendor's whose balance would be asked for.
+          if (providers[id]?.baseUrl) {
+            return undefined;
+          }
           return keyEnv ? env[keyEnv] : undefined;
         },
         prepaidFor: (id) => providers[id]?.prepaid,

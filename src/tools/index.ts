@@ -4,6 +4,7 @@
  */
 
 export * from './authorization.js';
+export * from './requested-names.js';
 
 /** Identifies this module within the target skeleton. */
 export const MODULE_NAME = 'tools';

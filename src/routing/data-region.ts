@@ -52,7 +52,8 @@ export const BUILTIN_PROVIDER_REGIONS: Readonly<Record<string, DataRegion>> = {
   // `providers.vertex.location` is set to it.
   vertex: 'global',
   xai: 'us',
-  openrouter: 'us',
+  // OpenRouter has none (Task 142): it depends on who made the model, see
+  // BUILTIN_MODEL_REGIONS.
   groq: 'us',
   together: 'us',
   fireworks: 'us',
@@ -67,11 +68,43 @@ export const BUILTIN_PROVIDER_REGIONS: Readonly<Record<string, DataRegion>> = {
 };
 
 /**
+ * Model vendors on OpenRouter whose models are served from commercial regions
+ * outside China. Any other vendor, and OpenRouter's own `auto`, which picks
+ * one, has no known region and is refused (Task 142): a list of the Chinese
+ * vendors alone let every one it did not name pass as `us`.
+ */
+const OPENROUTER_US_VENDORS = [
+  'ai21',
+  'allenai',
+  'amazon',
+  'anthropic',
+  'arcee-ai',
+  'cohere',
+  'google',
+  'ibm-granite',
+  'inception',
+  'liquid',
+  'meta-llama',
+  'microsoft',
+  'mistralai',
+  'nousresearch',
+  'nvidia',
+  'openai',
+  'perplexity',
+  'x-ai',
+];
+
+/**
  * Model rules the provider region alone cannot express: OpenRouter serves
  * China-hosted vendors' models (often from the vendor's own endpoint), and a
  * Bedrock `global.` inference profile may run in any commercial AWS Region.
  */
 export const BUILTIN_MODEL_REGIONS: readonly ModelRegionRule[] = [
+  ...OPENROUTER_US_VENDORS.map((vendor) => ({
+    provider: 'openrouter',
+    modelPrefix: `${vendor}/`,
+    region: 'us',
+  })),
   { provider: 'openrouter', modelPrefix: 'deepseek/', region: 'cn' },
   { provider: 'openrouter', modelPrefix: 'moonshotai/', region: 'cn' },
   { provider: 'openrouter', modelPrefix: 'qwen/', region: 'cn' },
@@ -83,8 +116,26 @@ export const BUILTIN_MODEL_REGIONS: readonly ModelRegionRule[] = [
   { provider: 'bedrock', modelPrefix: 'global.', region: 'global' },
   // Task 107: a geographic inference profile keeps processing in that
   // geography (AWS "cross-Region inference").
-  { provider: 'bedrock', modelPrefix: 'eu.', region: 'eu' },
+  { provider: 'bedrock', modelPrefix: 'us-gov.', region: 'us' },
+  ...['us', 'eu', 'apac', 'jp', 'au', 'ca'].map((geography) => ({
+    provider: 'bedrock',
+    modelPrefix: `${geography}.`,
+    region: geography,
+  })),
 ];
+
+/** The first part of an AWS Region name, as a data region. */
+const AWS_GEOGRAPHIES: Readonly<Record<string, DataRegion>> = {
+  ap: 'apac',
+};
+
+/** The data region of an AWS Region: `eu-central-1` is `eu`. */
+export function awsDataRegion(
+  region: string | undefined,
+): DataRegion | undefined {
+  const geography = region?.split('-')[0];
+  return geography && (AWS_GEOGRAPHIES[geography] ?? geography);
+}
 
 /** The longest-prefix rule for a provider and model, if any. */
 function modelRule(
@@ -107,18 +158,24 @@ function modelRule(
 
 /**
  * The data region of a provider and model: configured model rules, then
- * built-in model rules, then configured providers, then built-in providers.
- * Undefined when nothing is known.
+ * built-in model rules, then configured providers, then the region the
+ * provider is called in, then built-in providers. Undefined when nothing is
+ * known.
+ *
+ * @param home The data region the provider is called in, when that is a
+ *   setting (Bedrock).
  */
 export function regionOf(
   config: DataRegionConfig,
   provider: string,
   model: string,
+  home?: DataRegion,
 ): DataRegion | undefined {
   return (
     modelRule(config.models, provider, model)?.region ??
     modelRule(BUILTIN_MODEL_REGIONS, provider, model)?.region ??
     config.providers[provider] ??
+    home ??
     BUILTIN_PROVIDER_REGIONS[provider]
   );
 }
@@ -127,6 +184,8 @@ export function regionOf(
 export interface RegionTarget {
   provider: string;
   model: string;
+  /** The data region the provider is called in, when it is a setting. */
+  home?: DataRegion;
   /** The request's project, from {@link projectFromHeader}. */
   project?: string;
 }
@@ -144,7 +203,7 @@ export function checkDataRegion(
   config: DataRegionConfig,
   target: RegionTarget,
 ): RegionDecision {
-  const region = regionOf(config, target.provider, target.model);
+  const region = regionOf(config, target.provider, target.model, target.home);
   const project = target.project ?? 'none';
   if (region === undefined) {
     return {

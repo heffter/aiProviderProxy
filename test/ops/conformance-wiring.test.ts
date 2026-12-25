@@ -5,6 +5,7 @@
  * process.
  */
 
+import { createLocalKey } from '../../src/clients/local-keys.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   existsSync,
@@ -476,7 +477,7 @@ describe('through the gateway', () => {
     }
   });
 
-  it('works on a gateway that requires local keys, and needs the access token off loopback', async () => {
+  it('asks for a local key where keys are required, and for the access token off loopback', async () => {
     const token = `token-${Math.random().toString(36).slice(2)}`;
     const { runtime, upstream, post } = runtimeWith((config) => {
       config.server.localKeys.mode = 'required';
@@ -491,7 +492,16 @@ describe('through the gateway', () => {
       // Not even the plan without the token.
       expect((await post({})).status).toBe(401);
       expect(upstream).toEqual([]);
-      const res = await post({ approveUsd: 0.01 }, { 'x-aipp-token': token });
+      // Task 142: it spends API money, so the key counts here too.
+      expect(
+        (await post({ approveUsd: 0.01 }, { 'x-aipp-token': token })).status,
+      ).toBe(401);
+      expect(upstream).toEqual([]);
+      const { key } = createLocalKey(home, 'probe');
+      const res = await post(
+        { approveUsd: 0.01 },
+        { 'x-aipp-token': token, 'x-aipp-key': key },
+      );
       expect(res.status).toBe(200);
       expect(
         (res.body.run as ConformanceRun).targets[0].checks.map((c) => c.ok),

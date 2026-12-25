@@ -4,6 +4,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
+  awsDataRegion,
   checkDataRegion,
   projectFromHeader,
   regionOf,
@@ -32,6 +33,21 @@ describe('regionOf', () => {
     expect(regionOf(base, 'openrouter', 'anthropic/claude-sonnet-5-5')).toBe(
       'us',
     );
+  });
+
+  it('has no region for an OpenRouter vendor it does not know (Task 142)', () => {
+    expect(regionOf(base, 'openrouter', 'openrouter/auto')).toBeUndefined();
+    expect(regionOf(base, 'openrouter', 'tencent/hunyuan')).toBeUndefined();
+  });
+
+  it('rates Bedrock by its profile, else by the AWS Region it is called in (Task 142)', () => {
+    const rate = (model: string, region?: string) =>
+      regionOf(base, 'bedrock', model, awsDataRegion(region));
+    expect(rate('anthropic.claude', 'eu-central-1')).toBe('eu');
+    expect(rate('anthropic.claude', 'ap-south-1')).toBe('apac');
+    expect(rate('us.anthropic.claude', 'eu-central-1')).toBe('us');
+    expect(rate('apac.anthropic.claude', 'us-east-1')).toBe('apac');
+    expect(rate('anthropic.claude')).toBe('us');
   });
 
   it('rates a Bedrock global inference profile as global', () => {

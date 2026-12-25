@@ -60,6 +60,11 @@ export interface HistoryEntry {
   agentId?: string;
   /** Label of the local key the request presented (Task 122). */
   clientKey?: string;
+  /**
+   * The request's project (Task 142), whose data regions also bind a later
+   * replay of its content. Absent when it named none, and in older entries.
+   */
+  project?: string;
   costEstimateUsd?: number;
   /**
    * Short hashes of the request's tool list and system prompt (Task 118):
@@ -158,6 +163,7 @@ export class HistorySink implements UsageEventSink {
       sessionId: event.sessionId,
       agentId: event.agentId,
       ...(event.clientKey ? { clientKey: event.clientKey } : {}),
+      ...(event.project ? { project: event.project } : {}),
       costEstimateUsd: event.costEstimateUsd ?? this.price?.(event),
       ...promptShapeOf(event),
     };

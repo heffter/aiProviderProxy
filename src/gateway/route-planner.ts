@@ -87,6 +87,7 @@ import {
 } from '../routing/session.js';
 import {
   PROJECT_HEADER,
+  awsDataRegion,
   checkDataRegion,
   projectFromHeader,
 } from '../routing/data-region.js';
@@ -127,6 +128,12 @@ import { credentialFingerprint } from '../ops/cache/index.js';
 
 /** An issuer no hop matches: the bound state is incompatible everywhere. */
 const UNKNOWN_ISSUER = '(unknown issuer)';
+
+/** What a client says about itself, which policy rules may match on. */
+const FINGERPRINT_HEADER = 'x-aipp-agent-fingerprint';
+const AGENT_HEADER = 'x-aipp-agent';
+const TASK_TYPE_HEADER = 'x-aipp-task-type';
+const POLICY_HEADERS = [FINGERPRINT_HEADER, AGENT_HEADER, TASK_TYPE_HEADER];
 
 /** Where a Claude subscription token may go. */
 const ANTHROPIC_ORIGIN = 'https://api.anthropic.com';
@@ -225,12 +232,16 @@ export class RoutePlanner {
    *
    * @param bodyModel The model the request body names; asked for only
    *   when a model override has to be checked against it.
+   * @param client The local key of the request (Task 142). Kept overrides
+   *   are its own, and a model it may not use is not kept: the refusal that
+   *   follows would otherwise repeat for every later request of the session.
    * @returns The headers to go on with, or the reason the request is
    *   refused.
    */
   takeOverrides(
     headers: Record<string, string>,
     bodyModel: () => string | undefined,
+    client?: { label: string; allows: (model: string) => boolean },
   ): { headers: Record<string, string> } | { error: string } {
     const reading = readOverrides(
       headers,
@@ -245,9 +256,9 @@ export class RoutePlanner {
         error: `${OVERRIDE_SCOPE_HEADER}: session needs a session id header`,
       };
     }
+    const kept = sessionId && `${client?.label ?? ''}\n${sessionId}`;
     let overrides =
-      reading.overrides ??
-      (sessionId ? this.sessionOverrides.get(sessionId) : undefined);
+      reading.overrides ?? (kept ? this.sessionOverrides.get(kept) : undefined);
     if (overrides?.model !== undefined) {
       const problem = this.modelOverrideProblem(
         overrides.model,
@@ -258,8 +269,17 @@ export class RoutePlanner {
         return { error: problem };
       }
     }
-    if (reading.overrides && reading.remember && sessionId) {
-      this.sessionOverrides.remember(sessionId, reading.overrides);
+    const wanted = reading.overrides?.model;
+    if (client) {
+      this.keyModels.set(reading.headers, client.allows);
+    }
+    if (
+      reading.overrides &&
+      reading.remember &&
+      kept &&
+      (wanted === undefined || !client || client.allows(wanted))
+    ) {
+      this.sessionOverrides.remember(kept, reading.overrides);
       overrides = { ...reading.overrides, scope: 'session' };
     }
     if (overrides) {
@@ -280,6 +300,12 @@ export class RoutePlanner {
     this.keyRouting.set(headers, routing);
     return true;
   }
+
+  /** Which models a request's local key allows (Task 142). */
+  private readonly keyModels = new WeakMap<
+    object,
+    (model: string) => boolean
+  >();
 
   /** The routing settings for a request: its key's preset, or the general. */
   routingFor(headers?: object): Config['routing'] {
@@ -845,6 +871,19 @@ export class RoutePlanner {
     );
   }
 
+  /**
+   * The data region of the AWS Region Bedrock is called in (Task 142): the
+   * address the adapter uses, whether config or environment set it.
+   */
+  private homeRegion(provider: string): string | undefined {
+    if (provider !== 'bedrock' || !this.deps.registry.has(provider)) {
+      return undefined;
+    }
+    const { registry } = this.deps;
+    const url = registry.get(provider).resolveBaseUrl();
+    return awsDataRegion(/bedrock-runtime\.([a-z0-9-]+)\./.exec(url)?.[1]);
+  }
+
   /** Why this hop may not stand in for the client's plan (Task 141). */
   planReplacement(
     kind: ClientCredentialKind,
@@ -944,6 +983,7 @@ export class RoutePlanner {
     const region = checkDataRegion(this.deps.config.routing.dataRegion, {
       provider,
       model,
+      home: this.homeRegion(provider),
       project: projectFromHeader(header(headers, PROJECT_HEADER)),
     });
     if (!region.allowed) {
@@ -1071,9 +1111,9 @@ export class RoutePlanner {
       }).complexity;
     const resolution = resolvePolicy(
       this.routingPolicy,
-      header(headers, 'x-aipp-agent-fingerprint'),
-      header(headers, 'x-aipp-agent'),
-      header(headers, 'x-aipp-task-type') ?? 'general',
+      header(headers, FINGERPRINT_HEADER),
+      header(headers, AGENT_HEADER),
+      header(headers, TASK_TYPE_HEADER) ?? 'general',
       complexity,
       candidateModel,
     );
@@ -1084,6 +1124,17 @@ export class RoutePlanner {
     const resolved = this.resolve(resolution.model);
     if (!resolved) {
       return; // unknown policy target: leave the mode selection untouched
+    }
+    // Task 142: routing may leave a key's model list, a client may not. A
+    // rule chosen by what the client calls itself is the client's choice.
+    const allows = this.keyModels.get(headers);
+    if (
+      allows &&
+      POLICY_HEADERS.some((name) => header(headers, name) !== undefined) &&
+      !allows(resolved.model) &&
+      !allows(`${resolved.provider}/${resolved.model}`)
+    ) {
+      return;
     }
     decision.primary = {
       provider: resolved.provider,
@@ -1188,6 +1239,7 @@ export class RoutePlanner {
       const region = checkDataRegion(this.deps.config.routing.dataRegion, {
         provider,
         model: id.slice(id.indexOf('/') + 1),
+        home: this.homeRegion(provider),
         project: projectFromHeader(header(headers, PROJECT_HEADER)),
       });
       // Task 80: overflow runs on aipp's configured keys, so a provider

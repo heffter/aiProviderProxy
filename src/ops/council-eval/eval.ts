@@ -68,6 +68,7 @@ export const GENERATED_PROMPT_PATTERNS: readonly RegExp[] = [
 interface HistoryLine {
   id?: string;
   sessionId?: string;
+  project?: string;
   success?: boolean;
   provider?: string;
   content?: { request?: { messages?: unknown; tools?: unknown } };
@@ -102,6 +103,7 @@ export function typedQuestion(request: unknown): string | undefined {
  */
 export async function* historyQuestions(
   historyFile: string,
+  mayReplay: (project: string | undefined) => boolean = () => true,
 ): AsyncGenerator<RawQuestion> {
   const lines = createInterface({
     input: createReadStream(historyFile),
@@ -120,6 +122,9 @@ export async function* historyQuestions(
       continue;
     }
     const request = h.content?.request;
+    if (!mayReplay(h.project)) {
+      continue;
+    }
     if (
       h.success !== true ||
       h.provider !== 'anthropic' ||

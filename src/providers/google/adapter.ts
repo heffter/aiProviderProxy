@@ -147,7 +147,9 @@ export function createGoogleAdapter(
         headers['x-goog-api-key'] = key;
       }
       return {
-        url: `${baseUrl}/models/${request.model}:${method}`,
+        // Encoded (Task 142): a client's `/`, `..` or `?` must not choose
+        // another path on Google's host.
+        url: `${baseUrl}/models/${encodeURIComponent(request.model)}:${method}`,
         method: 'POST',
         headers,
         body: JSON.stringify(

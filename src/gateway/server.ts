@@ -92,7 +92,6 @@ import {
   statusForAnthropicError,
   streamEventsForAnthropicMessage,
   type AnthropicErrorEnvelope,
-  type ParsedMessagesRequest,
   type TranslatedRequest,
 } from '../protocols/anthropic/index.js';
 import type { TokemetryOutbox } from '../integrations/tokemetry/index.js';
@@ -105,9 +104,7 @@ import {
   parseResponsesRequest,
   responsesError,
   responsesToChatBody,
-  responsesRequestedToolNames,
   streamEventsForResult,
-  stripDeniedFunctionTools,
   type ResponsesEcho,
   type ResponsesErrorEnvelope,
 } from '../protocols/openai-responses/index.js';
@@ -120,7 +117,6 @@ import {
   encodeChatStream,
   parseChatRequest,
   streamEventsForChatResult,
-  type ParsedChatRequest,
 } from '../protocols/openai-chat/index.js';
 import { anthropicThinkingToGlm } from '../providers/zai/index.js';
 import { anthropicThinkingToErgo } from '../providers/bedrock/index.js';
@@ -130,7 +126,13 @@ import type { CanonRequest } from '../protocols/canonical/model.js';
 import { readChat } from '../protocols/canonical/read-chat.js';
 import { readMessages } from '../protocols/canonical/read-messages.js';
 import { readResponses } from '../protocols/canonical/read-responses.js';
-import { ToolAuthorizer, decideToolEnforcement } from '../tools/index.js';
+import {
+  ToolAuthorizer,
+  decideToolEnforcement,
+  requestedToolNames,
+  stripDenied,
+  toolPolicyName,
+} from '../tools/index.js';
 import type { BudgetManager } from '../ops/budget/index.js';
 import { LedgerBusyError } from '../ops/budget/ledger.js';
 import {
@@ -144,6 +146,7 @@ import { resolveSecret } from '../config/credentials.js';
 import {
   LOCAL_KEY_HEADER,
   LocalKeyGate,
+  keyAllowsModel,
   stripLocalKey,
   type KeyRefusal,
   type LocalKeyRecord,
@@ -605,42 +608,6 @@ function errorResponse(envelope: AnthropicErrorEnvelope): GatewayResponse {
   return json(statusForAnthropicError(envelope.error.type), envelope);
 }
 
-/** Extract the tool names from an Anthropic `tools` array (skip malformed). */
-function requestedToolNames(tools: unknown[] | undefined): string[] {
-  if (!Array.isArray(tools)) {
-    return [];
-  }
-  const names: string[] = [];
-  for (const tool of tools) {
-    const name = (tool as { name?: unknown }).name;
-    if (typeof name === 'string' && name.length > 0) {
-      names.push(name);
-    }
-  }
-  return names;
-}
-
-/**
- * Drop denied tools from a request (both the typed `tools` and the raw body)
- * so the model cannot call them even when only a partial set was denied.
- */
-function stripDeniedTools(
-  request: ParsedMessagesRequest,
-  allowed: Set<string>,
-): void {
-  const keep = (tool: unknown): boolean => {
-    const name = (tool as { name?: unknown }).name;
-    return typeof name === 'string' && allowed.has(name);
-  };
-  if (Array.isArray(request.tools)) {
-    request.tools = request.tools.filter(keep);
-  }
-  const rawTools = (request.raw as { tools?: unknown }).tools;
-  if (Array.isArray(rawTools)) {
-    (request.raw as { tools: unknown[] }).tools = rawTools.filter(keep);
-  }
-}
-
 /** An OpenAI-shaped error response for the Responses surface. */
 function responsesErrorResponse(
   status: number,
@@ -651,39 +618,6 @@ function responsesErrorResponse(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(envelope),
   };
-}
-
-/** The function-tool names in a chat `tools` array (skip malformed). */
-function requestedChatToolNames(tools: unknown[] | undefined): string[] {
-  if (!Array.isArray(tools)) {
-    return [];
-  }
-  const names: string[] = [];
-  for (const tool of tools) {
-    const name = (tool as { function?: { name?: unknown } }).function?.name;
-    if (typeof name === 'string' && name.length > 0) {
-      names.push(name);
-    }
-  }
-  return names;
-}
-
-/** Drop denied function tools from a chat request (typed + raw). */
-function stripDeniedChatTools(
-  request: ParsedChatRequest,
-  allowed: Set<string>,
-): void {
-  const keep = (tool: unknown): boolean => {
-    const name = (tool as { function?: { name?: unknown } }).function?.name;
-    return typeof name === 'string' && allowed.has(name);
-  };
-  if (Array.isArray(request.tools)) {
-    request.tools = request.tools.filter(keep);
-  }
-  const rawTools = (request.raw as { tools?: unknown }).tools;
-  if (Array.isArray(rawTools)) {
-    (request.raw as { tools: unknown[] }).tools = rawTools.filter(keep);
-  }
 }
 
 /** Request-derived fields echoed back onto a reconstructed Responses object. */
@@ -919,6 +853,8 @@ export class Gateway {
       config: deps.config,
       ...(deps.limits ? { limits: deps.limits } : {}),
       handle: (request) => this.handle(request),
+      authorized: (headers) =>
+        gatewayAuthorized(headers, deps.config, this.accessToken),
       codexPassthrough: (req, res, maxBytes) =>
         this.codexPassthrough(req, res, maxBytes),
     });
@@ -1442,15 +1378,23 @@ export class Gateway {
     request: GatewayRequest,
     path: string,
   ): { request: GatewayRequest } | { refusal: GatewayResponse } {
-    const taken = this.routes.takeOverrides(request.headers, () => {
-      try {
-        const model = (JSON.parse(request.body) as { model?: unknown } | null)
-          ?.model;
-        return typeof model === 'string' ? model : undefined;
-      } catch {
-        return undefined;
-      }
-    });
+    const caller = request.client;
+    const taken = this.routes.takeOverrides(
+      request.headers,
+      () => {
+        try {
+          const model = (JSON.parse(request.body) as { model?: unknown } | null)
+            ?.model;
+          return typeof model === 'string' ? model : undefined;
+        } catch {
+          return undefined;
+        }
+      },
+      caller && {
+        label: caller.label,
+        allows: (model) => keyAllowsModel(caller, model),
+      },
+    );
     if ('error' in taken) {
       return {
         refusal: {
@@ -1548,7 +1492,9 @@ export class Gateway {
       keyMode !== 'off' &&
       ((incoming.method === 'POST' && path.startsWith('/v1/')) ||
         (incoming.method === 'GET' && path === '/v1/models') ||
-        (incoming.method === 'POST' && path === '/api/council'))
+        (incoming.method === 'POST' && path === '/api/council') ||
+        // Task 142: it spends API money too.
+        (incoming.method === 'POST' && path === '/api/conformance/run'))
     ) {
       const reading = this.deps.localKeys.identify(
         header(incoming.headers, LOCAL_KEY_HEADER),
@@ -1609,6 +1555,18 @@ export class Gateway {
     }
     if (request.method === 'GET' && path === '/v1/models') {
       return json(200, listModels());
+    }
+    if (request.method === 'POST' && path === '/api/conformance/run') {
+      // Task 142: a key's model list and budget hold for the probe's models.
+      const refusal =
+        request.client &&
+        this.deps.localKeys?.refusal(
+          request.client,
+          this.deps.config.conformance.targets.map((t) => t.model),
+        );
+      if (refusal) {
+        return keyRefusalResponse(path, refusal);
+      }
     }
     return this.handleOther(request, path);
   }
@@ -2766,7 +2724,7 @@ export class Gateway {
     // Tool authorization runs once (pack policy is provider-agnostic) against a
     // primary attempt so a full denial is recorded and returned before dispatch.
     let toolsDeniedHeader: string | undefined;
-    const requestedTools = requestedToolNames(parsed.request.tools);
+    const requestedTools = requestedToolNames(parsed.request.raw);
     if (requestedTools.length > 0) {
       const decision = decideToolEnforcement(
         this.toolAuthorizer,
@@ -2805,7 +2763,11 @@ export class Gateway {
         );
       }
       if (decision.action === 'strip') {
-        stripDeniedTools(parsed.request, new Set(decision.result.allowed));
+        const allowed = new Set(decision.result.allowed);
+        stripDenied(parsed.request.raw, allowed);
+        parsed.request.tools = parsed.request.tools?.filter((t) =>
+          allowed.has(toolPolicyName(t)),
+        );
         toolsDeniedHeader = decision.result.deniedHeader;
       }
     }
@@ -3166,11 +3128,20 @@ export class Gateway {
         anthropicError('invalid_request_error', 'Request body is not JSON'),
       );
     }
-    const model = (body as { model?: unknown }).model;
+    const model = (body as { model?: unknown } | null)?.model;
     if (typeof model !== 'string') {
       return errorResponse(
         anthropicError('invalid_request_error', 'Missing "model"'),
       );
+    }
+    // Task 142: counting sends the content to the provider like asking does.
+    const keyRefusal = this.localKeyRefusal(
+      request,
+      model,
+      '/v1/messages/count_tokens',
+    );
+    if (keyRefusal) {
+      return keyRefusal;
     }
 
     const resolved = this.routes.resolve(model);
@@ -3365,7 +3336,7 @@ export class Gateway {
 
     // Tool-router authorization on the requested function tools (FR-TOOLS-008).
     let toolsDeniedHeader: string | undefined;
-    const requestedTools = responsesRequestedToolNames(parsed.request);
+    const requestedTools = requestedToolNames(parsed.request.raw, true);
     if (requestedTools.length > 0) {
       const decision = decideToolEnforcement(
         this.toolAuthorizer,
@@ -3401,9 +3372,10 @@ export class Gateway {
         );
       }
       if (decision.action === 'strip') {
-        stripDeniedFunctionTools(
-          parsed.request,
-          new Set(decision.result.allowed),
+        const allowed = new Set(decision.result.allowed);
+        stripDenied(parsed.request.raw, allowed, true);
+        parsed.request.functionTools = parsed.request.functionTools.filter(
+          (t) => allowed.has(t.name),
         );
         toolsDeniedHeader = decision.result.deniedHeader;
       }
@@ -3968,6 +3940,19 @@ export class Gateway {
         ),
       );
     }
+    if (Array.isArray((parsed.request.raw as { models?: unknown }).models)) {
+      // OpenRouter's own fallback list (Task 142). The provider would choose
+      // among models that no rule here has seen: data region, key, price.
+      return chatErrorResponse(
+        400,
+        chatError(
+          'invalid_request_error',
+          'models: a list of fallback models is not supported, as aipp could ' +
+            'not check them; name one model and configure fallbacks in aipp',
+          { param: 'models' },
+        ),
+      );
+    }
     // Task 38: a pinned session keeps its model. Chat Completions carries no
     // provider-bound state, so only the pin and the sticky account apply.
     const session = this.routes.applySession(
@@ -4007,7 +3992,7 @@ export class Gateway {
 
     // Tool-router authorization on the requested function tools (FR-TOOLS-008).
     let toolsDeniedHeader: string | undefined;
-    const requestedTools = requestedChatToolNames(parsed.request.tools);
+    const requestedTools = requestedToolNames(parsed.request.raw);
     if (requestedTools.length > 0) {
       const decision = decideToolEnforcement(
         this.toolAuthorizer,
@@ -4043,7 +4028,11 @@ export class Gateway {
         );
       }
       if (decision.action === 'strip') {
-        stripDeniedChatTools(parsed.request, new Set(decision.result.allowed));
+        const allowed = new Set(decision.result.allowed);
+        stripDenied(parsed.request.raw, allowed);
+        parsed.request.tools = parsed.request.tools?.filter((t) =>
+          allowed.has(toolPolicyName(t)),
+        );
         toolsDeniedHeader = decision.result.deniedHeader;
       }
     }

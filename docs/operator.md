@@ -13,16 +13,16 @@ default install passes: prices are needed only for budgets and cost anomaly
 detection, so a missing price snapshot is a warning only when one of those
 is on (Task 54.9). It reports:
 
-| Section      | What it reports                                                                                                       | Warns when                                                                         |
-| ------------ | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| Network      | Listen address; whether an access token is set                                                                        | The host is not loopback and no `server.accessToken` is set                        |
-| Durability   | `storage.sqlite` settings                                                                                             | `synchronous=normal`: the last commits can be lost on power failure                |
-| State files  | Whether the private files in the home directory are readable by you only                                              | A private file other users can read, or one whose permissions could not be checked |
-| Egress guard | The socket-level SSRF guard                                                                                           | Any `allowPrivateNetwork` opt-in, `alerts.webhookAllowPrivateNetwork` included     |
-| Providers    | Enabled or disabled; key source (variable name or credentialRef, never the value); credential mode; base URL override | A credentialRef that resolves to nothing, or a file it cannot read                 |
-| Spend        | Guarantee scope; budget limits; price snapshot age                                                                    | No snapshot or an expired one, while budgets or cost anomaly detection use prices  |
+| Section      | What it reports                                                                                                            | Warns when                                                                                      |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Network      | Listen address; whether an access token is set                                                                             | The host is not loopback and no `server.accessToken` is set                                     |
+| Durability   | `storage.sqlite` settings                                                                                                  | `synchronous=normal`: the last commits can be lost on power failure                             |
+| State files  | Whether the private files in the home directory are readable by you only                                                   | A private file other users can read, or one whose permissions could not be checked              |
+| Egress guard | The socket-level SSRF guard                                                                                                | Any `allowPrivateNetwork` opt-in, `alerts.webhookAllowPrivateNetwork` included                  |
+| Providers    | Enabled or disabled; key source (variable name or credentialRef, never the value); credential mode; base URL override      | A credentialRef that resolves to nothing, or a file it cannot read                              |
+| Spend        | Guarantee scope; budget limits; price snapshot age                                                                         | No snapshot or an expired one, while budgets or cost anomaly detection use prices               |
 | Models       | Size and age of the model catalogue; names the routing tables use that it lacks ([model-catalogue.md](model-catalogue.md)) | The facts are older than `models.catalogue.maxAgeDays`, or the refreshed file failed its checks |
-| Routing      | Mode and session pinning; provider-bound-state policy; eligibility records; policy file                               | Policy enforcement is on but no valid file exists                                  |
+| Routing      | Mode and session pinning; provider-bound-state policy; eligibility records; policy file                                    | Policy enforcement is on but no valid file exists                                               |
 
 It also reports (Task 115):
 
@@ -335,12 +335,12 @@ the gateway of the file is not running, and the next start replaces it.
 
 What happens after the stop depends on how the gateway was started:
 
-| Started by                                   | After `aipp stop`                                                        |
-| -------------------------------------------- | ------------------------------------------------------------------------ |
-| `aipp start` in a terminal                   | Stays stopped.                                                           |
-| `aipp service install` on Windows            | The supervisor starts it again within a minute: this is the restart.     |
-| `aipp service install` on macOS (launchd)    | launchd starts it again (`KeepAlive`): this is the restart.              |
-| `aipp service install` on Linux (systemd)    | Stays stopped (`Restart=on-failure`); `systemctl --user restart` instead. |
+| Started by                                | After `aipp stop`                                                         |
+| ----------------------------------------- | ------------------------------------------------------------------------- |
+| `aipp start` in a terminal                | Stays stopped.                                                            |
+| `aipp service install` on Windows         | The supervisor starts it again within a minute: this is the restart.      |
+| `aipp service install` on macOS (launchd) | launchd starts it again (`KeepAlive`): this is the restart.               |
+| `aipp service install` on Linux (systemd) | Stays stopped (`Restart=on-failure`); `systemctl --user restart` instead. |
 
 To stop a Windows install for good, run `aipp service uninstall` first
 (the supervisor ends within a minute of it) and then `aipp stop`.
@@ -420,12 +420,12 @@ gateway runs, and it checks nothing.
 `GET /readyz` asks whether the gateway can do its work. It runs these
 checks, none of which uses the network:
 
-| Check                    | Passes when                                             | Otherwise |
-| ------------------------ | ------------------------------------------------------- | --------- |
-| `store:<name>`           | The local database answers a query. One check for each store in use: `sessions`, `traces`, and `budget`, `alerts`, `cache`, `mesh`, `tokemetry-outbox` when their feature is on. | fail |
-| `price-snapshot`         | A price snapshot is present and not past its expiry. Only when Tokemetry pricing is configured. | warn: costs are recorded as unknown or at old prices |
-| `proxy`                  | The Claude Code proxy listens and its authority certificate is valid for more than `server.readiness.certificateWarnDays`. Only when `proxy.enabled` is on. | fail when it does not listen or the certificate has expired; warn when the certificate ends soon |
-| `tokemetry-outbox`       | No dead-lettered events, and no more than `server.readiness.outboxPendingWarn` waiting. | warn |
+| Check              | Passes when                                                                                                                                                                      | Otherwise                                                                                        |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `store:<name>`     | The local database answers a query. One check for each store in use: `sessions`, `traces`, and `budget`, `alerts`, `cache`, `mesh`, `tokemetry-outbox` when their feature is on. | fail                                                                                             |
+| `price-snapshot`   | A price snapshot is present and not past its expiry. Only when Tokemetry pricing is configured.                                                                                  | warn: costs are recorded as unknown or at old prices                                             |
+| `proxy`            | The Claude Code proxy listens and its authority certificate is valid for more than `server.readiness.certificateWarnDays`. Only when `proxy.enabled` is on.                      | fail when it does not listen or the certificate has expired; warn when the certificate ends soon |
+| `tokemetry-outbox` | No dead-lettered events, and no more than `server.readiness.outboxPendingWarn` waiting.                                                                                          | warn                                                                                             |
 
 The answer is `ready` when every check passes, `degraded` when one warns
 and `not_ready` when one fails. Only `not_ready` is HTTP 503: a warning
@@ -467,21 +467,21 @@ memory and start from zero with each start of the gateway.
 The route follows the same rule as the dashboard: open to every caller of
 a loopback-bound gateway, and off loopback only with the access token.
 
-| Metric | Type | Labels | Meaning |
-| ------ | ---- | ------ | ------- |
-| `aipp_requests_total` | counter | `surface`, `outcome` | Client requests. Errors by category are the outcomes other than `success` (`budget_exceeded`, `policy_rejected`, `client_cancelled`, ...). |
-| `aipp_request_duration_seconds` | histogram | `surface` | Duration of a client request: the durations of its attempts added up. Waiting between attempts is not included. |
-| `aipp_attempts_total` | counter | `provider`, `outcome` | Attempts. A request has one for each upstream call it made; a request refused before any call has one too, with the refusal as its outcome. |
-| `aipp_attempt_duration_seconds` | histogram | `provider` | Duration of one attempt. |
-| `aipp_time_to_first_token_seconds` | histogram | `provider` | Time from the start of an attempt to its first token, where it was measured. |
-| `aipp_tokens_total` | counter | `provider`, `kind` | Tokens the providers reported: `input`, `output`, `cache_read`, `cache_write_short`, `cache_write_long`. |
-| `aipp_active_requests` | gauge | | Client requests being handled now. |
-| `aipp_cooldowns_open` | gauge | | Circuit breakers open now. |
-| `aipp_cooldown_retry_seconds` | gauge | `provider`, `model`, `account`, `scope`, `reason` | Seconds until an open breaker lets a probe through. Present only while a breaker is open. |
-| `aipp_sink_queue_depth` | gauge | `sink` | Usage events waiting to be written by each local tracker. |
-| `aipp_sink_dropped_events`, `aipp_sink_errors` | gauge | `sink` | Events a tracker dropped, and its write errors, since start. |
-| `aipp_outbox_events` | gauge | `state` | Events in the Tokemetry outbox, `pending` and `dead`. Only when the Tokemetry export is on. |
-| `aipp_build_info` | gauge | `version` | Always 1; the label carries the running version. |
+| Metric                                         | Type      | Labels                                            | Meaning                                                                                                                                     |
+| ---------------------------------------------- | --------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aipp_requests_total`                          | counter   | `surface`, `outcome`                              | Client requests. Errors by category are the outcomes other than `success` (`budget_exceeded`, `policy_rejected`, `client_cancelled`, ...).  |
+| `aipp_request_duration_seconds`                | histogram | `surface`                                         | Duration of a client request: the durations of its attempts added up. Waiting between attempts is not included.                             |
+| `aipp_attempts_total`                          | counter   | `provider`, `outcome`                             | Attempts. A request has one for each upstream call it made; a request refused before any call has one too, with the refusal as its outcome. |
+| `aipp_attempt_duration_seconds`                | histogram | `provider`                                        | Duration of one attempt.                                                                                                                    |
+| `aipp_time_to_first_token_seconds`             | histogram | `provider`                                        | Time from the start of an attempt to its first token, where it was measured.                                                                |
+| `aipp_tokens_total`                            | counter   | `provider`, `kind`                                | Tokens the providers reported: `input`, `output`, `cache_read`, `cache_write_short`, `cache_write_long`.                                    |
+| `aipp_active_requests`                         | gauge     |                                                   | Client requests being handled now.                                                                                                          |
+| `aipp_cooldowns_open`                          | gauge     |                                                   | Circuit breakers open now.                                                                                                                  |
+| `aipp_cooldown_retry_seconds`                  | gauge     | `provider`, `model`, `account`, `scope`, `reason` | Seconds until an open breaker lets a probe through. Present only while a breaker is open.                                                   |
+| `aipp_sink_queue_depth`                        | gauge     | `sink`                                            | Usage events waiting to be written by each local tracker.                                                                                   |
+| `aipp_sink_dropped_events`, `aipp_sink_errors` | gauge     | `sink`                                            | Events a tracker dropped, and its write errors, since start.                                                                                |
+| `aipp_outbox_events`                           | gauge     | `state`                                           | Events in the Tokemetry outbox, `pending` and `dead`. Only when the Tokemetry export is on.                                                 |
+| `aipp_build_info`                              | gauge     | `version`                                         | Always 1; the label carries the running version.                                                                                            |
 
 `surface` is `anthropic_messages`, `openai_responses` or `openai_chat`.
 Model names, sessions, projects and anything from a request's content are
@@ -517,8 +517,8 @@ How an unauthorized request is refused differs by route:
 | Method | Path                        | Returns                                                                                                                                                                                                                                                                                                       | Auth off loopback |
 | ------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
 | GET    | `/health`, `/healthz`       | `{"status":"ok","service":"aiproviderproxy"}`. `/healthz` is an alias.                                                                                                                                                                                                                                        | None              |
-| GET    | `/readyz`                   | Readiness: `{"status":"ready"}`, `"degraded"` or `"not_ready"`. 200 unless a check failed, then 503. With authorization the answer also lists each check. See [Health and readiness](#health-and-readiness). |
-| GET    | `/metrics`                  | The process's metrics in the Prometheus text format. 404 when `metrics.enabled` is off. See [Metrics](#metrics). |
+| GET    | `/readyz`                   | Readiness: `{"status":"ready"}`, `"degraded"` or `"not_ready"`. 200 unless a check failed, then 503. With authorization the answer also lists each check. See [Health and readiness](#health-and-readiness).                                                                                                  |
+| GET    | `/metrics`                  | The process's metrics in the Prometheus text format. 404 when `metrics.enabled` is off. See [Metrics](#metrics).                                                                                                                                                                                              |
 | POST   | `/v1/messages`              | Anthropic Messages request.                                                                                                                                                                                                                                                                                   | Token             |
 | POST   | `/v1/messages/count_tokens` | Token count for an Anthropic Messages body; the body must be JSON with a string `model`.                                                                                                                                                                                                                      | Token             |
 | POST   | `/v1/responses`             | OpenAI Responses request.                                                                                                                                                                                                                                                                                     | Token             |
@@ -526,23 +526,23 @@ How an unauthorized request is refused differs by route:
 | GET    | `/v1/models`                | The model list.                                                                                                                                                                                                                                                                                               | Token             |
 | POST   | `/v1/estimate`              | Cost estimate for a Chat-shaped body (JSON with a string `model`). Priced from the Tokemetry snapshot when it has the model, otherwise unpriced. Limited to 60 requests per minute per client (429 `rate_limited` beyond). 400 for an unknown model.                                                          | Token             |
 | POST   | `/api/council`              | Runs the council on one question. 403 when `council.enabled` is false. Spends API money, so it is gated like inference. See [council.md](council.md).                                                                                                                                                         | Token             |
-| GET    | `/`, `/dashboard` | The local dashboard (HTML). See [dashboard.md](dashboard.md). |
+| GET    | `/`, `/dashboard`           | The local dashboard (HTML). See [dashboard.md](dashboard.md).                                                                                                                                                                                                                                                 |
 | GET    | `/api/summary`              | Summary of every entry in the history log. The first request after startup scans the log once; later requests read only what was appended.                                                                                                                                                                    | Token (403)       |
-| GET    | `/api/runs` | List of recorded runs, newest first: 100 by default, `?limit=N` up to 500, `?since=MS` (ms since the epoch) for only those from that time on. Request and response content is included only when `contentLog.enabled` is true. |
-| GET    | `/api/runs/:id`             | One run by id, or 404 `run not found`. Content is included only when `contentLog.enabled` is true.                                                                                                                                                                                                            | Token (403)       |
-| GET    | `/api/runs/:id/route` | The attempts the request made, in order, from the routing log: `{"id", "attempts": [...]}`. An empty list when the log has no record of it. Never content. |
-| GET    | `/api/sessions` | The sessions among the newest 5,000 requests, most recently active first (at most 50). Never content. |
-| GET    | `/api/sessions/:id` | One session's requests, oldest first (at most 500): `{"sessionId", "runs": [...]}`. Never content. |
+| GET    | `/api/runs`                 | List of recorded runs, newest first: 100 by default, `?limit=N` up to 500, `?since=MS` (ms since the epoch) for only those from that time on. Never with request or response content: one run has it.                                                                                                         |
+| GET    | `/api/runs/:id`             | One run by id, or 404 `run not found`. Content is included only when `contentLog.enabled` is true and the caller sends the content key (`x-aipp-content-key`, printed by `aipp content-log key`) or, off loopback, the access token; otherwise the run says `"contentLocked": true`.                          | Token (403)       |
+| GET    | `/api/runs/:id/route`       | The attempts the request made, in order, from the routing log: `{"id", "attempts": [...]}`. An empty list when the log has no record of it. Never content.                                                                                                                                                    |
+| GET    | `/api/sessions`             | The sessions among the newest 5,000 requests, most recently active first (at most 50). Never content.                                                                                                                                                                                                         |
+| GET    | `/api/sessions/:id`         | One session's requests, oldest first (at most 500): `{"sessionId", "runs": [...]}`. Never content.                                                                                                                                                                                                            |
 | GET    | `/api/exporter`             | Tokemetry exporter health: `pending`, `oldestPendingAgeMs` (when anything is pending), `exported`, `dead`, `expired`, `healthy`. Without an outbox: zeros and `healthy: true`.                                                                                                                                | Token (403)       |
-| GET    | `/api/exporter/dead` | The outbox's dead letters: `total`, `byError` and the oldest 50 `rows`, without payloads. |
-| POST   | `/api/exporter/redrive` | Puts every dead letter back in the queue, like `aipp tokemetry redrive`; answers `{"revived": N}`. 404 when the export is off. |
+| GET    | `/api/exporter/dead`        | The outbox's dead letters: `total`, `byError` and the oldest 50 `rows`, without payloads.                                                                                                                                                                                                                     |
+| POST   | `/api/exporter/redrive`     | Puts every dead letter back in the queue, like `aipp tokemetry redrive`; answers `{"revived": N}`. 404 when the export is off.                                                                                                                                                                                |
 | GET    | `/api/subscription-windows` | `enabled`, `thresholds` and the latest window snapshots. See [subscription-windows.md](subscription-windows.md).                                                                                                                                                                                              | Token (403)       |
 | GET    | `/api/budget`               | Budget status, or `{"enabled":false}` when budgets are not wired. See [budget.md](budget.md).                                                                                                                                                                                                                 | Token (403)       |
-| GET    | `/api/overflow` | The overflow mode, the monthly cap, and what this month has booked and reserved of it. |
-| GET    | `/api/conformance` | The last conformance probe and what changed. See [conformance-probe.md](conformance-probe.md). |
-| POST   | `/api/conformance/run` | Without `approveUsd` in the body: the plan and its estimate, nothing sent. With it: runs the probe if the estimate is within that amount, else 409. Spends API money, so it is gated like inference. 501 without a target. |
-| GET    | `/api/cache-health` | Prompt-cache reuse per session. See [cache-health.md](cache-health.md). |
-| POST   | `/api/shutdown` | Starts an orderly stop; needs the control token of this run. Used by `aipp stop`. See [Stopping and restarting the gateway](#stopping-and-restarting-the-gateway). |
+| GET    | `/api/overflow`             | The overflow mode, the monthly cap, and what this month has booked and reserved of it.                                                                                                                                                                                                                        |
+| GET    | `/api/conformance`          | The last conformance probe and what changed. See [conformance-probe.md](conformance-probe.md).                                                                                                                                                                                                                |
+| POST   | `/api/conformance/run`      | Without `approveUsd` in the body: the plan and its estimate, nothing sent. With it: runs the probe if the estimate is within that amount, else 409. Spends API money, so it is gated like inference. 501 without a target.                                                                                    |
+| GET    | `/api/cache-health`         | Prompt-cache reuse per session. See [cache-health.md](cache-health.md).                                                                                                                                                                                                                                       |
+| POST   | `/api/shutdown`             | Starts an orderly stop; needs the control token of this run. Used by `aipp stop`. See [Stopping and restarting the gateway](#stopping-and-restarting-the-gateway).                                                                                                                                            |
 | GET    | `/v1/mesh/stats`            | Mesh store statistics. 404 `mesh is disabled` unless `mesh.enabled` is true.                                                                                                                                                                                                                                  | Token (403)       |
 | GET    | `/v1/memory/semantic`       | `{"atoms": [...]}` from the semantic memory. Same 404 rule as mesh stats.                                                                                                                                                                                                                                     | Token (403)       |
 | GET    | `/v1/memory/episodic`       | `{"events": [...]}` from the episodic memory; optional `?session=<id>` filter. Same 404 rule as mesh stats.                                                                                                                                                                                                   | Token (403)       |

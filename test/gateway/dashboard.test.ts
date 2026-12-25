@@ -93,15 +93,19 @@ describe('dashboard endpoints', () => {
     });
   });
 
-  it('hides run content when content logging is off', async () => {
-    const off = defaultConfig();
-    off.contentLog.enabled = false;
-    const runs = await harness(off).handle(get('/api/runs'));
-    expect(JSON.parse(runs.body)[0].content).toBeUndefined();
-
-    const on = defaultConfig(); // enabled by default
-    const runsOn = await harness(on).handle(get('/api/runs'));
-    expect(JSON.parse(runsOn.body)[0].content).toBeDefined();
+  it('gives run content off loopback to the access token, while logging is on', async () => {
+    const contentWith = async (enabled: boolean) => {
+      const config = defaultConfig();
+      config.contentLog.enabled = enabled;
+      config.server.host = '0.0.0.0';
+      config.server.accessToken = 'secret';
+      const res = await harness(config).handle(
+        get('/api/runs/x', { 'x-aipp-token': 'secret' }),
+      );
+      return (JSON.parse(res.body) as { content?: unknown }).content;
+    };
+    expect(await contentWith(true)).toBeDefined();
+    expect(await contentWith(false)).toBeUndefined();
   });
 
   it('fetches a single run by id and 404s a missing one', async () => {

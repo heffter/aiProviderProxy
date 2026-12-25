@@ -104,6 +104,7 @@ function helpText(): string {
     '  config show               Print the effective config with secrets redacted',
     '  config schema             Print the JSON Schema of config.json for editors',
     '  content-log on|off|status Toggle or show request/response content logging',
+    '  content-log key          Print the key that opens logged prompts on the dashboard',
     '  tokemetry status|dlq      Show exporter health or dead-lettered events',
     '  tokemetry redrive [--apply]',
     '                            Queue dead-lettered events again (dry run without --apply)',

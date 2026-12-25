@@ -32,7 +32,12 @@ import { dataFile, DATA_FILES } from '../ops/trackers/paths.js';
 import { chatError } from '../protocols/openai-chat/index.js';
 import { gatewayAuthorized } from './gateway-auth.js';
 import { timingSafeEqualStr } from '../config/security.js';
-import { CONTROL_HEADER } from '../runtime/control.js';
+import { isLoopbackHost } from '../config/loader.js';
+import {
+  CONTENT_KEY_HEADER,
+  CONTROL_HEADER,
+  contentKey,
+} from '../runtime/control.js';
 import { EstimateRateLimiter, estimateChat } from './openai-endpoints.js';
 import { chatErrorResponse, header, json, queryParam } from './request-util.js';
 import type { GatewayDeps, GatewayRequest, GatewayResponse } from './server.js';
@@ -202,6 +207,22 @@ export class ManagementApi {
   }
 
   /**
+   * Whether this caller may read logged prompts and answers (Task 142):
+   * with the content key, or with the access token where one is needed.
+   */
+  private mayReadContent(headers: Record<string, string>): boolean {
+    const { control, config } = this.deps;
+    const presented = header(headers, CONTENT_KEY_HEADER);
+    return (
+      (!isLoopbackHost(config.server.host) &&
+        gatewayAuthorized(headers, config, this.accessToken)) ||
+      (control !== undefined &&
+        presented !== undefined &&
+        timingSafeEqualStr(presented, contentKey(control.token)))
+    );
+  }
+
+  /**
    * The local dashboard's read-only JSON API (behind the management-auth rule).
    * Request/response content is exposed only when content logging is on. Never
    * performs network I/O. History reads are chunked and asynchronous (Task 84):
@@ -217,7 +238,8 @@ export class ManagementApi {
       return json(403, { error: 'dashboard API requires authorization' });
     }
     const historyPath = dataFile(DATA_FILES.history, this.deps.dataDir);
-    const contentOn = this.deps.config.contentLog.enabled;
+    const logging = this.deps.config.contentLog.enabled;
+    const contentOn = logging && this.mayReadContent(request.headers);
 
     if (path === '/api/summary') {
       this.historySummarizer ??= new HistorySummarizer(historyPath);
@@ -236,7 +258,9 @@ export class ManagementApi {
         200,
         await listRuns(
           historyPath,
-          contentOn,
+          // Never in the list (Task 142): 500 whole prompts at a time, which
+          // the dashboard polled and did not show. One run has its content.
+          false,
           limit,
           Number.isFinite(since) && since > 0 ? { since } : {},
         ),
@@ -307,7 +331,12 @@ export class ManagementApi {
         return json(400, { error: 'run id is not valid percent-encoding' });
       }
       const run = await getRun(historyPath, id, contentOn);
-      return run ? json(200, run) : json(404, { error: 'run not found' });
+      return run
+        ? json(200, {
+            ...run,
+            ...(logging && !contentOn ? { contentLocked: true } : {}),
+          })
+        : json(404, { error: 'run not found' });
     }
     if (path === '/api/exporter') {
       const health = this.deps.outbox
@@ -401,6 +430,7 @@ export class ManagementApi {
    */
   private handleEstimate(request: GatewayRequest): GatewayResponse {
     const clientKey =
+      request.client?.label ??
       header(request.headers, 'x-client-id') ??
       header(request.headers, 'x-forwarded-for') ??
       header(request.headers, 'x-claude-code-session-id') ??
@@ -436,7 +466,7 @@ export class ManagementApi {
         chatError('invalid_request_error', 'Request body is not valid JSON'),
       );
     }
-    const model = (body as { model?: unknown }).model;
+    const model = (body as { model?: unknown } | null)?.model;
     if (typeof model !== 'string' || model.length === 0) {
       return chatErrorResponse(
         400,

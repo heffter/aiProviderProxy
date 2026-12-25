@@ -31,6 +31,8 @@ export interface HttpFrontDeps {
   limits?: LimitPolicy;
   /** Handle one parsed request. */
   handle(request: GatewayRequest): Promise<GatewayResponse>;
+  /** Whether these headers pass the gateway's access rule. */
+  authorized(headers: Record<string, string>): boolean;
   /** Forward a ChatGPT-login Codex request as raw bytes (Task 47). */
   codexPassthrough(
     req: IncomingMessage,
@@ -97,6 +99,8 @@ export class HttpFront {
           host: req.headers.host,
           origin: req.headers.origin,
           contentType: req.headers['content-type'],
+          fetchSite: headerText(req.headers['sec-fetch-site']),
+          fetchMode: headerText(req.headers['sec-fetch-mode']),
           rawRelay: isCodexPath(req.url ?? ''),
         },
         this.deps.config,
@@ -122,8 +126,17 @@ export class HttpFront {
       // characters survive.
       // Tracked to its end (Task 105): for a stream that is after the
       // usage event was emitted, which is what a shutdown waits for.
+      // A caller without the access token is refused whatever it sends, so
+      // its body is thrown away, not held in memory first (Task 142).
+      const known = this.deps.authorized(req.headers as Record<string, string>);
+      if (!known) {
+        req.resume();
+      }
       this.track(
-        readRequestBody(req, maxBytes, req.headers['content-length'])
+        (known
+          ? readRequestBody(req, maxBytes, req.headers['content-length'])
+          : Promise.resolve({ ok: true as const, body: '' })
+        )
           .then((read) => {
             if (!read.ok) {
               rejectOversizedBody(req, res, read.reason);
@@ -308,6 +321,31 @@ async function abandonStream(stream: AsyncIterable<string>): Promise<void> {
   }
 }
 
+/** The longest value of a header aipp writes itself. */
+const MAX_OWN_HEADER_CHARS = 2048;
+
+/**
+ * Headers node:http accepts (Task 142). aipp's own headers repeat names from
+ * the request, and one character outside Latin-1 made the whole response
+ * fail after the provider had been paid for it.
+ */
+export function sendableHeaders(
+  headers: Record<string, string>,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers).map(([name, value]) => [
+      name,
+      name.toLowerCase().startsWith('x-aipp-')
+        ? value.replace(/[^\t\x20-\x7e]/g, '?').slice(0, MAX_OWN_HEADER_CHARS)
+        : value,
+    ]),
+  );
+}
+
+function headerText(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
+}
+
 export async function writeResponse(
   res: ServerResponse,
   response: GatewayResponse,
@@ -334,7 +372,7 @@ export async function writeResponse(
     }
   };
   try {
-    res.writeHead(response.status, response.headers);
+    res.writeHead(response.status, sendableHeaders(response.headers));
     if (!response.stream) {
       res.end(response.body);
       return;
@@ -368,6 +406,15 @@ export async function writeResponse(
       }
       res.destroy();
       return;
+    }
+    if (!res.headersSent) {
+      // The response could not even start (Task 142): the client gets an
+      // error, not an empty 200, and the provider's stream is closed so that
+      // its usage is recorded.
+      if (response.stream) {
+        await abandonStream(response.stream);
+      }
+      throw cause;
     }
     // Anything else is the client's socket failing: close what is left.
   }

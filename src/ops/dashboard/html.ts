@@ -208,8 +208,15 @@ async function showSession(id){
         '<td>'+count(r.cacheReadTokens)+'</td><td>'+esc(dur(r.latencyMs))+'</td><td>'+costOf(r)+'</td></tr>';
     }).join('')+'</tbody></table>'));
 }
+let contentKey = null;
 async function showRun(id){
-  const run = await quiet('/api/runs/'+encodeURIComponent(id));
+  let key = null;
+  try { key = sessionStorage.getItem('aipp-content-key'); } catch (e) { key = contentKey; }
+  let run = null;
+  try {
+    const r = await fetch('/api/runs/'+encodeURIComponent(id), key ? { headers: { 'x-aipp-content-key': key } } : {});
+    if (r.ok) run = await r.json();
+  } catch (e) { /* shown as missing */ }
   const route = await quiet('/api/runs/'+encodeURIComponent(id)+'/route');
   const attempts = (route && route.attempts) || [];
   const field = function(l, v){ return v == null || v === '' ? '' : '<tr><td class="l">'+l+'</td><td>'+esc(v)+'</td></tr>'; };
@@ -231,6 +238,8 @@ async function showRun(id){
     }).join('')+'</tbody></table>');
   // Content is there only while content logging is on.
   if (run && run.content !== undefined) h += '<h2>Content</h2><pre>'+esc(JSON.stringify(run.content, null, 2))+'</pre>';
+  else if (run && run.contentLocked) h += '<h2>Content</h2><p class="l">Prompts and answers are locked. Run <code>aipp content-log key</code> and paste the key here; it is kept until this tab closes.</p>'+
+    '<p><input id="contentkey" type="password" autocomplete="off" aria-label="content key" /> <button data-action="unlock" data-id="'+esc(id)+'">show</button></p>';
   else if (run) h += '<p class="l">Request and response content is not shown: none was recorded for this request (content logging is off, or was when it ran).</p>';
   openDetail(h);
 }
@@ -240,6 +249,11 @@ if (document.addEventListener) document.addEventListener('click', function(ev){
   const action = target.closest('[data-action]');
   if (action) {
     if (action.getAttribute('data-action') === 'redrive') redrive();
+    else if (action.getAttribute('data-action') === 'unlock') {
+      contentKey = el('contentkey').value.trim();
+      try { sessionStorage.setItem('aipp-content-key', contentKey); } catch (e) { /* this page only */ }
+      showRun(action.getAttribute('data-id'));
+    }
     else if (action.getAttribute('data-action') === 'close') el('detail').innerHTML = '';
     return;
   }

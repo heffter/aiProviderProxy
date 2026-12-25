@@ -153,6 +153,12 @@ export function estimateChat(
   };
 }
 
+/** Clients the limiter tells apart at once (Task 142). */
+const MAX_CLIENTS = 1000;
+
+/** The window of every client past {@link MAX_CLIENTS}. */
+const OTHER_CLIENTS = '(other clients)';
+
 /** A fixed-window per-client rate limiter for `/v1/estimate` (60/min legacy). */
 export class EstimateRateLimiter {
   private readonly limit: number;
@@ -172,8 +178,17 @@ export class EstimateRateLimiter {
   }
 
   /** Record a request for `clientKey`; returns whether it is allowed. */
-  check(clientKey: string): { allowed: boolean; retryAfterMs?: number } {
+  check(client: string): { allowed: boolean; retryAfterMs?: number } {
     const now = this.now();
+    let clientKey = client;
+    if (!this.windows.has(client) && this.windows.size >= MAX_CLIENTS) {
+      this.purge();
+      if (this.windows.size >= MAX_CLIENTS) {
+        // The name is the client's own invention: past the bound the new
+        // ones share a window.
+        clientKey = OTHER_CLIENTS;
+      }
+    }
     const entry = this.windows.get(clientKey);
     if (!entry || now - entry.start >= this.windowMs) {
       this.windows.set(clientKey, { count: 1, start: now });
@@ -189,7 +204,7 @@ export class EstimateRateLimiter {
     return { allowed: true };
   }
 
-  /** Drop windows that have fully expired (call periodically to bound memory). */
+  /** Drop windows that have fully expired. */
   purge(): void {
     const now = this.now();
     for (const [key, entry] of this.windows) {

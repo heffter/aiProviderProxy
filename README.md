@@ -69,6 +69,7 @@ aipp stop [--force]            Stop the running gateway in an orderly way
 aipp key create|list|revoke    Local keys: an identity and limits per client
 aipp config show               Print the effective config (secrets redacted)
 aipp content-log on|off|status Toggle local request-content logging (+ disclosure)
+aipp content-log key           Print the key that opens logged prompts on the dashboard
 aipp tokemetry status|dlq|backfill  Exporter health / dead letters / history backfill
 aipp policy replay             Simulate a routing policy over the routing log
 aipp policy explain <model>    Explain one route: candidates, exclusions, admission

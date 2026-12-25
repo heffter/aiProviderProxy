@@ -11,6 +11,10 @@
  *   the page same-origin with the gateway and lets it read the dashboard API.
  *   The `Host` header then carries the attacker's hostname.
  *
+ * - A page that only makes the gateway work (Task 142): an image or script
+ *   tag pointing at a costly route sends no `Origin`, and the page cannot read
+ *   the answer, but the gateway builds it. `Sec-Fetch-Site` tells.
+ *
  * The guard therefore checks `Host` (loopback binds only: off loopback every
  * route needs the access token, which a page does not have), refuses any
  * `Origin` that is neither the gateway's own nor allowlisted, and requires a
@@ -35,6 +39,9 @@ export interface GuardRequest {
   host: string | undefined;
   origin: string | undefined;
   contentType: string | undefined;
+  /** `Sec-Fetch-Site` and `Sec-Fetch-Mode`; only browsers send them. */
+  fetchSite?: string;
+  fetchMode?: string;
   /**
    * True for a route that forwards the client's own credential as raw bytes
    * (the Codex pass-through). No ambient key can be spent there, so the
@@ -47,12 +54,16 @@ export interface GuardRequest {
 export function hostnameOf(hostHeader: string): string {
   const value = hostHeader.trim().toLowerCase();
   if (value.startsWith('[')) {
-    const end = value.indexOf(']');
-    return end > 0 ? value.slice(1, end) : value;
+    // Anything but a port after the bracket is no address (Task 142).
+    return /^\[([^\]]*)\](?::\d{1,5})?$/.exec(value)?.[1] ?? value;
   }
   const colon = value.lastIndexOf(':');
   // More than one colon without brackets is a bare IPv6 literal, not host:port.
-  if (colon > 0 && value.indexOf(':') === colon) {
+  if (
+    colon > 0 &&
+    value.indexOf(':') === colon &&
+    /^\d{1,5}$/.test(value.slice(colon + 1))
+  ) {
     return value.slice(0, colon);
   }
   return value;
@@ -136,6 +147,17 @@ export function guardRequest(
       message:
         `Origin "${request.origin}" is not allowed. Browser pages may not ` +
         'call the gateway unless listed in server.allowedOrigins.',
+    };
+  }
+  // Following a link to the dashboard is fine; loading it into a page is not.
+  if (
+    request.origin === undefined &&
+    (request.fetchSite === 'cross-site' || request.fetchSite === 'same-site') &&
+    request.fetchMode !== 'navigate'
+  ) {
+    return {
+      status: 403,
+      message: 'Another site may not load from the gateway.',
     };
   }
   if (

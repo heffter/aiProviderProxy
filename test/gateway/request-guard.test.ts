@@ -81,6 +81,25 @@ describe('guardRequest', () => {
     expect(refusal?.message).toContain('evil.example');
   });
 
+  it('refuses a Host that only starts like an address (Task 142)', () => {
+    for (const host of ['[::1].evil', '127.0.0.1:4100@evil', '[::1]:x']) {
+      expect(guardRequest(post({ host }), config())?.status, host).toBe(403);
+    }
+  });
+
+  it("refuses another site's image or script, but not a followed link (Task 142)", () => {
+    const get = (fetchSite: string, fetchMode: string) =>
+      guardRequest(
+        { ...post(), method: 'GET', path: '/', fetchSite, fetchMode },
+        config(),
+      )?.status;
+    expect(get('cross-site', 'no-cors')).toBe(403);
+    expect(get('same-site', 'no-cors')).toBe(403);
+    expect(get('cross-site', 'navigate')).toBeUndefined();
+    expect(get('same-origin', 'cors')).toBeUndefined();
+    expect(get('none', 'navigate')).toBeUndefined();
+  });
+
   it('refuses a missing Host on a loopback bind', () => {
     expect(guardRequest(post({ host: undefined }), config())?.status).toBe(403);
   });

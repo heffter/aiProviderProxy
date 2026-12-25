@@ -111,8 +111,16 @@ before any body is read:
 
 `/health` and `/healthz` are exempt; they return nothing private.
 
+- A request that another site's page causes without an `Origin` (an image or
+  script tag) is refused by its `Sec-Fetch-Site` header (Task 142). The page
+  could not read the answer, but could make the gateway build it.
+
 Residual risk: any local process can still use a loopback gateway without
-identifying itself. Per-tool local keys (Task 122) close that.
+identifying itself. Per-tool local keys (Task 122) close that for the routes
+that spend money, in `required` mode. The dashboard API stays open to every
+local user and program for figures and model names. Logged prompts and answers
+are not: they need the content key, which only the owner can read (Task 142,
+[content-logging.md](../content-logging.md)).
 
 ### 4. SSRF via outbound URLs (providers, Tokemetry, alert webhook)
 

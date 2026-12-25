@@ -3,23 +3,12 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { parseResponsesRequest } from '../../../src/protocols/openai-responses/request.js';
 import {
   responsesFunctionToolToChat,
   responsesToolChoiceToChat,
   decideHostedTools,
   gateParallelToolCalls,
-  responsesRequestedToolNames,
-  stripDeniedFunctionTools,
 } from '../../../src/protocols/openai-responses/tools.js';
-
-function parse(body: Record<string, unknown>) {
-  const res = parseResponsesRequest({ model: 'm', input: 'hi', ...body });
-  if (!res.ok) {
-    throw new Error(`unexpected parse failure: ${res.error.error.message}`);
-  }
-  return res.request;
-}
 
 describe('function tool mapping', () => {
   it('maps a Responses function tool to the Chat nested shape', () => {
@@ -133,37 +122,5 @@ describe('parallel tool calls gating', () => {
 
   it('forces sequential when the model is not capable', () => {
     expect(gateParallelToolCalls(true, false)).toBe(false);
-  });
-});
-
-describe('authorization helpers', () => {
-  it('extracts function tool names for the tool router', () => {
-    const request = parse({
-      tools: [
-        { type: 'function', name: 'read_file' },
-        { type: 'function', name: 'bash' },
-        { type: 'web_search' },
-      ],
-    });
-    expect(responsesRequestedToolNames(request)).toEqual(['read_file', 'bash']);
-  });
-
-  it('strips denied function tools from both typed and raw tools, keeping hosted', () => {
-    const request = parse({
-      tools: [
-        { type: 'function', name: 'read_file' },
-        { type: 'function', name: 'delete_file' },
-        { type: 'web_search' },
-      ],
-    });
-    stripDeniedFunctionTools(request, new Set(['read_file']));
-    expect(request.functionTools.map((t) => t.name)).toEqual(['read_file']);
-    const rawTools = (
-      request.raw as { tools: Array<{ type: string; name?: string }> }
-    ).tools;
-    expect(rawTools).toEqual([
-      { type: 'function', name: 'read_file' },
-      { type: 'web_search' },
-    ]);
   });
 });

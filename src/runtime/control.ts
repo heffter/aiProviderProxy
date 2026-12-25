@@ -17,7 +17,7 @@
  * with a token of their own.
  */
 
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import {
   existsSync,
   readFileSync,
@@ -36,6 +36,21 @@ export const CONTROL_FILE = 'gateway-control.token';
 
 /** The request header that carries the control token. */
 export const CONTROL_HEADER = 'x-aipp-control';
+
+/** The request header that carries the content key. */
+export const CONTENT_KEY_HEADER = 'x-aipp-content-key';
+
+/**
+ * The key that opens logged prompts and answers on the dashboard API
+ * (Task 142). The log file is readable by its owner only; the API on a
+ * loopback bind answers every user and program of the machine, so it asks
+ * for something only the owner can read. Derived from the control token, so
+ * it ends with the run, and one-way, so a page that holds it cannot stop the
+ * gateway. `aipp content-log key` prints it.
+ */
+export function contentKey(controlToken: string): string {
+  return createHmac('sha256', controlToken).update('content').digest('hex');
+}
 
 /** What the control file holds. */
 export interface ControlRecord {

@@ -18,16 +18,12 @@
  *      capability (FR-TOOLS-004).
  *
  * Deny-by-default tool-router authorization (the tool packs) is enforced by the
- * shared module from AIPP-6 (`src/tools`); this module supplies the requested
- * function-tool names and the strip helper the route handler uses.
+ * shared module from AIPP-6 (`src/tools`), which also names the requested tools
+ * and strips the denied ones.
  */
 
 import { capabilityError, type ResponsesErrorEnvelope } from './errors.js';
-import type {
-  ParsedResponsesRequest,
-  ResponsesFunctionTool,
-  ResponsesHostedTool,
-} from './request.js';
+import type { ResponsesFunctionTool, ResponsesHostedTool } from './request.js';
 
 /** A Chat Completions function tool (nested shape). */
 export interface ChatFunctionTool {
@@ -142,38 +138,4 @@ export function gateParallelToolCalls(
     return undefined;
   }
   return capable ? requested : false;
-}
-
-/** The function-tool names to evaluate against the tool-router policy. */
-export function responsesRequestedToolNames(
-  request: ParsedResponsesRequest,
-): string[] {
-  return request.functionTools.map((t) => t.name).filter((n) => n.length > 0);
-}
-
-/**
- * Drop denied function tools from a parsed request (both the typed
- * `functionTools` and the raw `tools` array) so the model cannot call them even
- * when only a subset was denied. Hosted tools are governed separately by
- * {@link decideHostedTools} and are left untouched here.
- */
-export function stripDeniedFunctionTools(
-  request: ParsedResponsesRequest,
-  allowed: Set<string>,
-): void {
-  request.functionTools = request.functionTools.filter((t) =>
-    allowed.has(t.name),
-  );
-  const rawTools = (request.raw as { tools?: unknown }).tools;
-  if (Array.isArray(rawTools)) {
-    (request.raw as { tools: unknown[] }).tools = rawTools.filter((tool) => {
-      const t = tool as { type?: unknown; name?: unknown };
-      // Keep hosted tools and any non-function entries; filter function tools by
-      // the allowed set.
-      if (t.type !== 'function') {
-        return true;
-      }
-      return typeof t.name === 'string' && allowed.has(t.name);
-    });
-  }
 }

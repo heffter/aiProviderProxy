@@ -183,6 +183,49 @@ function gatewayPoster(
   };
 }
 
+/**
+ * Keeps the content of a project with its own data regions out of a run made
+ * for another project or none (Task 142): it would go out under the wrong
+ * regions. Such a project is replayed by naming it.
+ */
+function projectGate(
+  config: Config,
+  flag: string | undefined,
+): {
+  mayReplay: (project: string | undefined) => boolean;
+  report: (io: CliIO) => void;
+} {
+  const asked = projectFromHeader(flag);
+  const own = config.routing.dataRegion.projects;
+  const left = new Map<string, number>();
+  let unnamed = 0;
+  return {
+    mayReplay: (project) => {
+      if (project === undefined) {
+        unnamed += 1;
+        return true;
+      }
+      if (project === asked || !Object.hasOwn(own, project)) {
+        return true;
+      }
+      left.set(project, (left.get(project) ?? 0) + 1);
+      return false;
+    },
+    report: (io) => {
+      for (const [project, count] of left) {
+        io.out(
+          `left out ${count} turns of the project "${project}", which has its own data regions; replay them with --project ${project}`,
+        );
+      }
+      if (unnamed > 0 && Object.keys(own).length > 0) {
+        io.out(
+          `${unnamed} logged turns name no project; if some belong to one with its own data regions, name it with --project`,
+        );
+      }
+    },
+  };
+}
+
 const REPLAY_USAGE =
   'usage: aipp replay-eval --candidates m1,m2 --judge m [--turns 40] [--seed 1]\n' +
   '       [--project name] [--max-tokens 4096] [--judge-max-tokens 4096]\n' +
@@ -246,7 +289,13 @@ export async function cmdReplayEval(
     return 1;
   }
   const { estimate, price } = evalPricing();
-  const turns = await selectTurns(historyFile, { limit, seed });
+  const gate = projectGate(config, flagValue(args, '--project'));
+  const turns = await selectTurns(historyFile, {
+    limit,
+    seed,
+    mayReplay: gate.mayReplay,
+  });
+  gate.report(io);
   const settings = {
     candidates,
     judge,
@@ -379,10 +428,14 @@ export async function cmdCouncilEval(
     capRaw === undefined ? Infinity : Number(capRaw),
   );
   const { estimate, price } = evalPricing();
+  const gate = projectGate(config, flagValue(args, '--project'));
   const questions = await selectHardQuestions(
-    source === 'history' ? historyQuestions(from) : transcriptQuestions(from),
+    source === 'history'
+      ? historyQuestions(from, gate.mayReplay)
+      : transcriptQuestions(from),
     { limit, seed, perSession },
   );
+  gate.report(io);
   const settings: CouncilEvalSettings = {
     baselines,
     judge,

@@ -165,6 +165,27 @@ export function createHttpTransport(egressFetch: EgressFetch): Transport {
 export const httpTransport: Transport = (request, options) =>
   createHttpTransport(defaultEgressFetch())(request, options);
 
+/** The largest unstreamed answer held in memory (Task 142): 64 MiB. */
+const MAX_ANSWER_BYTES = 64 * 1024 * 1024;
+
+/** The body as text, or undefined when it passes the bound. */
+async function boundedText(response: Response): Promise<string | undefined> {
+  if (!response.body) {
+    return response.text();
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+    size += chunk.byteLength;
+    if (size > MAX_ANSWER_BYTES) {
+      // Leaving the loop cancels the rest of the body.
+      return undefined;
+    }
+    chunks.push(chunk);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
 /** One JSON object per line: how Ollama streams. */
 const NDJSON = 'application/x-ndjson';
 
@@ -221,6 +242,17 @@ async function readResponse(
       bytes: readByteChunks(response.body as ReadableStream<Uint8Array>),
     };
   }
-  const body = await response.text();
-  return { status: response.status, headers, body };
+  const body = await boundedText(response);
+  return body === undefined
+    ? {
+        status: 502,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          error: {
+            message: `the provider's answer is larger than ${MAX_ANSWER_BYTES} bytes`,
+            type: 'upstream_error',
+          },
+        }),
+      }
+    : { status: response.status, headers, body };
 }
