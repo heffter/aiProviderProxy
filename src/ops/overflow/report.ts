@@ -173,7 +173,7 @@ export function overflowLines(r: OverflowReport): string[] {
   const q = r.requests;
   lines.push(
     '',
-    `Requests ${r.month}: ${q.total} served by overflow, ${q.succeeded} succeeded (${pct(q.succeeded, q.total)}), ${q.failed} failed; ${q.refusedAtCap} refused at the cap`,
+    `Requests ${r.month}: ${q.total} served by overflow, ${q.succeeded} succeeded (${pct(q.succeeded, q.total)}), ${q.failed} failed; ${q.refusedAtCap} refused for money (the overflow cap, a budget, or no price)`,
   );
   for (const [model, m] of Object.entries(q.byModel).sort(
     (a, b) => b[1].total - a[1].total,

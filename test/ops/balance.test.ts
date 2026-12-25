@@ -152,8 +152,8 @@ describe('ledger spend per provider', () => {
       { id: 'c', provider: 'openai', now: 3000, actual: 1 },
     ]);
     expect(ledger.spendByProvider(1000)).toEqual({
-      together: { spentUsd: 0.25, uncertainUsd: 0.4 },
-      openai: { spentUsd: 1, uncertainUsd: 0 },
+      together: { spentUsd: 0.25, uncertainUsd: 0.4, unpricedCalls: 0 },
+      openai: { spentUsd: 1, uncertainUsd: 0, unpricedCalls: 0 },
     });
   });
 });
@@ -181,6 +181,8 @@ describe('aipp balance rows', () => {
       prepaidFor: (p) =>
         p === 'together' ? { amountUsd: 50, asOf: '2026-12-01' } : undefined,
       spendSince: (since) => ledger.spendByProvider(since),
+      recording: true,
+      recordsSinceMs: Date.parse('2026-10-01'),
       monthStartMs: Date.parse('2026-12-01'),
       fetchFn: fn,
     });
@@ -197,5 +199,41 @@ describe('aipp balance rows', () => {
     expect(lines[2]).toContain('~$48.00 left');
     expect(lines[3]).toContain('set providers.openai.prepaid');
     expect(lines.join('\n')).not.toContain(KEY);
+  });
+
+  const row = async (
+    over: Partial<Parameters<typeof collectBalances>[0]>,
+  ): Promise<string> =>
+    balanceReportLines(
+      await collectBalances({
+        providers: ['together'],
+        keyFor: () => undefined,
+        prepaidFor: () => ({ amountUsd: 40, asOf: '2026-12-01' }),
+        spendSince: () => ({}),
+        recording: true,
+        recordsSinceMs: 0,
+        monthStartMs: 0,
+        fetchFn: fakeFetch({}).fn,
+        ...over,
+      }),
+    ).join('\n');
+
+  it('does not guess while no spend is recorded (Task 146)', async () => {
+    const text = await row({ recording: false });
+    expect(text).toContain('unknown');
+    expect(text).toContain('budgets are off');
+    expect(text).not.toContain('$40.00 left');
+  });
+
+  it('says when it can only be less than shown (Task 146)', async () => {
+    const text = await row({
+      spendSince: () => ({
+        together: { spentUsd: 1, uncertainUsd: 0, unpricedCalls: 3 },
+      }),
+      recordsSinceMs: Date.parse('2026-12-05'),
+    });
+    expect(text).toContain('~$39.00 left');
+    expect(text).toContain('3 call(s) without a known price');
+    expect(text).toContain('no longer reach back to 2026-12-01');
   });
 });

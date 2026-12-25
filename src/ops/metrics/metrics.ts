@@ -13,7 +13,10 @@
  * {@link MetricsOptions.maxSeries} and counts the rest under `other`.
  */
 
-import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
+import {
+  uncachedInputTokens,
+  type CanonicalUsageEvent,
+} from '../../lifecycle/usage-event.js';
 import type { UsageEventSink } from '../../lifecycle/event-sinks.js';
 
 /** Label names and values of one series. */
@@ -409,7 +412,18 @@ export class MetricsSink implements UsageEventSink {
       );
     }
     for (const [kind, field] of TOKEN_KINDS) {
-      const tokens = event[field];
+      const counted = event[field];
+      // The kinds add up to all tokens (Task 146): `input` is without what
+      // was read from the cache, also for a provider that counts it in.
+      const tokens =
+        kind === 'input' && typeof counted === 'number'
+          ? uncachedInputTokens(
+              event.provider,
+              event.nativeModel ?? '',
+              counted,
+              event.cacheReadTokens ?? 0,
+            )
+          : counted;
       if (typeof tokens === 'number' && tokens > 0) {
         this.registry.inc(
           'aipp_tokens_total',

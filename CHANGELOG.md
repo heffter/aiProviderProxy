@@ -700,6 +700,29 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
 
 ### Fixed
 
+- Second review (2026-12-25, Task 146), figures and decisions:
+  - A usage window that has reset since it was read no longer counts as used up.
+    Live overflow would have moved sessions to the paid API for it.
+  - The council, `replay-eval` and `council-eval` price cached tokens of
+    OpenAI-format providers right (they were subtracted twice, so costs came out
+    too low), and one-hour cache writes at their own price. The worst case of a
+    replay includes cache writes. Costs in reports made before are too low.
+  - `aipp savings` prices cache writes as input for a provider without a price
+    for them, instead of leaving most Claude requests out. The shadow report
+    counts only the requests for the model a decision is about, and shadow mode
+    decides when live mode would.
+  - `aipp window-burn` leaves the readings of a ChatGPT plan out.
+  - Cache health, the per-minute token limits of providers and the metric
+    `aipp_tokens_total` count cached tokens once.
+  - `aipp balance` gives no estimate while budgets are off, counts costs entered
+    by `budget release --actual`, and uses the UTC month like the budget.
+  - `aipp policy replay` names the rules it cannot test; `policy explain` knows
+    the monthly ceiling and `budget.unpriced`.
+  - `council-eval` recommends nothing on fewer than 20 judged answers, and books
+    a council that failed after it was paid for.
+  - Budget alerts cover the monthly ceiling. The dashboard says how many paid
+    requests have no price. A full ChatGPT window no longer marks the other one.
+    The status line says when its reading is old.
 - Second review (2026-12-25, Task 145):
   - An idle connection to the Claude Code proxy no longer keeps the gateway from
     stopping. The proxy bounds its connections (`server.maxConnections`).

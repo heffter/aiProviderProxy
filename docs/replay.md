@@ -226,3 +226,11 @@ original", not as "better". (The report's `inconclusive` label is the
 candidate verdict applied to a calibration; for a calibration the tie count
 is the result.) A stronger check would show each candidate/original pair in
 both orders and count the verdicts that flip.
+
+## Costs in reports before 2026-12-25
+
+Until Task 146 the cost of a candidate that is not a Claude model was too low
+whenever it read from its prompt cache: the cached tokens were subtracted from an
+input that did not contain them. This goes for the costs of the `gpt` and `gemini`
+candidates and judges in the tables above. The win rates are not affected. The
+reports do not hold the token counts, so the costs cannot be worked out again.

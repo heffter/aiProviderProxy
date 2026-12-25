@@ -155,7 +155,7 @@ export function hourlyWindow(now: number): string {
 }
 
 /** The longest month, which the monthly ceiling looks back over. */
-const MIN_RETENTION_DAYS = 31;
+export const MIN_RETENTION_DAYS = 31;
 
 /** The breach action taken when a ceiling is crossed. */
 export type BreachAction = 'block' | 'warn' | 'downgrade' | 'alert';
@@ -338,6 +338,7 @@ export interface BudgetAlertTarget {
     currentPercent: number,
     currentSpend: number,
     limit: number,
+    period?: 'daily' | 'monthly',
   ): unknown;
   fireBreach(breachType: string, currentSpend: number, limit: number): unknown;
 }
@@ -448,6 +449,11 @@ export class BudgetManager {
     );
     this.compactIfDue();
     this.refreshWindows();
+    // Reached before this start: told then. A month lasts long, and every
+    // restart in it would say so again.
+    for (const threshold of this.newMonthlyThresholds()) {
+      this.firedThresholds.add(`${this.monthKey()}:${threshold}`);
+    }
     const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
     if (heartbeatMs > 0) {
       this.timer = setInterval(() => this.maintain(), heartbeatMs);
@@ -643,6 +649,28 @@ export class BudgetManager {
     const percent = this.dailyPercent();
     return this.config.alertThresholds.filter(
       (t) => percent >= t && !this.firedThresholds.has(`${this.dailyKey}:${t}`),
+    );
+  }
+
+  private monthKey(): string {
+    return this.dailyKey.slice(0, 'YYYY-MM'.length);
+  }
+
+  private monthlyPercent(): number {
+    return this.monthlyLimit > 0
+      ? (this.monthlyCache / this.monthlyLimit) * 100
+      : 0;
+  }
+
+  /** The same for the UTC month (Task 146): its ceiling had no warning. */
+  private newMonthlyThresholds(): number[] {
+    if (this.monthlyLimit <= 0) {
+      return [];
+    }
+    const percent = this.monthlyPercent();
+    return this.config.alertThresholds.filter(
+      (t) =>
+        percent >= t && !this.firedThresholds.has(`${this.monthKey()}:${t}`),
     );
   }
 
@@ -858,6 +886,18 @@ export class BudgetManager {
         // threshold would be lost (Task 54.12).
         if (sent !== null && sent !== undefined) {
           this.markThresholdFired(threshold);
+        }
+      }
+      for (const threshold of this.newMonthlyThresholds()) {
+        const sent = this.alerts.fireThreshold(
+          threshold,
+          this.monthlyPercent(),
+          this.monthlyCache,
+          this.monthlyLimit,
+          'monthly',
+        );
+        if (sent !== null && sent !== undefined) {
+          this.firedThresholds.add(`${this.monthKey()}:${threshold}`);
         }
       }
     } catch {

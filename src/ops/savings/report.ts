@@ -18,7 +18,11 @@
  */
 
 import type { HistoryEntry } from '../trackers/history-sink.js';
-import { priceUsage, type PriceSnapshot } from '../pricing/snapshot.js';
+import {
+  priceUsage,
+  ratesFor,
+  type PriceSnapshot,
+} from '../pricing/snapshot.js';
 import { speaksAnthropicMessages } from '../../models/claude-platforms.js';
 import { uncachedInputTokens } from '../../lifecycle/usage-event.js';
 
@@ -129,14 +133,35 @@ export function priceEntryAt(
     ? (e.cacheWriteShortTokens ?? 0)
     : (e.cacheWriteTokens ?? 0);
   const writeLong = split ? (e.cacheWriteLongTokens ?? 0) : 0;
+  // Another model than the one that served it (Task 146): what that provider
+  // has no cache price for, it would have charged as plain input. For the model
+  // that did serve it, a missing price is a price aipp does not know.
+  const rates =
+    m.provider === e.provider && m.model === e.nativeModel
+      ? undefined
+      : snapshot && ratesFor(snapshot, m.provider, m.model);
+  const plain = (tokens: number, rate: number | undefined): boolean =>
+    rates !== undefined && tokens > 0 && rate === undefined;
+  const readPlain = plain(cacheRead, rates?.cacheRead);
+  const shortPlain = plain(writeShort, rates?.cacheWriteShort);
+  const longPlain = plain(writeLong, rates?.cacheWriteLong);
+  const read = readPlain ? 0 : cacheRead;
   return priceUsage(snapshot, {
     provider: m.provider,
     model: m.model,
-    inputTokens: reportedInput(m.provider, m.model, fresh, cacheRead),
+    inputTokens: reportedInput(
+      m.provider,
+      m.model,
+      fresh +
+        (readPlain ? cacheRead : 0) +
+        (shortPlain ? writeShort : 0) +
+        (longPlain ? writeLong : 0),
+      read,
+    ),
     outputTokens: e.outputTokens,
-    cacheReadTokens: cacheRead,
-    cacheWriteShortTokens: writeShort,
-    cacheWriteLongTokens: writeLong,
+    cacheReadTokens: read,
+    cacheWriteShortTokens: shortPlain ? 0 : writeShort,
+    cacheWriteLongTokens: longPlain ? 0 : writeLong,
   });
 }
 
@@ -243,7 +268,7 @@ export interface ShadowDecision {
 
 /** What dynamic routing would have done to the recorded sessions. */
 export interface ShadowReport {
-  /** Sessions with a shadow decision in the window. */
+  /** Decisions in the window: one per session and model asked for. */
   sessions: number;
   /** Of those, sessions it would have kept where they were. */
   stayed: number;
@@ -259,7 +284,7 @@ export interface ShadowReport {
   apiActualUsd: number;
   /** The same tokens on the chosen model, USD. */
   apiWouldBeUsd: number;
-  /** Moved sessions whose requests could not all be priced. */
+  /** Moved sessions left out of the money: not every request has a price. */
   unpriced: number;
   /**
    * Subscription downshift (Task 72): sessions that would move to a smaller
@@ -317,7 +342,11 @@ export function buildShadowReport(
   decisions: readonly ShadowDecision[],
   entries: readonly HistoryEntry[],
   snapshot: PriceSnapshot | undefined,
-  options: { since?: Date },
+  options: {
+    since?: Date;
+    /** Resolve a requested model name, as the gateway does. */
+    resolveRequested?: SavingsOptions['resolveRequested'];
+  },
 ): ShadowReport {
   const since = options.since?.getTime();
   const first = new Map<string, ShadowDecision>();
@@ -325,14 +354,27 @@ export function buildShadowReport(
     if (since !== undefined && !(Date.parse(d.ts) >= since)) {
       continue;
     }
-    const seen = first.get(d.sessionId);
+    const key = `${d.sessionId}\n${d.requested}`;
+    const seen = first.get(key);
     if (!seen || Date.parse(d.ts) < Date.parse(seen.ts)) {
-      first.set(d.sessionId, d);
+      first.set(key, d);
     }
   }
+  const sessions = new Set([...first.values()].map((d) => d.sessionId));
+  /** The session's requests the decision is about (Task 146). */
+  const requestsOf = (d: ShadowDecision): HistoryEntry[] =>
+    (bySession.get(d.sessionId) ?? []).filter((e) => {
+      // A session also asks for other models, for its helpers. Counted under
+      // the main one, a Haiku request was priced as Opus.
+      const asked = options.resolveRequested?.(e.requestedModel);
+      return (
+        `${e.provider}/${e.nativeModel}` === d.requested ||
+        (asked && `${asked.provider}/${asked.model}`) === d.requested
+      );
+    });
   const bySession = new Map<string, HistoryEntry[]>();
   for (const e of entries) {
-    if (e.success && e.sessionId && first.has(e.sessionId)) {
+    if (e.success && e.sessionId && sessions.has(e.sessionId)) {
       const list = bySession.get(e.sessionId) ?? [];
       list.push(e);
       bySession.set(e.sessionId, list);
@@ -352,7 +394,7 @@ export function buildShadowReport(
   };
   for (const d of first.values()) {
     if (d.subscription && d.downshift) {
-      addDownshift(r, d, bySession.get(d.sessionId) ?? [], snapshot);
+      addDownshift(r, d, requestsOf(d), snapshot);
     }
     if (d.stay) {
       r.stayed += 1;
@@ -365,7 +407,7 @@ export function buildShadowReport(
     let actual = 0;
     let tokens = 0;
     let complete = true;
-    for (const e of bySession.get(d.sessionId) ?? []) {
+    for (const e of requestsOf(d)) {
       const at = priceEntryAt(e, choice, snapshot);
       const now = d.subscription
         ? priceEntryAt(e, requested, snapshot)
@@ -387,7 +429,9 @@ export function buildShadowReport(
         (e.cacheWriteTokens ?? 0);
     }
     if (!complete) {
+      // Part of a session's cost beside all of its tokens would mislead.
       r.unpriced += 1;
+      continue;
     }
     if (d.subscription) {
       r.subscriptionApiUsd += wouldBe;

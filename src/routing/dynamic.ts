@@ -170,6 +170,22 @@ export interface WindowPressure {
   projected?: number;
 }
 
+/**
+ * Whether a window has reset since it was read. One that names no reset time
+ * has when its whole length has passed.
+ */
+function hasReset(
+  reading: WindowSnapshot['windows'][number],
+  observedAt: number,
+  now: number,
+): boolean {
+  if (reading.resetsAt !== undefined) {
+    return reading.resetsAt <= now;
+  }
+  const length = windowLengthMs(reading.window);
+  return length !== undefined && observedAt + length <= now;
+}
+
 /** Shadow-price limits, as projected end-of-window utilization (0..1). */
 export interface PressureLimits {
   softLimit: number;
@@ -198,7 +214,12 @@ export function windowPressure(
     return { factor: 0 };
   }
   let worst: WindowPressure = { factor: 0 };
-  for (const w of snapshot.windows) {
+  // A window that has reset since the reading is empty again (Task 146),
+  // whatever the reading said of it.
+  const live = snapshot.windows.filter(
+    (w) => !hasReset(w, snapshot.observedAt, now),
+  );
+  for (const w of live) {
     if (w.status === 'rejected' || w.utilization >= limits.hardLimit) {
       return { factor: Infinity, window: w.window, projected: w.utilization };
     }
@@ -225,7 +246,12 @@ export function windowPressure(
       worst = { factor, window: w.window, projected };
     }
   }
-  if (snapshot.status === 'rejected') {
+  // The status is of the plan as a whole. Once one of the windows has reset it
+  // may have been about that one, and says nothing any more.
+  if (
+    snapshot.status === 'rejected' &&
+    live.length === snapshot.windows.length
+  ) {
     return { ...worst, factor: Infinity };
   }
   return worst;

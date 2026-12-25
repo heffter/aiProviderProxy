@@ -172,8 +172,15 @@ export interface BalanceRow {
   live?: LiveBalance;
   liveError?: string;
   estimate?: BalanceEstimate;
-  /** Spend aipp recorded for the provider this month, in USD. */
-  monthSpentUsd: number;
+  /**
+   * Spend aipp recorded for the provider this UTC month, in USD; undefined
+   * when nothing is recorded, as budgets are off (Task 146).
+   */
+  monthSpentUsd: number | undefined;
+  /** Calls since the prepaid date whose cost is not known. */
+  unpricedCalls?: number;
+  /** The records do not reach back to the prepaid date. */
+  recordsStartLater?: boolean;
 }
 
 function money(n: number, currency = 'USD'): string {
@@ -188,7 +195,10 @@ export function balanceReportLines(rows: BalanceRow[]): string[] {
   const width = Math.max(8, ...rows.map((r) => r.provider.length));
   for (const row of rows) {
     const name = row.provider.padEnd(width);
-    const month = `aipp this month ${money(row.monthSpentUsd)}`;
+    const month =
+      row.monthSpentUsd === undefined
+        ? 'aipp records no spend: budgets are off'
+        : `aipp this month ${money(row.monthSpentUsd)}`;
     if (row.live) {
       const l = row.live;
       const detail =
@@ -204,6 +214,20 @@ export function balanceReportLines(rows: BalanceRow[]): string[] {
         e.uncertainUsd > 0 ? ` + ${money(e.uncertainUsd)} uncertain` : '';
       lines.push(
         `${name}  ~${money(e.available)} left  estimate: ${money(e.amountUsd)} on ${e.asOf} - ${money(e.spentUsd)} via aipp${uncertain}  ${month}`,
+      );
+      if (row.unpricedCalls) {
+        lines.push(
+          `${' '.repeat(width)}  at most that: ${row.unpricedCalls} call(s) without a known price are not in it`,
+        );
+      }
+      if (row.recordsStartLater) {
+        lines.push(
+          `${' '.repeat(width)}  at most that: aipp's records no longer reach back to ${e.asOf} (budget.retentionDays)`,
+        );
+      }
+    } else if (row.monthSpentUsd === undefined) {
+      lines.push(
+        `${name}  unknown  ${row.liveError ? `live: ${row.liveError}; ` : ''}an estimate needs budget.enabled: ${month}`,
       );
     } else {
       lines.push(
@@ -231,8 +255,15 @@ export interface CollectInput {
   /** aipp's recorded spend per provider since a time. */
   spendSince: (
     sinceMs: number,
-  ) => Record<string, { spentUsd: number; uncertainUsd: number }>;
-  /** Start of the current month, epoch ms. */
+  ) => Record<
+    string,
+    { spentUsd: number; uncertainUsd: number; unpricedCalls?: number }
+  >;
+  /** Whether spend is recorded at all: budgets are on. */
+  recording: boolean;
+  /** How far back the records go, epoch ms. */
+  recordsSinceMs: number;
+  /** Start of the current UTC month, as the budget counts it, epoch ms. */
   monthStartMs: number;
   fetchFn: BalanceFetch;
 }
@@ -249,7 +280,9 @@ export async function collectBalances(
     input.providers.map(async (provider): Promise<BalanceRow> => {
       const row: BalanceRow = {
         provider,
-        monthSpentUsd: month[provider]?.spentUsd ?? 0,
+        monthSpentUsd: input.recording
+          ? (month[provider]?.spentUsd ?? 0)
+          : undefined,
       };
       const key = input.keyFor(provider);
       if (key && LIVE_READERS[provider]) {
@@ -261,13 +294,16 @@ export async function collectBalances(
         row.liveError = live.error;
       }
       const prepaid = input.prepaidFor(provider);
-      if (prepaid) {
+      if (prepaid && input.recording) {
         const since = Date.parse(prepaid.asOf);
         const spend = input.spendSince(since)[provider] ?? {
           spentUsd: 0,
           uncertainUsd: 0,
+          unpricedCalls: 0,
         };
         row.estimate = estimateBalance(prepaid, spend);
+        row.unpricedCalls = spend.unpricedCalls ?? 0;
+        row.recordsStartLater = since < input.recordsSinceMs;
       }
       return row;
     }),

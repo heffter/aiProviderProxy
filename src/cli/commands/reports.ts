@@ -13,6 +13,7 @@ import {
   attribute,
   burnIntervals,
   burnReportLines,
+  claudeReadings,
   parseBurnLog,
   parseHistoryLine,
   summarizeBurn,
@@ -38,7 +39,12 @@ import {
   overflowLines,
   readOverflowAttempts,
 } from '../../ops/overflow/report.js';
-import { BURN_FILE } from '../../ops/subscription/windows.js';
+import { isStale } from '../../ops/pricing/snapshot.js';
+import {
+  BURN_FILE,
+  WINDOWS_FILE,
+  readWindowSnapshots,
+} from '../../ops/subscription/windows.js';
 import {
   checkForecast,
   forecastCheckLines,
@@ -73,7 +79,12 @@ export async function cmdWindowBurn(
     }
     return 0;
   }
-  const intervals = burnIntervals(parseBurnLog(readFileSync(burnFile, 'utf8')));
+  const intervals = burnIntervals(
+    claudeReadings(
+      parseBurnLog(readFileSync(burnFile, 'utf8')),
+      readWindowSnapshots(dataFile(WINDOWS_FILE)),
+    ),
+  );
   const since = Math.min(...intervals.map((i) => i.from), Infinity);
   const requests: BurnRequest[] = [];
   const historyFile = dataFile('history.jsonl');
@@ -172,17 +183,18 @@ export async function cmdSavings(
       Number.POSITIVE_INFINITY,
       { dropContent: true },
     );
+    const resolveRequested = (model: string) =>
+      resolveModel(model, { overrides: config.models.overrides }) ?? undefined;
     const report = buildSavingsReport(history, snapshot, {
       since: new Date(Date.now() - days * 86_400_000),
-      resolveRequested: (model) =>
-        resolveModel(model, { overrides: config.models.overrides }) ??
-        undefined,
+      resolveRequested,
     });
     // Task 68.3: dynamic routing's shadow decisions, when any were logged.
     const shadowFile = dataFile(SHADOW_FILE);
     const shadow = existsSync(shadowFile)
       ? buildShadowReport(readShadowDecisions(shadowFile), history, snapshot, {
           since: new Date(Date.now() - days * 86_400_000),
+          resolveRequested,
         })
       : undefined;
     if (json) {
@@ -201,6 +213,11 @@ export async function cmdSavings(
       top,
       priced: snapshot !== undefined,
     });
+    if (snapshot && isStale(snapshot, new Date())) {
+      printed.lines.push(
+        `NOTE: these prices expired; they were fetched ${snapshot.fetchedAt}.`,
+      );
+    }
     if (shadow) {
       printed.lines.push(...shadowLines(shadow));
     }

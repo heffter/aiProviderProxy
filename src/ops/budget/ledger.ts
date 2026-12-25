@@ -840,32 +840,40 @@ export class SqliteLedgerStore implements LedgerStore {
 
   /**
    * API spend per provider since a time (Task 81): reconciled actual cost,
-   * and the liability of calls whose cost is unknown (`uncertain`), apart.
+   * and the liability of calls whose cost is unknown (`uncertain`), apart. A
+   * call released by hand counts at the cost that was given for it. Calls of
+   * known usage without a price are counted, as nothing can be summed.
    * Rows older than `budget.retentionDays` are compacted away, so a
    * window reaching further back undercounts.
    */
   spendByProvider(
     sinceMs: number,
-  ): Record<string, { spentUsd: number; uncertainUsd: number }> {
+  ): Record<
+    string,
+    { spentUsd: number; uncertainUsd: number; unpricedCalls: number }
+  > {
     const rows = this.db
       .prepare(
         `SELECT provider,
-                SUM(CASE WHEN state = 'reconciled' THEN COALESCE(actual_usd, 0) ELSE 0 END) AS spent,
-                SUM(CASE WHEN state = 'uncertain' THEN liability_usd ELSE 0 END) AS uncertain
+                SUM(CASE WHEN state = 'uncertain' THEN 0 ELSE COALESCE(actual_usd, 0) END) AS spent,
+                SUM(CASE WHEN state = 'uncertain' THEN liability_usd ELSE 0 END) AS uncertain,
+                SUM(CASE WHEN state = 'reconciled' AND actual_usd IS NULL THEN 1 ELSE 0 END) AS unpriced
          FROM reservations
-         WHERE created_at >= ? AND state IN ('reconciled', 'uncertain')
+         WHERE created_at >= ? AND state IN ('reconciled', 'uncertain', 'released')
          GROUP BY provider`,
       )
       .all(sinceMs) as Array<{
       provider: string;
       spent: number | null;
       uncertain: number | null;
+      unpriced: number | null;
     }>;
-    const out: Record<string, { spentUsd: number; uncertainUsd: number }> = {};
+    const out: ReturnType<SqliteLedgerStore['spendByProvider']> = {};
     for (const r of rows) {
       out[r.provider] = {
         spentUsd: r.spent ?? 0,
         uncertainUsd: r.uncertain ?? 0,
+        unpricedCalls: r.unpriced ?? 0,
       };
     }
     return out;

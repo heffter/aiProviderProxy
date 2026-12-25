@@ -39,6 +39,9 @@ export interface StatusLineInput {
 /** The separator between the parts of the line. */
 const SEPARATOR = ' | ';
 
+/** From this age on the line says how old its window readings are, ms. */
+const OLD_READING_MS = 60 * 60 * 1000;
+
 /** The provider of snapshots that name none. */
 export const DEFAULT_STATUS_PROVIDER = 'anthropic';
 
@@ -75,7 +78,10 @@ function windowParts(snapshot: WindowSnapshot, now: number): string[] {
         : '';
     let detail = left;
     if (forecast.state === 'runs-out') {
-      detail = `out in ~${durationText((forecast.exhaustsAt ?? now) - now)}`;
+      detail =
+        (forecast.exhaustsAt ?? now) <= now
+          ? 'may be used up'
+          : `out in ~${durationText((forecast.exhaustsAt ?? now) - now)}`;
     } else if (forecast.state === 'exhausted') {
       detail = left ? `used up, ${left}` : 'used up';
     }
@@ -100,6 +106,10 @@ export function statusLine(input: StatusLineInput): string {
   const snapshot = latestSnapshot(input.snapshots, input.provider);
   const windows = snapshot ? windowParts(snapshot, input.now) : [];
   parts.push(...(windows.length > 0 ? windows : ['windows: no reading']));
+  const age = snapshot ? input.now - snapshot.observedAt : 0;
+  if (windows.length > 0 && age >= OLD_READING_MS) {
+    parts.push(`read ${durationText(age)} ago`);
+  }
   if (input.lastRequest) {
     const { provider, routedModel } = input.lastRequest;
     parts.push(

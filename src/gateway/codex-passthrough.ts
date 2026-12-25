@@ -160,13 +160,27 @@ export function parseCodexHeaders(
       ...(Number.isFinite(resetAt) && resetAt > 0
         ? { resetsAt: resetAt * 1000 }
         : {}),
-      ...(first(headers['x-codex-rate-limit-reached-type'])
-        ? { status: 'rejected' }
-        : {}),
     });
   }
   if (windows.length === 0) {
     return undefined;
+  }
+  const reached = first(headers['x-codex-rate-limit-reached-type']);
+  if (reached) {
+    // One window is used up, not both (Task 146): the one that is named, those
+    // that are full, else the fullest.
+    const named = windows.filter((w) => reached.includes(w.name ?? '-'));
+    const full = windows.filter((w) => w.utilization >= 1);
+    const fullest = windows.reduce((a, b) =>
+      b.utilization > a.utilization ? b : a,
+    );
+    for (const w of named.length > 0
+      ? named
+      : full.length > 0
+        ? full
+        : [fullest]) {
+      w.status = 'rejected';
+    }
   }
   windows.sort((a, b) => a.window.localeCompare(b.window));
   const limit = first(headers['x-codex-active-limit']);

@@ -11,7 +11,7 @@
 import { z } from 'zod';
 import { resolveModel } from '../models/aliases.js';
 import {
-  priceUsage,
+  priceMessagesUsage,
   ratesFor,
   type PriceSnapshot,
 } from '../ops/pricing/snapshot.js';
@@ -141,14 +141,11 @@ export function councilHost(options: CouncilHostOptions): CouncilDeps {
         );
       }
       const { text, usage } = messageText(res.body);
-      const costUsd = priceUsage(options.pricing(), {
-        provider: providerOf(call.model),
-        model: call.model,
-        inputTokens: usage.input_tokens ?? 0,
-        outputTokens: usage.output_tokens ?? 0,
-        cacheReadTokens: usage.cache_read_input_tokens ?? 0,
-        cacheWriteShortTokens: usage.cache_creation_input_tokens ?? 0,
-      });
+      const costUsd = priceMessagesUsage(
+        options.pricing(),
+        { provider: providerOf(call.model), model: call.model },
+        usage,
+      );
       return { text, ...(costUsd !== undefined ? { costUsd } : {}) };
     },
   };

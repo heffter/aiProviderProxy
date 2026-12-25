@@ -18,7 +18,10 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { Reservations, costOrHeld } from '../budget/reservations.js';
 import { setAside } from '../trackers/damaged.js';
 import type { UsageEventSink } from '../../lifecycle/event-sinks.js';
-import type { CanonicalUsageEvent } from '../../lifecycle/usage-event.js';
+import {
+  uncachedInputTokens,
+  type CanonicalUsageEvent,
+} from '../../lifecycle/usage-event.js';
 
 /** The file, in the aipp data directory, that holds per-provider spend. */
 export const PROVIDER_LIMITS_FILE = 'provider-limits.json';
@@ -207,7 +210,12 @@ export class ProviderLimitTracker implements UsageEventSink {
       const now = this.now();
       // Providers count cached input toward their per-minute token limits.
       const tokens =
-        (event.inputTokens ?? 0) +
+        uncachedInputTokens(
+          event.provider,
+          event.nativeModel ?? '',
+          event.inputTokens ?? 0,
+          event.cacheReadTokens ?? 0,
+        ) +
         (event.cacheReadTokens ?? 0) +
         (event.cacheWriteShortTokens ?? 0) +
         (event.cacheWriteLongTokens ?? 0) +

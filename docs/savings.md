@@ -65,3 +65,15 @@ flat-rate subscription show up under **subscription** and contribute
 nothing. Switching a long session also throws away its prompt cache, which
 for agent workloads is often the largest share of the cost. Session pinning
 ([sessions.md](sessions.md)) keeps a session on one model for that reason.
+
+## What is priced how (Task 146)
+
+- **Cache writes and reads at another provider.** Where the other model has no
+  price for them, as OpenAI's have none for writes, they count as plain input. For
+  the model that served the request, a missing price stays a missing price.
+- **Shadow decisions** are kept per session and model asked for, as live mode
+  decides, and Claude Code's probes are left out. A decision counts only the
+  session's requests for that model.
+- **A session with a request that has no price** is left out of the sums whole.
+- **Not included:** what a Claude request spent on an advisor model. The budget
+  counts it.

@@ -158,7 +158,8 @@ describe('ProviderLimitTracker', () => {
 
   it('enforces tokens per minute, cached input included', () => {
     const t = make({ deepseek: limits({ tpm: 1_000 }) });
-    t.record(event('deepseek', { input: 100, output: 100, cacheRead: 700 }));
+    // DeepSeek counts the 700 cached tokens into its 800 (Task 146).
+    t.record(event('deepseek', { input: 800, output: 100, cacheRead: 700 }));
     expect(t.check('deepseek', 'm').allowed).toBe(true);
     t.record(event('deepseek', { input: 50, output: 50 }));
     expect(t.check('deepseek', 'm').reason).toBe('limits:tpm:deepseek');

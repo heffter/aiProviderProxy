@@ -5,6 +5,7 @@
  * Split out of `cli.ts` (Task 114); behaviour and output are unchanged.
  */
 
+import { resolveModel } from '../../models/index.js';
 import { configHome, loadConfig, redactError } from '../../config/index.js';
 import { dataFile, DATA_FILES } from '../../ops/index.js';
 import {
@@ -50,12 +51,15 @@ const COMPLEXITIES: readonly Complexity[] = ['simple', 'moderate', 'complex'];
 /** Map an untyped routing-log v2 line to a replay record (lenient defaults). */
 function toReplayRecord(rec: Record<string, unknown>): ReplayRecord {
   const complexity = rec.complexity;
-  const candidate =
+  const routed =
     typeof rec.routedModel === 'string'
       ? rec.routedModel
       : typeof rec.candidateModel === 'string'
         ? rec.candidateModel
         : '';
+  // As live routing names it (Task 146).
+  const candidate =
+    typeof rec.provider === 'string' ? `${rec.provider}/${routed}` : routed;
   return {
     agentName: typeof rec.agentName === 'string' ? rec.agentName : undefined,
     agentFingerprint:
@@ -107,25 +111,48 @@ export function cmdPolicy(args: string[], io: CliIO): number {
   }
 
   const records: ReplayRecord[] = [];
+  /** Requests about which the log does not say what a rule may ask for. */
+  let bare = 0;
   for (const line of readFileSync(logPath, 'utf8').split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) {
       continue;
     }
     try {
-      records.push(
-        toReplayRecord(JSON.parse(trimmed) as Record<string, unknown>),
-      );
+      const rec = JSON.parse(trimmed) as Record<string, unknown>;
+      if (typeof rec.attemptIndex === 'number' && rec.attemptIndex > 0) {
+        // A retry or a fallback: the policy chose once, for the request.
+        continue;
+      }
+      if (
+        rec.agentName === undefined &&
+        rec.agentFingerprint === undefined &&
+        rec.taskType === undefined &&
+        rec.complexity === undefined
+      ) {
+        bare += 1;
+      }
+      records.push(toReplayRecord(rec));
     } catch {
       // skip a malformed line rather than aborting the whole replay
     }
   }
 
   const summary = replayPolicy(records, policy);
+  // A rule that names the model already in use, in another form, changes none.
+  const changes = summary.changes.filter((change) => {
+    const to = resolveModel(change.to);
+    return !to || `${to.provider}/${to.model}` !== change.from;
+  });
   io.out(
-    `replayed ${summary.total} record(s): ${summary.changed} changed, ${summary.unchanged} unchanged`,
+    `replayed ${summary.total} request(s): ${changes.length} changed, ${summary.total - changes.length} unchanged`,
   );
-  for (const change of summary.changes) {
+  if (bare > 0) {
+    io.out(
+      `NOT TESTED: rules on an agent, a task type or a difficulty. The routing log does not record these; ${bare} request(s) were taken as "general" and "moderate".`,
+    );
+  }
+  for (const change of changes) {
     io.out(`  ${change.from} -> ${change.to}  (${change.resolvedBy})`);
   }
   return 0;
@@ -290,6 +317,7 @@ export async function cmdPolicyExplain(
         snapshot,
         { provider: hop.provider, model: hop.model, body },
         settings,
+        config.budget.unpriced,
       ),
     );
     return printReport(

@@ -225,7 +225,7 @@ describe('MetricsSink', () => {
         provider: 'openai',
         kind: 'input',
       }),
-    ).toBe(100);
+    ).toBe(95);
     expect(
       m.counterValue('aipp_tokens_total', {
         provider: 'openai',
@@ -299,7 +299,7 @@ describe('MetricsSink', () => {
         provider: 'openai',
         kind: 'input',
       }),
-    ).toBe(100);
+    ).toBe(95);
     // A refused request used no tokens: no series for it.
     expect(m.render()).not.toContain('aipp_tokens_total{provider="anthropic"');
   });

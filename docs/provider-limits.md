@@ -86,3 +86,7 @@ from the schema aipp validates with, so it cannot disagree with it. Point
 `"$schema"` at it, as above, and VS Code (and other editors) autocomplete and
 check every key, including these. `aipp config schema` prints the current
 schema; a test fails when the committed copy is out of date.
+
+`tpm` counts every token once: input, cached input and output. Most providers count
+cached tokens into the input they report, and aipp does not add them again
+(Task 146).

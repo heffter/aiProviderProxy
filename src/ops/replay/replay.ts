@@ -28,6 +28,7 @@
  * real run needs an approved amount it stops before passing.
  */
 
+import { requestedCacheWrite } from '../budget/liability.js';
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { familyOf } from '../../council/host.js';
@@ -598,6 +599,8 @@ export interface ReplayDeps {
     model: string,
     inputTokens: number,
     outputTokens: number,
+    /** The prompt cache the request asks to write to (Task 146). */
+    cacheWrite?: 'short' | 'long',
   ) => number | undefined;
   random?: () => number;
   /** Progress, one line per turn. */
@@ -667,7 +670,12 @@ export function estimateRun(
       const answer =
         c === CALIBRATION_CANDIDATE
           ? 0
-          : deps.estimate(c, t.inputTokens, settings.maxTokens);
+          : deps.estimate(
+              c,
+              t.inputTokens,
+              settings.maxTokens,
+              requestedCacheWrite(t.request),
+            );
       const judge = deps.estimate(
         settings.judge,
         JUDGE_INPUT_TOKENS,
@@ -732,8 +740,12 @@ export async function runReplay(
       const worst =
         (calibrating
           ? 0
-          : (deps.estimate(model, turn.inputTokens, settings.maxTokens) ??
-            Infinity)) +
+          : (deps.estimate(
+              model,
+              turn.inputTokens,
+              settings.maxTokens,
+              requestedCacheWrite(turn.request),
+            ) ?? Infinity)) +
         (deps.estimate(
           settings.judge,
           JUDGE_INPUT_TOKENS,
@@ -781,7 +793,12 @@ export async function runReplay(
       const costUsd = calibrating ? 0 : deps.price(model, parsed.usage ?? {});
       spent +=
         costUsd ??
-        deps.estimate(model, turn.inputTokens, settings.maxTokens) ??
+        deps.estimate(
+          model,
+          turn.inputTokens,
+          settings.maxTokens,
+          requestedCacheWrite(turn.request),
+        ) ??
         0;
       const referenceSize = answerSize(turn.reference);
       const result: TurnResult = {

@@ -13,6 +13,7 @@
  * model.
  */
 
+import { speaksAnthropicMessages } from '../../models/claude-platforms.js';
 import {
   anthropicModelOf,
   platformPriceFactor,
@@ -189,6 +190,37 @@ export function snapshotFromRateCards(
     activeOn: options.activeOn,
     models,
   };
+}
+
+/**
+ * Price the `usage` of an Anthropic message the gateway answered with, whatever
+ * provider served it (Task 146). In that shape the input leaves cached tokens
+ * out. {@link priceUsage} takes a provider's own counts, in which most include
+ * them, so they are put back first; without that they were subtracted twice.
+ */
+export function priceMessagesUsage(
+  snapshot: PriceSnapshot | undefined,
+  model: { provider: string; model: string },
+  usage: Readonly<Record<string, unknown>>,
+): number | undefined {
+  const count = (value: unknown): number =>
+    typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  const read = count(usage.cache_read_input_tokens);
+  const written = count(usage.cache_creation_input_tokens);
+  const split = usage.cache_creation as
+    { ephemeral_1h_input_tokens?: unknown } | null | undefined;
+  const long = Math.min(written, count(split?.ephemeral_1h_input_tokens));
+  const fresh = count(usage.input_tokens);
+  return priceUsage(snapshot, {
+    ...model,
+    inputTokens: speaksAnthropicMessages(model.provider, model.model)
+      ? fresh
+      : fresh + read,
+    outputTokens: count(usage.output_tokens),
+    cacheReadTokens: read,
+    cacheWriteShortTokens: written - long,
+    cacheWriteLongTokens: long,
+  });
 }
 
 /** True when a persisted value is a snapshot this version can use. */

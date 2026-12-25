@@ -50,3 +50,12 @@ Mistral or Amazon Bedrock. OpenAI and Anthropic report spend through admin
 keys only, and Google and Bedrock through their cloud billing. Unofficial
 console endpoints (Perplexity, Z.ai) are not used: they are undocumented and
 would send the key to a host other than the API.
+
+## When there is no estimate, or only an upper bound
+
+An estimate is the prepaid amount minus the spend in the budget's ledger, so it
+needs `budget.enabled`. While budgets are off nothing is recorded, and the line
+says so instead of showing the full amount (Task 146). The report adds "at most
+that" when calls without a known price are missing from the sum, or when the
+ledger no longer reaches back to `asOf`. "This month" is the UTC month, as for the
+budget.

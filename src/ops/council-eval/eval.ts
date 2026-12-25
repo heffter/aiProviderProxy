@@ -360,6 +360,8 @@ export interface CouncilEvalReport {
   stopped: boolean;
   /** Proceed with phase 2 only on a measured gain. */
   recommendation: 'proceed' | 'do-not-proceed' | 'inconclusive';
+  /** Why a council that won is still not recommended. */
+  recommendationReason?: string;
 }
 
 /** What the run needs from its host. */
@@ -495,6 +497,12 @@ export function agreementBand(w: number | undefined): string {
   return '0.8-1';
 }
 
+/** Judged answers needed against each baseline before "proceed". */
+export const MIN_JUDGED = 20;
+
+/** Share of the questions the council must have answered for "proceed". */
+export const MIN_ANSWERED_SHARE = 0.8;
+
 /** Summarize the run. */
 export function summarizeCouncilEval(
   results: QuestionResult[],
@@ -551,12 +559,24 @@ export function summarizeCouncilEval(
     agreement[band] = (agreement[band] ?? 0) + 1;
   }
   const verdicts = baselines.map((b) => b.verdict);
-  const recommendation =
-    verdicts.length > 0 && verdicts.every((v) => v === 'better')
-      ? 'proceed'
-      : verdicts.some((v) => v === 'worse')
-        ? 'do-not-proceed'
-        : 'inconclusive';
+  const answered = results.filter((r) => r.council.ok).length;
+  const fewest = Math.min(...baselines.map((b) => b.judged));
+  // A few lucky answers, or a council that mostly fails, are no reason to
+  // turn it on (Task 146).
+  const tooLittle =
+    fewest < MIN_JUDGED
+      ? `only ${fewest} judged answers, at least ${MIN_JUDGED} are needed`
+      : answered < MIN_ANSWERED_SHARE * results.length
+        ? `the council answered only ${answered} of ${results.length} questions`
+        : undefined;
+  const better = verdicts.length > 0 && verdicts.every((v) => v === 'better');
+  const recommendation = better
+    ? tooLittle
+      ? 'inconclusive'
+      : 'proceed'
+    : verdicts.some((v) => v === 'worse')
+      ? 'do-not-proceed'
+      : 'inconclusive';
   return {
     questions: results.length,
     councilOk: results.filter((r) => r.council.ok).length,
@@ -565,7 +585,24 @@ export function summarizeCouncilEval(
     spentUsd: Math.round(spentUsd * 1e6) / 1e6,
     stopped,
     recommendation,
+    ...(better && tooLittle ? { recommendationReason: tooLittle } : {}),
   };
+}
+
+/** What a council run without an answer cost, as far as it says. */
+function failedCouncilCost(
+  reply: { status: number; body: string },
+  capUsd: number,
+): number {
+  try {
+    const { costUsd } = JSON.parse(reply.body) as { costUsd?: unknown };
+    if (typeof costUsd === 'number' && Number.isFinite(costUsd)) {
+      return costUsd;
+    }
+  } catch {
+    // No JSON: judged by the status.
+  }
+  return reply.status >= 400 && reply.status < 500 ? 0 : capUsd;
 }
 
 /**
@@ -623,11 +660,13 @@ export async function runCouncilEval(
         council.ok = false;
       }
     }
-    // An unpriced council run is booked at its cap; a refused one (non-200)
-    // ran no model.
-    spent += council.ok
-      ? (council.costUsd ?? settings.councilCapUsd)
-      : (council.costUsd ?? 0);
+    // A run that does not say what it cost is booked at its cap (Task 146):
+    // one that broke after its calls were paid used to count as free. Only a
+    // request that was turned down ran no model.
+    if (c.status !== 200) {
+      council.costUsd = failedCouncilCost(c, settings.councilCapUsd);
+    }
+    spent += council.costUsd ?? settings.councilCapUsd;
     const result: QuestionResult = {
       question: q.id,
       score: q.score,
@@ -780,6 +819,7 @@ export function councilEvalLines(report: CouncilEvalReport): string[] {
         .map(([band, n]) => `${band}: ${n}`)
         .join(', ') || '-'
     }`,
-    `recommendation: ${report.recommendation}`,
+    `recommendation: ${report.recommendation}` +
+      (report.recommendationReason ? ` (${report.recommendationReason})` : ''),
   ];
 }

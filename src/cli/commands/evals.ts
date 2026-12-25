@@ -10,7 +10,7 @@ import { loadConfig, redactError } from '../../config/index.js';
 import { dataFile } from '../../ops/index.js';
 import type { Config } from '../../config/index.js';
 import { existsSync, writeFileSync } from 'node:fs';
-import { priceUsage, ratesFor } from '../../ops/pricing/snapshot.js';
+import { priceMessagesUsage, ratesFor } from '../../ops/pricing/snapshot.js';
 import { PriceSnapshotStore } from '../../ops/pricing/store.js';
 import { PRODUCT_VERSION } from '../../identity.js';
 import { homedir } from 'node:os';
@@ -100,6 +100,7 @@ function evalPricing(): {
     model: string,
     input: number,
     output: number,
+    cacheWrite?: 'short' | 'long',
   ) => number | undefined;
   price: (
     model: string,
@@ -114,23 +115,28 @@ function evalPricing(): {
   const providerOf = (model: string): string =>
     resolveModel(model)?.provider ?? familyOf(model);
   return {
-    estimate: (model, input, output) => {
+    estimate: (model, input, output, cacheWrite) => {
       const rates = snapshot
         ? ratesFor(snapshot, providerOf(model), model)
         : undefined;
-      return rates?.input === undefined || rates.output === undefined
-        ? undefined
-        : input * rates.input + output * rates.output;
+      if (rates?.input === undefined || rates.output === undefined) {
+        return undefined;
+      }
+      // Writing the prompt to the cache is dearer than plain input, where the
+      // provider charges for it (Task 146).
+      const inputRate = Math.max(
+        rates.input,
+        (cacheWrite && rates.cacheWriteShort) ?? 0,
+        (cacheWrite === 'long' ? rates.cacheWriteLong : undefined) ?? 0,
+      );
+      return input * inputRate + output * rates.output;
     },
     price: (model, usage) =>
-      priceUsage(snapshot, {
-        provider: providerOf(model),
-        model,
-        inputTokens: usage.input_tokens ?? 0,
-        outputTokens: usage.output_tokens ?? 0,
-        cacheReadTokens: usage.cache_read_input_tokens ?? 0,
-        cacheWriteShortTokens: usage.cache_creation_input_tokens ?? 0,
-      }),
+      priceMessagesUsage(
+        snapshot,
+        { provider: providerOf(model), model },
+        usage,
+      ),
   };
 }
 

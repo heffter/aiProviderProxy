@@ -138,17 +138,19 @@ export class AlertManager {
     currentPercent: number,
     currentSpend: number,
     limit: number,
+    period: 'daily' | 'monthly' = 'daily',
   ): Alert | null {
-    if (!this.config.enabled || this.isDuplicate(`threshold:${threshold}`)) {
+    const about = `threshold:${period === 'daily' ? '' : 'monthly:'}${threshold}`;
+    if (!this.config.enabled || this.isDuplicate(about)) {
       return null;
     }
     const severity: AlertSeverity =
       threshold >= 95 ? 'critical' : threshold >= 80 ? 'warning' : 'info';
     return this.createAlert(
       'threshold',
-      `Budget ${threshold}% threshold crossed (${currentPercent.toFixed(1)}% used: $${currentSpend.toFixed(2)} / $${limit})`,
+      `${period === 'daily' ? 'Budget' : 'Monthly budget'} ${threshold}% threshold crossed (${currentPercent.toFixed(1)}% used: $${currentSpend.toFixed(2)} / $${limit})`,
       severity,
-      { threshold, currentPercent, currentSpend, limit },
+      { threshold, currentPercent, currentSpend, limit, period },
     );
   }
 

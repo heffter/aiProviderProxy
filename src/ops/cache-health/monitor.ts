@@ -51,6 +51,7 @@ export class CacheHealthMonitor implements UsageEventSink {
     const observation = cacheObservation({
       timestamp: event.timestampCompleted,
       success: event.success,
+      provider: event.provider,
       nativeModel: event.nativeModel,
       inputTokens: event.inputTokens,
       cacheReadTokens: event.cacheReadTokens,

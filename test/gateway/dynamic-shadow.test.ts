@@ -117,7 +117,7 @@ function setup(
       },
       body: JSON.stringify({
         model: 'claude-opus-5-5',
-        max_tokens: 64,
+        max_tokens: 1024,
         tools: [{ name: 'Edit', input_schema: { type: 'object' } }],
         messages: [{ role: 'user', content: text }],
         ...bodyExtra,
@@ -137,6 +137,19 @@ function setup(
 }
 
 describe('dynamic routing shadow mode', () => {
+  it('decides like live mode: per model asked for, and not on a probe (Task 146)', async () => {
+    const { send, records } = setup();
+    await send('s1', 'hi', {}, { max_tokens: 1 });
+    expect(records()).toEqual([]);
+    await send('s1', 'hi', {}, { model: 'claude-haiku-4-5' });
+    await send('s1');
+    await send('s1');
+    expect(records().map((r) => r.requested)).toEqual([
+      'anthropic/claude-haiku-4-5',
+      'anthropic/claude-opus-5-5',
+    ]);
+  });
+
   it('records one decision per session and never changes the route', async () => {
     const { send, sent, records } = setup();
     expect((await send('s1')).status).toBe(200);

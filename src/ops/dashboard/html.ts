@@ -269,7 +269,7 @@ async function refresh(){
     document.getElementById('summary').innerHTML =
       card('requests', s.totalRequests) +
       card('success', (s.successRate*100).toFixed(0)+'%') +
-      card('cost (USD)', s.totalCostUsd.toFixed(4)) +
+      card(s.unpricedRequests > 0 ? 'cost (USD), '+s.unpricedRequests+' without a price' : 'cost (USD)', (s.unpricedRequests > 0 ? '&ge; ' : '')+s.totalCostUsd.toFixed(4)) +
       card('in tokens', s.totalInputTokens) +
       card('out tokens', s.totalOutputTokens);
     const w = await j('/api/subscription-windows');

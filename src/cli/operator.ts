@@ -569,6 +569,9 @@ export function quotaReport(ctx: QuotaContext): Report {
     booked: number,
     liability: number,
   ): string => {
+    if (limit <= 0) {
+      return `${name.padEnd(9)} no limit  booked ${usd(booked)}  open liability ${usd(liability)}`;
+    }
     const headroom = Math.max(0, limit - booked - liability);
     return `${name.padEnd(9)} limit ${usd(limit, 2)}  booked ${usd(booked)}  open liability ${usd(liability)}  headroom ${usd(headroom)}`;
   };
@@ -720,7 +723,12 @@ export function explainReport(
         `   admission: not applied (${b.enabled ? 'subscription traffic' : 'budget disabled'})`,
       );
     } else if (liability === undefined) {
-      lines.push('   admission: unpriced model, admitted with no liability');
+      lines.push(
+        b.unpriced.action === 'refuse' &&
+          !b.unpriced.freeProviders.includes(hop.provider)
+          ? '   admission: no price is known and budget.unpriced.action is "refuse" -> block'
+          : '   admission: unpriced model, admitted with no liability',
+      );
     } else {
       const reasons: string[] = [];
       if (overPerRequest(liability, b.perRequestUsd)) {
@@ -738,6 +746,12 @@ export function explainReport(
       ) {
         reasons.push('hourly window full');
       }
+      if (
+        t &&
+        ceilingReached(t.monthlyCommitted + t.monthlyLiability, b.monthlyUsd)
+      ) {
+        reasons.push('monthly window full');
+      }
       const verdict =
         reasons.length === 0
           ? 'admit'
@@ -745,7 +759,10 @@ export function explainReport(
       lines.push(
         `   admission: liability ${usd(liability, 6)}` +
           (t
-            ? `; daily ${usd(t.dailyCommitted + t.dailyLiability)} of ${usd(b.dailyUsd, 2)}, hourly ${usd(t.hourlyCommitted + t.hourlyLiability)} of ${usd(b.hourlyUsd, 2)}`
+            ? `; daily ${usd(t.dailyCommitted + t.dailyLiability)} of ${usd(b.dailyUsd, 2)}, hourly ${usd(t.hourlyCommitted + t.hourlyLiability)} of ${usd(b.hourlyUsd, 2)}` +
+              (b.monthlyUsd > 0
+                ? `, monthly ${usd(t.monthlyCommitted + t.monthlyLiability)} of ${usd(b.monthlyUsd, 2)}`
+                : '')
             : '') +
           ` -> ${verdict}`,
       );
@@ -785,7 +802,7 @@ export function shadowLines(r: ShadowReport): string[] {
   const moved = r.sessions - r.stayed;
   const lines = [
     '',
-    `Dynamic routing (shadow): ${r.sessions} session(s) decided, ${moved} would move.`,
+    `Dynamic routing (shadow): ${r.sessions} decision(s), one per session and model asked for; ${moved} would move.`,
   ];
   for (const [id, n] of Object.entries(r.movedTo).sort((a, b) => b[1] - a[1])) {
     lines.push(`  -> ${id}: ${n}`);
@@ -803,7 +820,9 @@ export function shadowLines(r: ShadowReport): string[] {
     );
   }
   if (r.unpriced > 0) {
-    lines.push(`  ${r.unpriced} moved session(s) not fully priced`);
+    lines.push(
+      `  ${r.unpriced} moved session(s) left out of these sums: not every request has a price`,
+    );
   }
   const downshifts = Object.entries(r.downshift.to).sort((a, b) => b[1] - a[1]);
   if (downshifts.length > 0) {

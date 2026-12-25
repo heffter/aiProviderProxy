@@ -223,3 +223,8 @@ generated prompts were excluded.
 So, for this owner's use, the council's target (hard, tool-free,
 standalone questions) is rare. Before spending on the evaluation, see the
 options in the overnight notes of 2026-12-17.
+
+"Proceed" needs at least 20 judged answers against every baseline and a council
+that answered at least 80% of the questions; else the recommendation is
+"inconclusive", with the reason (Task 146). A council run that fails after its
+calls were paid counts with what it says it cost, or with its cap.

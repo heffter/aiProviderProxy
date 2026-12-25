@@ -289,6 +289,12 @@ export interface DashboardSummary {
   totalOutputTokens: number;
   /** Requests whose usage is unknown (Task 32); excluded from the totals. */
   uncertainUsageRequests: number;
+  /**
+   * Paid requests without a known cost (Task 146). The total is at least what
+   * was spent when there are any. Attempts that another one replaced are not in
+   * this log; the budget counts them.
+   */
+  unpricedRequests: number;
   byProvider: Record<string, { requests: number; costUsd: number }>;
   byAgent: Record<string, { requests: number; costUsd: number }>;
   /** Per local key label (Task 122); requests without a key are not in it. */
@@ -303,6 +309,7 @@ function emptySummary(): DashboardSummary {
     totalInputTokens: 0,
     totalOutputTokens: 0,
     uncertainUsageRequests: 0,
+    unpricedRequests: 0,
     byProvider: {},
     byAgent: {},
     byClientKey: {},
@@ -386,6 +393,14 @@ export class HistorySummarizer {
     }
     const cost = e.costEstimateUsd ?? 0;
     s.totalCostUsd += cost;
+    if (
+      e.success &&
+      e.costEstimateUsd === undefined &&
+      e.credentialClass !== 'subscription' &&
+      e.outcome !== 'cache_hit'
+    ) {
+      s.unpricedRequests += 1;
+    }
     // Unknown usage (null) is counted, never summed as zero. Entries written
     // before Task 32 always carry numbers.
     if (e.inputTokens === null || e.outputTokens === null) {

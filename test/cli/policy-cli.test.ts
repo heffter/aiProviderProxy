@@ -61,7 +61,7 @@ describe('aipp policy replay', () => {
       { io },
     );
     expect(code).toBe(0);
-    expect(out[0]).toBe('replayed 2 record(s): 1 changed, 1 unchanged');
+    expect(out[0]).toBe('replayed 2 request(s): 1 changed, 1 unchanged');
     expect(out.join('\n')).toContain(
       'anthropic/claude-sonnet-4-6 -> anthropic/claude-opus-4-6  (task_rule)',
     );

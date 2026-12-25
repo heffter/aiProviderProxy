@@ -142,7 +142,7 @@ describe('buildOverflowReport', () => {
       'moved by difficulty: complex 1, moderate 1, simple 1',
     );
     expect(lines).toContain(
-      'Requests 2026-12: 4 served by overflow, 3 succeeded (75%), 1 failed; 1 refused at the cap',
+      'Requests 2026-12: 4 served by overflow, 3 succeeded (75%), 1 failed; 1 refused for money (the overflow cap, a budget, or no price)',
     );
   });
 });

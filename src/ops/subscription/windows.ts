@@ -268,6 +268,8 @@ export interface WindowTrackerOptions {
 
 /** One line of the window-burn log. */
 export interface BurnReading {
+  /** Whose plan; absent for Anthropic's, and in lines before Task 146. */
+  provider?: string;
   ts: number;
   account: string;
   window: string;
@@ -392,6 +394,7 @@ export class SubscriptionWindowTracker {
         continue;
       }
       const reading: BurnReading = {
+        ...(after.provider ? { provider: after.provider } : {}),
         ts: after.observedAt,
         account: after.account,
         window: w.window,
@@ -553,17 +556,19 @@ export function windowReportLines(
         `  (read ${age} min ago)`,
     );
     for (const w of s.windows) {
-      const mark = w.utilization * 100 >= warnAt ? '  <-- high' : '';
       // Task 116: where the window is heading, after the reading itself.
       const forecast = forecastWindow(w, s.observedAt, now);
+      // The rest is about a window that is over (Task 146).
+      const over = forecast.state === 'reset';
+      const mark = !over && w.utilization * 100 >= warnAt ? '  <-- high' : '';
       const heading = forecastText(forecast, now);
       lines.push(
         `    ${w.window.padEnd(4)} ${pct(w.utilization).padStart(4)}  ` +
-          (forecast.state === 'reset'
+          (over
             ? heading
             : untilReset(w.resetsAt, now) + (heading ? `  ${heading}` : '')) +
-          (w.pace ? `  pace ${w.pace}` : '') +
-          (w.status && w.status !== 'allowed' ? `  ${w.status}` : '') +
+          (w.pace && !over ? `  pace ${w.pace}` : '') +
+          (w.status && w.status !== 'allowed' && !over ? `  ${w.status}` : '') +
           mark,
       );
     }

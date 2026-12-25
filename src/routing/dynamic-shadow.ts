@@ -1,5 +1,6 @@
 /**
- * Shadow mode for dynamic routing (Task 68.2): record, once per session,
+ * Shadow mode for dynamic routing (Task 68.2): record, once per session and
+ * model asked for, as live mode decides (Task 146),
  * where dynamic routing WOULD have sent it, without moving any traffic.
  * `aipp savings` joins these records with the session's real usage.
  */
@@ -80,9 +81,9 @@ export class ShadowRecorder {
     return this.log.flush();
   }
 
-  /** Whether this session's decision was already recorded. */
-  has(sessionId: string): boolean {
-    return this.seen.has(sessionId);
+  /** Whether this session's decision for a model was already recorded. */
+  has(sessionId: string, requested: string): boolean {
+    return this.seen.has(`${sessionId}\n${requested}`);
   }
 
   /**
@@ -94,7 +95,7 @@ export class ShadowRecorder {
     if (this.seen.size >= this.maxSessions) {
       this.seen.clear();
     }
-    this.seen.add(rec.sessionId);
+    this.seen.add(`${rec.sessionId}\n${rec.requested}`);
     // Best effort: shadow mode is an observation, not part of serving. The
     // writer never throws; a line it cannot write is retried, then dropped.
     this.log.append(rec);

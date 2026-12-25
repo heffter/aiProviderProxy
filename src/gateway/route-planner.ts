@@ -135,6 +135,12 @@ const AGENT_HEADER = 'x-aipp-agent';
 const TASK_TYPE_HEADER = 'x-aipp-task-type';
 const POLICY_HEADERS = [FINGERPRINT_HEADER, AGENT_HEADER, TASK_TYPE_HEADER];
 
+/** Whether a request is one of Claude Code's probes of the subscription. */
+function isProbe(raw: unknown): boolean {
+  const maxTokens = (raw as { max_tokens?: unknown } | null)?.max_tokens;
+  return typeof maxTokens === 'number' && maxTokens < PROBE_MAX_TOKENS;
+}
+
 /** Where a Claude subscription token may go. */
 const ANTHROPIC_ORIGIN = 'https://api.anthropic.com';
 
@@ -1367,7 +1373,13 @@ export class RoutePlanner {
   ): void {
     const recorder = this.deps.dynamicShadow;
     const sessionId = RoutePlanner.sessionIdOf(headers);
-    if (!recorder || !sessionId || recorder.has(sessionId)) {
+    if (
+      !recorder ||
+      !sessionId ||
+      recorder.has(sessionId, requested) ||
+      // Live mode never decides on a probe, so neither does this.
+      isProbe(raw)
+    ) {
       return;
     }
     try {
@@ -1435,8 +1447,7 @@ export class RoutePlanner {
     if (this.overrides.get(headers)?.shadowOnly) {
       return {};
     }
-    const maxTokens = (raw as { max_tokens?: unknown } | null)?.max_tokens;
-    if (typeof maxTokens === 'number' && maxTokens < PROBE_MAX_TOKENS) {
+    if (isProbe(raw)) {
       // Claude Code's probes check the subscription itself; never decided on.
       return {};
     }

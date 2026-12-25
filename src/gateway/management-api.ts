@@ -646,7 +646,7 @@ export class ManagementApi {
       return json(200, result);
     } catch (err) {
       if (err instanceof CouncilError) {
-        return json(422, { error: err.message });
+        return json(422, { error: err.message, costUsd: err.spentUsd });
       }
       throw err;
     }

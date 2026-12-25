@@ -86,6 +86,7 @@ describe('cacheObservation', () => {
     timestamp: '2026-12-23T08:00:00.000Z',
     success: true,
     sessionId: 's1',
+    provider: 'anthropic',
     nativeModel: 'm',
     inputTokens: 5,
     cacheReadTokens: 70,
@@ -107,6 +108,20 @@ describe('cacheObservation', () => {
       shape: { tools: 'abc' },
     });
     expect(o && promptTokens(o)).toBe(105);
+  });
+
+  it('takes cached tokens out of a count that includes them (Task 146)', () => {
+    const o = cacheObservation({
+      ...entry,
+      provider: 'openai',
+      inputTokens: 10_000,
+      cacheReadTokens: 6_000,
+      cacheWriteTokens: 0,
+      cacheWriteShortTokens: 0,
+      cacheWriteLongTokens: 0,
+    });
+    // 6000 of 10000 were read from the cache: 60%, not 6000 of 16000.
+    expect(o && o.cacheReadTokens / promptTokens(o)).toBeCloseTo(0.6);
   });
 
   it('uses the total of an entry written before the split existed', () => {

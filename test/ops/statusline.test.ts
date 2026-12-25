@@ -72,7 +72,7 @@ describe('statusLine', () => {
           ),
         ],
       }),
-    ).toBe('aipp 7d 20% (resets 3d 0h)');
+    ).toBe('aipp 7d 20% (resets 3d 0h) | read 2h 0m ago');
   });
 
   it('says so when there is no reading, or every window has reset', () => {

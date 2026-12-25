@@ -173,7 +173,9 @@ export function forecastText(forecast: WindowForecast, now: number): string {
     case 'reset':
       return 'has reset since this reading';
     case 'runs-out':
-      return `runs out in about ${durationText((forecast.exhaustsAt ?? now) - now)} at this pace`;
+      return (forecast.exhaustsAt ?? now) <= now
+        ? 'may be used up by now'
+        : `runs out in about ${durationText((forecast.exhaustsAt ?? now) - now)} at this pace`;
     case 'holds':
       return `about ${pct(forecast.projectedAtReset ?? forecast.utilization)} at reset`;
     case 'unknown':

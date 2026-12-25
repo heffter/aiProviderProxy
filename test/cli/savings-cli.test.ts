@@ -144,7 +144,7 @@ describe('aipp savings', () => {
     expect(await runCli(['savings'], { io })).toBe(0);
     const text = out.join('\n');
     expect(text).toContain(
-      'Dynamic routing (shadow): 1 session(s) decided, 1 would move.',
+      '1 decision(s), one per session and model asked for; 1 would move.',
     );
     expect(text).toContain('  -> zai/glm-5.2: 1');
     // 1M input tokens: $4.00 at Opus list price, $1.00 on GLM.

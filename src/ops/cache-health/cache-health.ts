@@ -15,6 +15,7 @@
  * docs/cache-health.md.
  */
 
+import { uncachedInputTokens } from '../../lifecycle/usage-event.js';
 import { createHash } from 'node:crypto';
 
 /** Thresholds, from the `cacheHealth` section of the configuration. */
@@ -144,6 +145,7 @@ export interface CacheObservationSource {
   timestamp: string;
   success: boolean;
   sessionId?: string;
+  provider: string;
   nativeModel: string;
   inputTokens: number | null;
   cacheReadTokens: number | null;
@@ -182,7 +184,14 @@ export function cacheObservation(
     at,
     sessionId: source.sessionId,
     model: source.nativeModel,
-    inputTokens: source.inputTokens,
+    // Without the cached tokens, which most providers count in (Task 146);
+    // added to them again, a share of 60% read as 38%.
+    inputTokens: uncachedInputTokens(
+      source.provider,
+      source.nativeModel,
+      source.inputTokens,
+      source.cacheReadTokens,
+    ),
     cacheReadTokens: source.cacheReadTokens,
     cacheWriteTokens: written,
     ...(typeof source.cacheWriteLongTokens === 'number'

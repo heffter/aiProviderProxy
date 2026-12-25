@@ -72,6 +72,7 @@ export function parseBurnLog(text: string): BurnReading[] {
         typeof r.utilization === 'number'
       ) {
         out.push({
+          ...(typeof r.provider === 'string' ? { provider: r.provider } : {}),
           ts: r.ts,
           account: r.account,
           window: r.window,
@@ -84,6 +85,28 @@ export function parseBurnLog(text: string): BurnReading[] {
     }
   }
   return out.sort((a, b) => a.ts - b.ts);
+}
+
+/**
+ * The readings of Claude plans (Task 146). The log holds those of a ChatGPT
+ * plan too, and its rises were set against the Claude requests of the same
+ * time. Older lines name no provider; their account is looked up in the latest
+ * readings, and one that is not known there counts as Claude's.
+ */
+export function claudeReadings(
+  readings: BurnReading[],
+  snapshots: readonly { account: string; provider?: string }[],
+): BurnReading[] {
+  const others = new Set(
+    snapshots
+      .filter((s) => s.provider !== undefined && s.provider !== 'anthropic')
+      .map((s) => s.account),
+  );
+  return readings.filter((r) =>
+    r.provider === undefined
+      ? !others.has(r.account)
+      : r.provider === 'anthropic',
+  );
 }
 
 /**

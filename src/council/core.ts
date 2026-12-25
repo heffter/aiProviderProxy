@@ -108,7 +108,13 @@ export interface CouncilResult {
 
 /** The council cannot run at all: bad settings, no price, or over the cap. */
 export class CouncilError extends Error {
-  constructor(message: string) {
+  /**
+   * @param spentUsd What the calls before it cost; 0 when none was made.
+   */
+  constructor(
+    message: string,
+    readonly spentUsd = 0,
+  ) {
     super(message);
     this.name = 'CouncilError';
   }
@@ -336,7 +342,10 @@ export async function runCouncil(
     prompt: string,
   ): Promise<string | undefined> => {
     if (deps.signal?.aborted) {
-      throw new CouncilError('the caller left before the council was done');
+      throw new CouncilError(
+        'the caller left before the council was done',
+        spent,
+      );
     }
     try {
       const reply = await deps.complete({
@@ -392,7 +401,7 @@ export async function runCouncil(
     }
   });
   if (candidates.length === 0) {
-    throw new CouncilError('every proposer failed');
+    throw new CouncilError('every proposer failed', spent);
   }
 
   let stoppedBy: 'cap' | undefined;
