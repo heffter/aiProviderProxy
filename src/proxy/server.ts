@@ -237,10 +237,11 @@ export function createClaudeProxy(options: ClaudeProxyOptions): ClaudeProxy {
       up.on('error', () => undefined);
       up.on('aborted', () => {
         // While the client reads slower than the answer comes, its end waits
-        // in this buffer, which `pipe` drops when the source breaks.
-        let chunk: unknown;
-        while ((chunk = up.read()) !== null) {
-          res.write(chunk);
+        // in this buffer, which `pipe` drops when the source breaks. Reading
+        // hands each piece to the pipe, which writes it: writing it here as
+        // well would send it twice.
+        while (up.read() !== null) {
+          // The pipe has it.
         }
       });
       up.on('close', () => {
