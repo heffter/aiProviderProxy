@@ -61,6 +61,42 @@ export function redactString(
   return out;
 }
 
+/**
+ * A text stream without the given secrets (Task 141). A stream that is relayed
+ * as it comes can hold an error in which the provider repeats the key it was
+ * sent. Text is held back only while it may be the start of a secret, so an
+ * answer is not delayed.
+ */
+export async function* redactStream(
+  chunks: AsyncIterable<string>,
+  secrets: readonly string[],
+): AsyncIterable<string> {
+  const known = secrets.filter((s) => s.length >= MIN_EXACT_SECRET_CHARS);
+  let held = '';
+  for await (const chunk of chunks) {
+    let text = held + chunk;
+    for (const secret of known) {
+      text = text.replaceAll(secret, REDACTED_SECRET);
+    }
+    let keep = 0;
+    for (const secret of known) {
+      for (let n = Math.min(secret.length - 1, text.length); n > keep; n -= 1) {
+        if (text.endsWith(secret.slice(0, n))) {
+          keep = n;
+        }
+      }
+    }
+    held = keep > 0 ? text.slice(-keep) : '';
+    const ready = keep > 0 ? text.slice(0, -keep) : text;
+    if (ready.length > 0) {
+      yield ready;
+    }
+  }
+  if (held.length > 0) {
+    yield held;
+  }
+}
+
 /** True if a value under `key` should be dropped wholesale. */
 export function isSensitiveKey(key: string): boolean {
   return SENSITIVE_KEY_RE.test(key);

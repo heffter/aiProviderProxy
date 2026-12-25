@@ -237,13 +237,15 @@ describe('the data region', () => {
     expect(sent).toHaveLength(0);
   });
 
-  it('refuses a fallback list it cannot check', async () => {
+  it.each([
+    { models: ['deepseek/deepseek-chat'] },
+    { provider: { only: ['deepseek'] } },
+    { provider: { order: ['deepseek'] } },
+  ])('refuses a choice it cannot check: %j', async (extra) => {
     const { post, sent } = gatewayFor();
     const r = await post(
       '/v1/chat/completions',
-      ask('openrouter/meta-llama/llama-3', {
-        models: ['deepseek/deepseek-chat'],
-      }),
+      ask('openrouter/meta-llama/llama-3', extra),
     );
     expect(r.status).toBe(400);
     expect(sent).toHaveLength(0);
@@ -334,6 +336,24 @@ describe('a header made from the request', () => {
     });
     expect(out['x-aipp-transform']).toHaveLength(2048);
     expect(out['request-id']).toBe('é');
+  });
+});
+
+describe('open connections', () => {
+  it('are bounded by the configuration', async () => {
+    const { gateway } = gatewayFor((c) => {
+      c.server.port = 0;
+      c.server.maxConnections = 1;
+    });
+    const { port } = await gateway.listen();
+    const first = connect(port, '127.0.0.1');
+    await new Promise((r) => first.once('connect', r));
+    const second = connect(port, '127.0.0.1');
+    second.on('error', () => undefined);
+    await new Promise((r) => second.once('close', r));
+    expect(first.destroyed).toBe(false);
+    first.destroy();
+    gateway.close();
   });
 });
 

@@ -436,6 +436,15 @@ export async function cmdCouncilEval(
     { limit, seed, perSession },
   );
   gate.report(io);
+  if (
+    source !== 'history' &&
+    Object.keys(config.routing.dataRegion.projects).length > 0
+  ) {
+    // Task 142: nothing in a transcript tells which aipp project it was.
+    io.out(
+      'transcripts name no aipp project; if some belong to one with its own data regions, name it with --project or use --source history',
+    );
+  }
   const settings: CouncilEvalSettings = {
     baselines,
     judge,

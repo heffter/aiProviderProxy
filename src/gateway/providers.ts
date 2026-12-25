@@ -161,9 +161,9 @@ export function envWithCredentials(
     merged[keyEnv] = value;
   }
   const effective = merged ?? env;
-  for (const [id, keyEnv] of Object.entries(PROVIDER_KEY_ENV)) {
+  for (const [id, keyEnv] of Object.entries(providerKeyEnv(providers))) {
     // Task 141: whichever way it got here, environment variables included.
-    if (SUBSCRIPTION_TOKEN.test(effective[keyEnv] ?? '')) {
+    if (keyEnv && SUBSCRIPTION_TOKEN.test(effective[keyEnv] ?? '')) {
       throw new Error(
         `${keyEnv} (provider "${id}") is a Claude subscription token; aipp takes an API key only and never holds a subscription token (D-012). Claude Code sends its own token with each request.`,
       );

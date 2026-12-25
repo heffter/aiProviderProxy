@@ -174,8 +174,10 @@ export class ChatToAnthropicTranslator {
       case 'usage':
         this.usage = event.usage;
         return [];
+      case 'refusal_delta':
       case 'error':
-        // The stream pipeline throws before a failure gets here.
+        // The stream pipeline turns a refusal into text, and throws before a
+        // failure gets here.
         return [];
       case 'done':
         return this.finish();

@@ -516,6 +516,39 @@ describe('whose key is really sent (Task 141)', () => {
     expect(r.status).toBe(times === 0 ? 403 : 200);
   });
 
+  it('does not count tokens on the paid key for a plan', async () => {
+    const r = await run({
+      path: '/v1/messages/count_tokens',
+      body: messages('claude-sonnet-4-5'),
+      headers: { authorization: `Bearer ${OAT}` },
+      configure: (c) => {
+        (c.providers as Record<string, unknown>).anthropic = {
+          enabled: true,
+          allowPrivateNetwork: false,
+          baseUrl: 'https://llm-proxy.example.com/v1',
+        };
+      },
+    });
+    expect(r.status).toBe(403);
+    expect(r.sent).toHaveLength(0);
+  });
+
+  it('refuses a subscription token as the key of a custom provider', () => {
+    expect(() =>
+      buildProviderRegistry({
+        env: { MINE: OAT },
+        providers: {
+          mine: {
+            enabled: true,
+            kind: 'openai-compatible',
+            baseUrl: 'https://mine.example/v1',
+            credential: { type: 'env', name: 'MINE' },
+          } as never,
+        },
+      }),
+    ).toThrow(/subscription token/);
+  });
+
   it('refuses a subscription token configured as a key', () => {
     expect(() =>
       buildProviderRegistry({ env: { ANTHROPIC_API_KEY: OAT }, providers: {} }),

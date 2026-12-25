@@ -10,6 +10,7 @@ import type { AddressInfo } from 'node:net';
 import { createGateway } from '../../src/gateway/server.js';
 import { buildProviderRegistry } from '../../src/gateway/providers.js';
 import { createHttpTransport } from '../../src/gateway/transport.js';
+import { redactStream } from '../../src/config/redact.js';
 import { defaultConfig } from '../../src/config/index.js';
 import Database from 'better-sqlite3';
 import { ResponseCache } from '../../src/ops/cache/index.js';
@@ -331,5 +332,104 @@ describe('answers and errors that belong to one model or key', () => {
       expect(r.text).toContain('bad key');
       expect(r.text).not.toContain('key-router');
     }
+  });
+});
+
+describe('what a second look found', () => {
+  const refused = sse(
+    { choices: [{ delta: { role: 'assistant', content: '' } }] },
+    { choices: [{ delta: { refusal: 'I cannot.' } }] },
+    { choices: [{ delta: {}, finish_reason: 'stop' }] },
+    '[DONE]',
+  );
+
+  it('streams a refusal as text that ends as a refusal', async () => {
+    answer = refused;
+    const m = await ask('/v1/messages', messages(ROUTER, { stream: true }));
+    expect(m.text).toContain('I cannot.');
+    expect(m.text).toContain('"stop_reason":"refusal"');
+    const r = await ask('/v1/responses', {
+      model: ROUTER,
+      input: 'x',
+      stream: true,
+    });
+    expect(r.text).toContain('I cannot.');
+    expect(r.text).toContain('content_filter');
+  });
+
+  it('does so for a gpt-6 model too', async () => {
+    answer = sse(
+      { type: 'response.created', response: { id: 'r' } },
+      { type: 'response.refusal.delta', delta: 'I cannot.' },
+      {
+        type: 'response.completed',
+        response: { status: 'completed', output: [] },
+      },
+    );
+    const r = await ask(
+      '/v1/messages',
+      messages('gpt-6.2-sol', { stream: true }),
+    );
+    expect(r.text).toContain('I cannot.');
+    expect(r.text).toContain('"stop_reason":"refusal"');
+  });
+
+  it('takes a repeated key out of a relayed stream, also when it is split', async () => {
+    answer = (res) => {
+      res.setHeader('content-type', 'text/event-stream');
+      res.write('data: {"error":{"message":"bad key key-ro');
+      setTimeout(() => res.end('uter!"}}\n\ndata: [DONE]\n\n'), 30);
+    };
+    const r = await ask('/v1/chat/completions', {
+      model: ROUTER,
+      stream: true,
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    expect(r.text).toContain('bad key <redacted:secret>!');
+    expect(r.text).not.toContain('key-router');
+  });
+
+  it('does not cache a Responses object that failed', async () => {
+    const cache = memoryCache();
+    const body = { model: 'gpt-5.5', input: 'x', temperature: 0 };
+    answer = json({
+      object: 'response',
+      status: 'failed',
+      error: { message: 'x' },
+    });
+    calls = 0;
+    await ask('/v1/responses', body, cache);
+    await ask('/v1/responses', body, cache);
+    expect(calls).toBe(2);
+    answer = json({ object: 'response', status: 'completed', output: [] });
+    await ask('/v1/responses', body, cache);
+    await ask('/v1/responses', body, cache);
+    expect(calls).toBe(3);
+  });
+});
+
+describe('redactStream', () => {
+  const run = async (chunks: string[]) => {
+    const out: string[] = [];
+    const source = (async function* () {
+      yield* chunks;
+    })();
+    for await (const c of redactStream(source, ['secret-value'])) {
+      out.push(c);
+    }
+    return out;
+  };
+
+  it('passes ordinary text on at once, chunk by chunk', async () => {
+    expect(await run(['one ', 'two ', 'three'])).toEqual([
+      'one ',
+      'two ',
+      'three',
+    ]);
+  });
+
+  it('gives back what only looked like the start of a secret', async () => {
+    expect((await run(['a secret-', 'ary'])).join('')).toBe('a secret-ary');
+    expect((await run(['a secr'])).join('')).toBe('a secr');
   });
 });

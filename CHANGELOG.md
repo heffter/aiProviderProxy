@@ -650,7 +650,8 @@ IMMEDIATE` transaction and settled from its usage event. Unknown usage
   `x-aipp-credential`. A retry after a dropped connection keeps the client's key.
 - **OpenRouter models of unknown vendors, and `openrouter/auto`, are refused**:
   their data region is not known. Allow one with `routing.dataRegion.models`. A
-  chat request with OpenRouter's own `models` list is refused too. Bedrock's
+  chat request with OpenRouter's own `models`, `provider.only` or
+  `provider.order` is refused too. Bedrock's
   region follows the AWS Region and the inference profile (Task 142).
 - A local key with a budget is refused while aipp has no prices (Task 143).
 - `aipp replay-eval` and `council-eval` leave out turns of a project that has
@@ -1055,7 +1056,8 @@ redrive` puts dead events back in the queue. The outbox no longer only
   refused before its body is read (Task 142).
 - A body that names a field twice is sent on as it was checked. A long model
   name cannot stall the gateway through a key's pattern. A Google model name
-  cannot change the address. Unstreamed answers are limited to 64 MiB (Task 142).
+  cannot change the address. Unstreamed answers are limited to 64 MiB, and
+  connections to `server.maxConnections` (1000) (Task 142).
 - The content log leaves out what the secret scan knows as a key (Task 142).
 - A subscription-pinned request whose account is not eligible is refused
   instead of being rotated to another account, where the operator's

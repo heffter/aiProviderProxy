@@ -30,6 +30,8 @@ export type ChatUpstreamEvent =
   /** The stream opened; carries the upstream's ids when it supplied them. */
   | { type: 'start'; id?: string; model?: string }
   | { type: 'text_delta'; text: string }
+  /** The model declines, in words of its own field (Task 144). */
+  | { type: 'refusal_delta'; text: string }
   /** Reasoning text, which some OpenAI-compatible upstreams stream separately. */
   | { type: 'reasoning_delta'; text: string }
   | { type: 'tool_call_start'; index: number; id: string; name: string }
@@ -178,6 +180,10 @@ export function decodeChatStreamEvent(
   const content = str(delta, 'content');
   if (content !== undefined && content.length > 0) {
     events.push({ type: 'text_delta', text: content });
+  }
+  const refusal = str(delta, 'refusal');
+  if (refusal !== undefined && refusal.length > 0) {
+    events.push({ type: 'refusal_delta', text: refusal });
   }
   events.push(...decodeToolCalls(prop(delta, 'tool_calls'), open));
 

@@ -100,6 +100,11 @@ export const serverSchema = z
      */
     shutdownGraceSeconds: z.number().int().min(0).max(3600).default(30),
     /**
+     * Connections open at once (Task 142); a further one is closed. Far above
+     * what the tools of one person need, and a bound for one that leaks them.
+     */
+    maxConnections: z.number().int().min(1).max(100_000).default(1000),
+    /**
      * Apply changes to the configuration file while the gateway runs
      * (Task 115). Only the settings that can change under a running
      * process are applied; the others are reported and wait for a

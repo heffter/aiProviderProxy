@@ -12,7 +12,7 @@
  * `listen()` wraps it in a node:http server.
  */
 
-import { redactString } from '../config/redact.js';
+import { redactStream, redactString } from '../config/redact.js';
 import { failedAnswerStatus } from './answer-check.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Config } from '../config/index.js';
@@ -594,6 +594,37 @@ function withHeader(
   return { ...response, headers: { ...response.headers, [name]: value } };
 }
 
+/**
+ * OpenRouter's own routing fields (Task 142): with them the provider would
+ * choose among models, or hosts, that no rule here has seen.
+ */
+function uncheckedChoice(
+  raw: unknown,
+): { param: string; message: string } | undefined {
+  const body = raw as { models?: unknown; provider?: unknown };
+  if (Array.isArray(body.models)) {
+    return {
+      param: 'models',
+      message:
+        'models: a list of fallback models is not supported, as aipp could ' +
+        'not check them; name one model and configure fallbacks in aipp',
+    };
+  }
+  const hosts = body.provider as
+    { only?: unknown; order?: unknown } | null | undefined;
+  for (const field of ['only', 'order'] as const) {
+    if (hosts?.[field] !== undefined && hosts[field] !== null) {
+      return {
+        param: `provider.${field}`,
+        message:
+          `provider.${field}: choosing the host is not supported, as aipp ` +
+          'could not check in which region it processes the data',
+      };
+    }
+  }
+  return undefined;
+}
+
 /** Whether a Messages body names strings the answer must stop at. */
 function hasStopSequences(raw: unknown): boolean {
   const stop = (raw as { stop_sequences?: unknown } | null)?.stop_sequences;
@@ -1125,6 +1156,11 @@ export class Gateway {
    * not turn an answer that was paid for into an error (Task 143).
    */
   private keepAnswer(key: string, model: string, answer: unknown): void {
+    if (failedAnswerStatus(JSON.stringify(answer), false) !== undefined) {
+      // A failure the client was given as it came (a Responses object that
+      // says `failed`) is not the answer to the next request.
+      return;
+    }
     try {
       this.deps.cache?.set(key, model, answer);
     } catch (err) {
@@ -2414,6 +2450,15 @@ export class Gateway {
           transportResponse = { ...transportResponse, status };
         }
       }
+      if (transportResponse.stream) {
+        transportResponse = {
+          ...transportResponse,
+          stream: redactStream(
+            transportResponse.stream,
+            credentialValues(serialized.headers),
+          ),
+        };
+      }
       const parsedResponse = adapter.parseResponse(transportResponse);
       // Task 67: a refusal (429) carries the window readings too, and is the
       // reading that matters most, so this runs before the status check.
@@ -3244,6 +3289,15 @@ export class Gateway {
       native: true,
       primary: true,
     });
+    // Task 141: the plan is not replaced here either.
+    const replaced = this.routes.planReplacement(
+      credentialKind,
+      countAuth.credentialClass,
+      { provider: 'anthropic' },
+    );
+    if (replaced !== undefined) {
+      return errorResponse(anthropicError('permission_error', replaced));
+    }
     const countEligibility = this.routes.hopEligibility(
       'anthropic',
       undefined,
@@ -4008,17 +4062,13 @@ export class Gateway {
         ),
       );
     }
-    if (Array.isArray((parsed.request.raw as { models?: unknown }).models)) {
-      // OpenRouter's own fallback list (Task 142). The provider would choose
-      // among models that no rule here has seen: data region, key, price.
+    const unchecked = uncheckedChoice(parsed.request.raw);
+    if (unchecked) {
       return chatErrorResponse(
         400,
-        chatError(
-          'invalid_request_error',
-          'models: a list of fallback models is not supported, as aipp could ' +
-            'not check them; name one model and configure fallbacks in aipp',
-          { param: 'models' },
-        ),
+        chatError('invalid_request_error', unchecked.message, {
+          param: unchecked.param,
+        }),
       );
     }
     // Task 38: a pinned session keeps its model. Chat Completions carries no

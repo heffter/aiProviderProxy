@@ -148,7 +148,7 @@ own envelope, for example turning an Anthropic 500 into a 529
   echo the key it was sent, and on a configured-key route that is the
   operator's key. The credential that was sent (by its exact value, Task 141) and
   credential-shaped strings are replaced with `<redacted:secret>`; everything else
-  is unchanged.
+  is unchanged. A relayed stream loses the credential in the same way.
 - An answer with a success status that holds only an error gets an error status:
   the code it names, else 502 (Task 141). A Responses object with
   `status: "failed"` is relayed as it is.

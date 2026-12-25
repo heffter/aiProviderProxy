@@ -231,13 +231,27 @@ async function* chatEvents(
 ) {
   const open: OpenToolCalls = new Map();
   const order = new ToolCallOrder();
+  // A refusal reaches the client as text, and the answer then ends as a
+  // refusal, as it does unstreamed (Task 144).
+  let refused = false;
   for await (const frame of sseFrames(chunks)) {
     for (const raw of adapter.parseStreamEvent(frame)) {
       for (const event of decodeChatStreamEvent(raw, open)) {
         if (event.type === 'error') {
           throw new UpstreamReportedError(event.message);
         }
-        yield* order.push(event);
+        if (event.type === 'refusal_delta') {
+          refused = true;
+          yield* order.push({ type: 'text_delta', text: event.text });
+        } else if (
+          event.type === 'finish' &&
+          refused &&
+          event.reason === 'stop'
+        ) {
+          yield* order.push({ type: 'finish', reason: 'content_filter' });
+        } else {
+          yield* order.push(event);
+        }
       }
     }
   }
@@ -510,6 +524,7 @@ function accumulateChat(
 ): void {
   switch (event.type) {
     case 'text_delta':
+    case 'refusal_delta':
       into.addText(event.text);
       break;
     case 'tool_call_start':

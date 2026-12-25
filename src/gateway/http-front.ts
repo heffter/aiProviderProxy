@@ -176,6 +176,7 @@ export class HttpFront {
     // Task 143: a port in use is this call's error, not an exception that
     // ends the process with its stores open.
     const { server } = this;
+    server.maxConnections = this.deps.config.server.maxConnections;
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(port, host, () => {

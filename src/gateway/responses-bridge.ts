@@ -291,9 +291,13 @@ export async function* responsesSseToChatSse(
         yield chunk(meta, { delta: { role: 'assistant', content: '' } });
         break;
       }
-      // A refusal is the model's answer in words (Task 141).
-      case 'response.output_text.delta':
       case 'response.refusal.delta':
+        // In the field chat has for it, so that the answer ends as one.
+        if (typeof event.delta === 'string' && event.delta.length > 0) {
+          yield chunk(meta, { delta: { refusal: event.delta } });
+        }
+        break;
+      case 'response.output_text.delta':
         if (typeof event.delta === 'string' && event.delta.length > 0) {
           yield chunk(meta, { delta: { content: event.delta } });
         }
