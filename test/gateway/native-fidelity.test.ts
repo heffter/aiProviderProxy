@@ -24,6 +24,7 @@ import {
   nativeBody,
   relayedHeaders,
   TRANSFORM_HEADER,
+  repeatsField,
 } from '../../src/gateway/native-fidelity.js';
 import { buildFixture } from '../fixtures/tools/recorder.js';
 
@@ -762,6 +763,28 @@ describe('upstream error and header relay on native routes', () => {
       error: { message: 'Upstream error 400: zai says no' },
     });
     expect(res.body).not.toContain('1214');
+  });
+});
+
+describe('a body that names a field twice (Task 142)', () => {
+  it.each([
+    ['{"model":"a","model":"b"}', true],
+    ['{"model":"a" , "m\\u006fdel" : "b"}', true],
+    ['{"a":{"x":1,"x":2},"b":[{"x":1}]}', false],
+    ['{"a":"\\"a\\":1, \\\\","b":"a","c":"b"}', false],
+    ['{}', false],
+  ])('%s: %s', (text, expected) => {
+    JSON.parse(text);
+    expect(repeatsField(text)).toBe(expected);
+  });
+
+  it('is sent on with the value that was checked, and no other', () => {
+    const twice = '{"model":"dear","x":1,"model":"cheap"}';
+    const out = nativeBody(twice, '{"model":"cheap","x":1}');
+    expect(out.preserved).toBe(false);
+    expect(out.body).not.toContain('dear');
+    const once = '{ "model": "cheap", "x": 1 }';
+    expect(nativeBody(once, '{"model":"cheap","x":1}').body).toBe(once);
   });
 });
 

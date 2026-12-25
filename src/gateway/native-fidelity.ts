@@ -73,6 +73,56 @@ function parseOrUndefined(text: string): unknown {
   }
 }
 
+/** Where the string that opens at `start` ends: the index of its quote. */
+function closingQuote(text: string, start: number): number {
+  let at = start;
+  for (;;) {
+    at = text.indexOf('"', at + 1);
+    if (at === -1) {
+      return text.length;
+    }
+    let slashes = 0;
+    while (text[at - 1 - slashes] === '\\') {
+      slashes += 1;
+    }
+    if (slashes % 2 === 0) {
+      return at;
+    }
+  }
+}
+
+/** Whether a valid JSON object names one of its own fields more than once. */
+export function repeatsField(text: string): boolean {
+  const seen = new Set<string>();
+  let depth = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '{' || ch === '[') {
+      depth += 1;
+    } else if (ch === '}' || ch === ']') {
+      depth -= 1;
+    } else if (ch === '"') {
+      const end = closingQuote(text, i);
+      if (depth === 1) {
+        let next = end + 1;
+        while (/\s/.test(text[next] ?? '')) {
+          next += 1;
+        }
+        if (text[next] === ':') {
+          // Parsed: `"m\\u006fdel"` is `model` too.
+          const name = JSON.parse(text.slice(i, end + 1)) as string;
+          if (seen.has(name)) {
+            return true;
+          }
+          seen.add(name);
+        }
+      }
+      i = end;
+    }
+  }
+  return false;
+}
+
 /** Why a top-level field changed, when the gateway knows; keyed by field. */
 export type TransformCauses = Partial<Record<string, string>>;
 
@@ -89,7 +139,8 @@ export interface NativeBody {
 /**
  * Decide the outbound body of a native hop. `serialized` is what the adapter
  * produced; when it is JSON-equal to `original`, the original bytes are sent
- * instead.
+ * instead. Not for a body that names a top-level field twice (Task 142): the
+ * gateway checked the last one, and a provider may read the first.
  */
 export function nativeBody(
   original: string,
@@ -98,7 +149,11 @@ export function nativeBody(
 ): NativeBody {
   const before = parseOrUndefined(original);
   const after = parseOrUndefined(serialized);
-  if (before !== undefined && jsonEqual(before, after)) {
+  if (
+    before !== undefined &&
+    jsonEqual(before, after) &&
+    !repeatsField(original)
+  ) {
     return { body: original, preserved: true, transforms: [] };
   }
   return {
