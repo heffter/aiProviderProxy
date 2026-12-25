@@ -179,6 +179,44 @@ describe('proxy drain', () => {
   });
 });
 
+/**
+ * POST /v1/messages over a CONNECTed socket, read as raw bytes. Node's own
+ * client drops what it has buffered when a connection breaks, and would show a
+ * loss that is not the proxy's.
+ */
+function readRaw(
+  socket: net.Socket,
+): Promise<{ text: string; complete: boolean }> {
+  return new Promise((resolve) => {
+    const secure = tls.connect(
+      { socket, servername: HOST, ca: authority.certPem },
+      () =>
+        secure.write(
+          `POST /v1/messages HTTP/1.1\r\nHost: ${HOST}\r\nContent-Length: 2\r\n\r\n{}`,
+        ),
+    );
+    const parts: Buffer[] = [];
+    secure.on('data', (c: Buffer) => parts.push(c));
+    secure.on('error', () => undefined);
+    secure.on('close', () => {
+      const all = Buffer.concat(parts).toString('latin1');
+      let rest = all.slice(all.indexOf('\r\n\r\n') + 4);
+      let text = '';
+      for (;;) {
+        const end = rest.indexOf('\r\n');
+        const size = end < 0 ? NaN : parseInt(rest.slice(0, end), 16);
+        if (!(size > 0)) {
+          // The chunk of length 0 is what says that an answer is whole.
+          resolve({ text, complete: size === 0 });
+          return;
+        }
+        text += rest.slice(end + 2, end + 2 + size);
+        rest = rest.slice(end + 4 + size);
+      }
+    });
+  });
+}
+
 describe('an answer that breaks off (Task 145)', () => {
   /** A gateway that sends `body` and then drops the connection. */
   async function startCut(body: string) {
@@ -187,8 +225,13 @@ describe('an answer that breaks off (Task 145)', () => {
     gateway!.on('request', (req, res) => {
       req.resume().on('end', () => {
         res.writeHead(200, { 'content-type': 'text/event-stream' });
-        // All at once: the client is behind when the connection breaks.
-        res.write(body, () => res.destroy());
+        // In pieces, as the gateway writes, and gone once the last is out.
+        const size = 16_384;
+        for (let at = 0; at + size < body.length; at += size) {
+          res.write(body.slice(at, at + size));
+        }
+        const rest = body.length % size || size;
+        res.write(body.slice(-rest), () => res.destroy());
       });
     });
     return s;
@@ -201,31 +244,7 @@ describe('an answer that breaks off (Task 145)', () => {
       const { port, proxy: p } = await startCut(body);
       const { status, socket } = await connect(port);
       expect(status).toContain('200');
-      const seen = await new Promise<{ text: string; complete: boolean }>(
-        (resolve, reject) => {
-          const req = https.request(
-            {
-              host: HOST,
-              method: 'POST',
-              path: '/v1/messages',
-              createConnection: () =>
-                tls.connect({
-                  socket: socket!,
-                  servername: HOST,
-                  ca: authority.certPem,
-                }),
-            },
-            (res) => {
-              let text = '';
-              res.on('data', (c: Buffer) => (text += c.toString()));
-              res.on('error', () => undefined);
-              res.on('close', () => resolve({ text, complete: res.complete }));
-            },
-          );
-          req.on('error', reject);
-          req.end('{}');
-        },
-      );
+      const seen = await readRaw(socket!);
       expect(seen.text).toBe(body);
       expect(seen.complete).toBe(false);
       await p.whenIdle();
